@@ -13,6 +13,8 @@ import threading
 import time
 from collections.abc import Callable
 
+from elder_berry.core.log_redaction import LogRedactor
+
 AlertCallback = Callable[[str], None]
 
 
@@ -84,8 +86,13 @@ class ErrorCollectorHandler(logging.Handler):
                 pass  # Alert-Fehler darf nicht den Logger crashen
 
     def _format_alert(self, record: logging.LogRecord) -> str:
-        """Formatiert einen kurzen Alert-Text für Matrix."""
+        """Formatiert einen kurzen Alert-Text für Matrix.
+
+        Nutzt keinen Formatter (``record.getMessage()``), deshalb wird hier
+        explizit redigiert (#1513): eine geloggte ``HTTPStatusError`` traegt
+        die volle URL inkl. API-Key.
+        """
         exc_type = ""
         if record.exc_info and record.exc_info[1]:
             exc_type = f": {record.exc_info[1].__class__.__name__}"
-        return f"⚠ {record.name}{exc_type} – {record.getMessage()}"
+        return LogRedactor.redact(f"⚠ {record.name}{exc_type} – {record.getMessage()}")

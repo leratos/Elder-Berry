@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from elder_berry.core.log_redaction import LogRedactor
+
 if TYPE_CHECKING:
     from elder_berry.actions.base import ActionController
     from elder_berry.actions.computer_use import ComputerUseController
@@ -255,7 +257,9 @@ def user_friendly_error(exc: Exception, context: str = "") -> str:
     """
     prefix = f"{context}: " if context else ""
     exc_type = type(exc).__name__
-    exc_str = str(exc)
+    # #1513: str(httpx.HTTPStatusError) enthaelt die volle URL inkl. API-Key
+    # (Google Directions/Geocoding) -- dieser Text geht als Antwort nach Matrix.
+    exc_str = LogRedactor.redact(str(exc))
 
     # --- Netzwerk / Verbindung ---
     if isinstance(exc, ConnectionError) or "ConnectionRefused" in exc_type:
@@ -302,7 +306,7 @@ def user_friendly_error(exc: Exception, context: str = "") -> str:
 
     # --- Dateisystem ---
     if isinstance(exc, FileNotFoundError):
-        return f"❌ {prefix}Datei nicht gefunden: {exc}"
+        return f"❌ {prefix}Datei nicht gefunden: {exc_str}"
 
     if isinstance(exc, PermissionError):
         return f"❌ {prefix}Keine Berechtigung für diese Datei/diesen Ordner."
@@ -312,7 +316,7 @@ def user_friendly_error(exc: Exception, context: str = "") -> str:
 
     # --- Daten / Parsing ---
     if isinstance(exc, (ValueError, KeyError)):
-        return f"❌ {prefix}Ungültige Daten: {exc}"
+        return f"❌ {prefix}Ungültige Daten: {exc_str}"
 
     # --- Fallback: kurze Beschreibung ohne Stacktrace ---
     short = exc_str if len(exc_str) <= 120 else exc_str[:117] + "..."

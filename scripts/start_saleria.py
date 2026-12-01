@@ -45,12 +45,17 @@ _LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOGGING_CONFIG = {
     "version": 1,
     "disable_existing_loggers": False,
+    # #1513: Alle Formatter maskieren Secrets (key=, token=, Bearer ...) in
+    # der fertigen Ausgabe inkl. Traceback -- zweite Linie hinter dem
+    # WARNING-Level fuer httpx/httpcore unten.
     "formatters": {
         "standard": {
+            "class": "elder_berry.core.log_redaction.RedactingFormatter",
             "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             "datefmt": "%H:%M:%S",
         },
         "file": {
+            "class": "elder_berry.core.log_redaction.RedactingFormatter",
             "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             "datefmt": "%Y-%m-%d %H:%M:%S",
         },
@@ -86,6 +91,11 @@ LOGGING_CONFIG = {
         },
     },
     "loggers": {
+        # #1513: httpx loggt auf INFO jede Request-URL -- inkl. Google-Maps-Key
+        # als Query-Parameter und Start-/Zieladressen. Explizites Level am
+        # Logger, damit auch --debug (setzt nur den Root) es nicht oeffnet.
+        "httpx": {"level": "WARNING"},
+        "httpcore": {"level": "WARNING"},
         # Phase 59: elder_berry.security schreibt in security.log + console.
         "elder_berry.security": {
             "handlers": ["security_file", "console"],

@@ -24,6 +24,7 @@ from elder_berry.comms.commands.base import (
     CommandResult,
     HandlerContext,
 )
+from elder_berry.core.log_redaction import LogRedactor
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,10 @@ class LogCommandHandler(CommandHandler):
                 success=False,
                 text=f"❌ Log-Datei konnte nicht gelesen werden: {type(e).__name__}",
             )
+
+        # #1513: Altbestand im Logfile kann Secrets im Klartext enthalten
+        # (vor Einfuehrung des RedactingFormatter) -- nie roh nach Matrix.
+        entries = [LogRedactor.redact(line) for line in entries]
 
         if not entries:
             return CommandResult(
