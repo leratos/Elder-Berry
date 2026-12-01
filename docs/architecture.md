@@ -227,7 +227,7 @@ Setup-Wizard-Verbindungstest) lösen ihr Modell zentral in
 
 1. explizites `model`-Argument
 2. Umgebungsvariable `ANTHROPIC_MODEL`
-3. `DEFAULT_ANTHROPIC_MODEL` (derzeit `claude-sonnet-4-6`)
+3. `DEFAULT_ANTHROPIC_MODEL` (derzeit `claude-sonnet-5-5`)
 
 Beim Start steht im Log einmal je Kombination
 `Anthropic-Modell: <name> (Quelle: argument|env|default)`.
@@ -237,16 +237,27 @@ unabhängig von `ANTHROPIC_MODEL`: Die 5.x-Modelle lehnen den Tooltyp
 `computer_20251124` ab. Die Migration auf `computer_toolset_20260801` ist
 Etappe E4 (Journal elder-berry#1505).
 
-**Bis Etappe E3 (Journal elder-berry#1503) nur `claude-*-4-x` setzen.**
-5.x-Modelle lehnen erzwungenes `tool_choice` ab (Route-/Nearby-Parser) und
-liefern Thinking-Blöcke; der Client warnt beim Start, blockiert aber nicht.
+Erlaubt sind `claude-*-5-x` (z.B. `claude-opus-5-5`) und `claude-*-4-x`
+(Stand E3, Journal elder-berry#1506). Damit beide Generationen ohne
+Codeänderung laufen:
+
+- `tool_call` (Route-/Nearby-Parser) nutzt Structured Outputs
+  (`output_config.format` mit dem `input_schema` des Tools) statt
+  erzwungenem `tool_choice`, das die 5.x-Modelle ablehnen. Schemas brauchen
+  `additionalProperties: false` auf allen Objekt-Ebenen.
+- `output_config.effort` wird modellunabhängig gesendet: `low` für
+  `generate`, `describe_image`, `tool_call`; `medium` für `ClaudeAgent`.
+- `max_tokens` zählt Thinking mit: `generate` 8192, `tool_call` /
+  `describe_image` / `ClaudeAgent` 4096. Die Texte werden nur aus
+  `text`-Blöcken gelesen (Thinking-Blöcke werden übersprungen).
+- Werte stehen zentral in `llm/anthropic_model.py`.
 
 Rootserver (keine `.env`): per systemd-Drop-in setzen.
 
 ```bash
 sudo systemctl edit elder-berry
 # [Service]
-# Environment=ANTHROPIC_MODEL=claude-sonnet-4-6
+# Environment=ANTHROPIC_MODEL=claude-opus-5-5
 sudo systemctl restart elder-berry
 journalctl -u elder-berry -n 200 | grep -E "Anthropic-Modell|LLM-Backend"
 ```

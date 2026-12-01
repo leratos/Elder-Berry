@@ -323,7 +323,7 @@ wird weiterhin durchgelassen.
 
 | Modus | Modell | Einsatz |
 |---|---|---|
-| Primär | Anthropic Claude Sonnet 4.6 (`claude-sonnet-4-6`) | Gespräch, PC-Steuerung, alle Aufgaben |
+| Primär | Anthropic Claude (Default `claude-sonnet-5-5`, wählbar per `ANTHROPIC_MODEL`; Computer-Use fest `claude-sonnet-4-6`) | Gespräch, PC-Steuerung, alle Aufgaben |
 | Fallback | Ollama phi4:14b | Offline-Modus, kein Internet nötig |
 | Agent | Anthropic Claude Sonnet 4.6 | Komplexe Aufgaben via Matrix (Journal, Docs, Tests) |
 
