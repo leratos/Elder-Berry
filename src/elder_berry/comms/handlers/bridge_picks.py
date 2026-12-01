@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from elder_berry.comms.commands.mail_commands import MAIL_ID_PATTERN
@@ -19,6 +20,31 @@ if TYPE_CHECKING:
     from elder_berry.comms.message_channel import IncomingMessage
 
 logger = logging.getLogger(__name__)
+
+LIST_INDEX_PATTERN = re.compile(
+    r"^\s*(?:(?:treffer|nummer|nr\.?)\s*)?(\d{1,3})\s*$",
+    re.IGNORECASE,
+)
+"""#1355 E3: ganze Nachricht = Listen-Index ("12", "Treffer 3", "nr. 2").
+Bewusst eng (Lera-Entscheidung 1): keine Wortzahlen, keine Saetze, kein "#"."""
+
+MAIL_UID_REF_PATTERN = re.compile(r"^\s*#(\d{1,10})\s*$")
+"""#1355 E4: ganze Nachricht = "#N" -> Mail-UID-Referenz ueber ``mail_by_id``."""
+
+LIST_TYPE_LABELS: dict[str, str] = {
+    "search": "Suchergebnisse",
+    "mail_inbox": "Mail-Liste",
+    "note_search": "Notiz-Treffer",
+    "route_contact_pick": "Kontakt-Auswahl für die Route",
+    "route_poi_pick": "Zwischenstopp-Auswahl für die Route",
+    "nearby_place_pick": "Orte in der Nähe",
+}
+"""Klartext-Namen der Listentypen fuer die Out-of-range-Meldung."""
+
+_PICKS_WITHOUT_USER_TURN: frozenset[str] = frozenset({"note_search"})
+"""Dispatcher, die den User-Turn NICHT selbst in die ChatHistory schreiben.
+search/mail_inbox laufen ueber ``handle_remote_command`` (synthetischer
+Command als User-Zeile), route/nearby schreiben ``msg.body`` selbst."""
 
 
 class PickDispatchMixin(BridgeHandlerBase):
@@ -118,6 +144,86 @@ class PickDispatchMixin(BridgeHandlerBase):
             self._chat_history.add(msg.sender, "user", msg.body)
             self._chat_history.add(msg.sender, "assistant", history)
         return True
+
+    async def _maybe_dispatch_list_index(self, msg: IncomingMessage) -> bool:
+        """#1355 E3/E4: deterministischer Listen-Pick vor dem LLM.
+
+        - "#N" (ganze Nachricht) -> Mail-UID-Pfad (E4), unabhaengig von der
+          juengsten Liste; die bestehende Kette in ``handle_remote_command``
+          entscheidet Listen-Eintrag (N <= len Inbox) vs. echter UID-Lookup.
+        - Index-Muster (E3) + aktive Liste -> juengste registrierte Liste
+          (Lera-Entscheidung 3); ausserhalb des Bereichs deterministischer
+          Text (Entscheidung 2), sonst ``_dispatch_pick``.
+
+        Returns:
+            True wenn verarbeitet (Caller returnt early), sonst False
+            (normaler LLM-Flow).
+        """
+        body = msg.body or ""
+
+        uid_match = MAIL_UID_REF_PATTERN.match(body)
+        if uid_match:
+            return await self._dispatch_mail_uid_ref(msg, uid_match.group(1))
+
+        index_match = LIST_INDEX_PATTERN.match(body)
+        if index_match is None or self._conversation_lists is None:
+            return False
+        latest = self._conversation_lists.get_latest_active(msg.sender)
+        if latest is None:
+            # Zahl ohne aktive Liste ist keine Listenreferenz.
+            return False
+
+        _list_ref, list_type, items = latest
+        index = int(index_match.group(1))
+        logger.info(
+            "List-Index-Intercept: list_type=%s, index=%d, Listenlaenge=%d",
+            list_type,
+            index,
+            len(items),
+        )
+
+        if index < 1 or index > len(items):
+            text = self._out_of_range_text(list_type, index, len(items))
+            await self._channel.send_text(msg.room_id, text)
+            self._chat_history.add(msg.sender, "user", body)
+            self._chat_history.add(msg.sender, "assistant", text)
+            return True
+
+        if list_type in _PICKS_WITHOUT_USER_TURN:
+            self._chat_history.add(msg.sender, "user", body)
+        await self._dispatch_pick(msg, list_type, items[index - 1])
+        return True
+
+    async def _dispatch_mail_uid_ref(self, msg: IncomingMessage, uid: str) -> bool:
+        """E4: "#N" als synthetisches "mail #N" an ``mail_by_id`` geben.
+
+        Kein ``_in_llm_command``-Eintrag: der Reroute auf die aktive
+        Inbox-Liste in ``handle_remote_command`` soll greifen (N <= len).
+        """
+        if self._remote_commands is None:
+            return False
+
+        from elder_berry.comms.message_channel import IncomingMessage as IM
+
+        cmd_msg = IM(
+            sender=msg.sender,
+            room_id=msg.room_id,
+            body=f"mail #{uid}",
+            timestamp=msg.timestamp,
+        )
+        logger.info("List-Index-Intercept: #%s -> mail_by_id", uid)
+        await self.handle_remote_command(cmd_msg, "mail_by_id")
+        return True
+
+    @staticmethod
+    def _out_of_range_text(list_type: str, index: int, count: int) -> str:
+        """Deterministische Meldung mit echter Anzahl und Listentyp."""
+        label = LIST_TYPE_LABELS.get(list_type, f"Liste '{list_type}'")
+        entries = "1 Eintrag" if count == 1 else f"{count} Einträge"
+        return (
+            f"Nummer {index} gibt es nicht – die aktuelle Liste "
+            f"({label}) hat {entries}."
+        )
 
     async def handle_location_message(
         self, msg: IncomingMessage

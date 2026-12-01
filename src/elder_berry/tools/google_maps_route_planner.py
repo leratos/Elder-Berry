@@ -232,7 +232,15 @@ class GoogleMapsRoutePlanner:
 
         resp = self._client.get(DIRECTIONS_URL, params=params)
         resp.raise_for_status()
-        return self._parse_directions(resp.json(), origin, waypoints, destination)
+        result = self._parse_directions(resp.json(), origin, waypoints, destination)
+        # #1519 E7: Live-Nachweis ohne httpx-INFO (#1513) -- bewusst ohne
+        # Adressen und ohne Key, nur Anzahl + Modus.
+        logger.info(
+            "Route geplant: %d Zwischenstopps, Modus %s",
+            len(waypoints),
+            params["mode"],
+        )
+        return result
 
     def _parse_directions(
         self,

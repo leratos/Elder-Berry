@@ -159,13 +159,45 @@ class TestChatHistoryFormat:
         assert "Saleria: 3 Mails gefunden" in result
 
     def test_format_long_text_truncated(self):
+        """#1355 E5: Cap 2000, Head+Tail, Marker mit Zeichenzahl."""
         history = ChatHistory()
-        long_text = "x" * 600
+        long_text = "K" * 2500 + "S" * 2500  # 5000 Zeichen
         history.add("@u:m", "assistant", long_text)
 
         result = history.format_for_prompt("@u:m")
-        assert "... (gekürzt)" in result
-        assert len(result) < 700
+        assert "[... 3100 Zeichen ausgelassen ...]" in result
+        assert "Saleria: " + "K" * 1400 + "\n" in result
+        assert result.endswith("\n" + "S" * 500)
+        assert len(result) < 2100
+
+    def test_format_600_chars_not_truncated(self):
+        """Frueher ab 500 gekuerzt -- jetzt erst ueber 2000."""
+        history = ChatHistory()
+        history.add("@u:m", "assistant", "x" * 600)
+        result = history.format_for_prompt("@u:m")
+        assert "x" * 600 in result
+        assert "ausgelassen" not in result
+
+    def test_format_exactly_cap_not_truncated(self):
+        history = ChatHistory()
+        history.add("@u:m", "assistant", "y" * 2000)
+        result = history.format_for_prompt("@u:m")
+        assert "y" * 2000 in result
+        assert "ausgelassen" not in result
+
+    def test_format_nearby_list_17_entries_uncut(self):
+        """Die 17-Eintrag-Nearby-Liste (~1.6 KB) aus #1354 bleibt ganz."""
+        lines = [
+            f"{i}. Tankstelle Musterstrasse {i}, 04109 Leipzig -- 1,{i} km, geoeffnet bis 22 Uhr, 4,{i} Sterne"
+            for i in range(1, 18)
+        ]
+        text = "\n".join(lines) + "\nWelcher? Sag mir Treffer 1"
+        assert 1500 < len(text) <= 2000
+        history = ChatHistory()
+        history.add("@u:m", "assistant", text)
+        result = history.format_for_prompt("@u:m")
+        assert text in result
+        assert "ausgelassen" not in result
 
     def test_format_only_target_user(self):
         history = ChatHistory()
