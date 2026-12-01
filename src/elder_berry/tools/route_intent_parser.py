@@ -131,6 +131,7 @@ ROUTE_EXTRACT_TOOL: dict[str, Any] = {
                     "value": {"type": "string"},
                 },
                 "required": ["type"],
+                "additionalProperties": False,
             },
             "destination": {
                 "type": "object",
@@ -139,6 +140,7 @@ ROUTE_EXTRACT_TOOL: dict[str, Any] = {
                     "value": {"type": "string"},
                 },
                 "required": ["type", "value"],
+                "additionalProperties": False,
             },
             "waypoints": {
                 "type": "array",
@@ -163,6 +165,7 @@ ROUTE_EXTRACT_TOOL: dict[str, Any] = {
                         },
                     },
                     "required": ["type", "value"],
+                    "additionalProperties": False,
                 },
             },
             "arrival_time_text": {
@@ -174,6 +177,9 @@ ROUTE_EXTRACT_TOOL: dict[str, Any] = {
             },
         },
         "required": ["destination", "waypoints"],
+        # Structured Outputs (E3, Journal elder-berry#1506) verlangen
+        # additionalProperties: false auf allen Objekt-Ebenen.
+        "additionalProperties": False,
     },
 }
 
@@ -248,7 +254,6 @@ class RouteIntentParser:
             prompt=text,
             tool=ROUTE_EXTRACT_TOOL,
             system=_SYSTEM_PROMPT,
-            max_tokens=1024,
         )
         intent = self._raw_to_intent(raw)
         return self._repair_common_chained_route_phrasing(text, intent)

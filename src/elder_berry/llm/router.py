@@ -94,10 +94,11 @@ class LLMRouter(LLMClient):
         *,
         privacy_state: PrivacyLike | None = None,
     ) -> "LLMRouter":
-        """Router mit Standard-Kette: Anthropic (Sonnet 4.6) → Ollama (phi4:14b).
+        """Router mit Standard-Kette: Anthropic → Ollama (phi4:14b).
 
         Args:
-            primary_model:  Anthropic-Modell (default: claude-sonnet-4-6).
+            primary_model:  Anthropic-Modell (default: ANTHROPIC_MODEL bzw.
+                            DEFAULT_ANTHROPIC_MODEL, siehe anthropic_model.py).
             fallback_model: Ollama-Modell    (default: phi4:14b).
             privacy_state:  Optionaler Privacy-Schalter (hart lokal).
         """

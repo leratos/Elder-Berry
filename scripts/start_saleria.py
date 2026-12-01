@@ -1289,8 +1289,11 @@ def _init_context_and_tools(secrets, assistant, svc, tower_agent=None):
         try:
             from elder_berry.actions.computer_use import ComputerUseController
             from elder_berry.llm.anthropic_client import AnthropicClient
+            from elder_berry.llm.anthropic_model import COMPUTER_USE_MODEL
 
-            cu_client = AnthropicClient()
+            # Fest gepinnt, unabhaengig von ANTHROPIC_MODEL: 5.x-Modelle
+            # lehnen computer_20251124 ab (Migration = E4, Journal #1505).
+            cu_client = AnthropicClient(model=COMPUTER_USE_MODEL)
             if cu_client.is_available():
                 tools["computer_use"] = ComputerUseController(
                     anthropic_client=cu_client,
