@@ -1,19 +1,24 @@
-"""Anthropic-Client – Claude Sonnet 4.6 als primäres LLM-Backend."""
+"""Anthropic-Client – Claude als primäres LLM-Backend (Modell: siehe anthropic_model)."""
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
+from typing import Any
 
 from dotenv import load_dotenv
 
+from .anthropic_model import resolve_anthropic_model
 from .base import LLMClient
 
 load_dotenv()
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+logger = logging.getLogger(__name__)
 
-# Beta-Header und Tool-Version für Sonnet 4.6 / Opus 4.6 / Opus 4.5
+# Beta-Header und Tool-Version für Computer-Use. Gilt nur für das gepinnte
+# COMPUTER_USE_MODEL (anthropic_model.py); 5.x-Modelle brauchen
+# computer_toolset_20260801 (E4, Journal elder-berry#1505).
 COMPUTER_USE_BETA = "computer-use-2025-11-24"
 COMPUTER_USE_TOOL_VERSION = "computer_20251124"
 
@@ -41,12 +46,15 @@ class ComputerUseAction:
 
 class AnthropicClient(LLMClient):
     """
-    LLM-Client für die Anthropic API (Claude Sonnet 4.6).
+    LLM-Client für die Anthropic API (Claude).
 
     Primäres Backend des LLMRouter – höchste Antwortqualität für
     Charakter-Konsistenz, JSON-Aktionsparsen und RAG-Kontext-Verarbeitung.
 
     Unterstützt auch Computer Use (Vision + Tool) über die Beta-API.
+
+    Modell: explizites ``model``-Argument > ANTHROPIC_MODEL > Default
+    (zentrale Auflösung in ``anthropic_model.py``).
 
     Benötigt: ANTHROPIC_API_KEY (Umgebungsvariable oder .env)
               anthropic-Paket: pip install anthropic (oder pip install -e .[remote])
@@ -54,8 +62,8 @@ class AnthropicClient(LLMClient):
 
     name = "anthropic"
 
-    def __init__(self, model: str = DEFAULT_MODEL) -> None:
-        self.model = model
+    def __init__(self, model: str | None = None) -> None:
+        self.model = resolve_anthropic_model(model)
         self._api_key: str | None = os.environ.get("ANTHROPIC_API_KEY")
         self._client = None
 
@@ -89,7 +97,7 @@ class AnthropicClient(LLMClient):
 
     def generate(self, prompt: str, system: str = "") -> str:
         """
-        Sendet einen Prompt an Claude Sonnet 4.6 und gibt die Antwort zurück.
+        Sendet einen Prompt an Claude und gibt die Antwort zurück.
 
         Args:
             prompt: Der Benutzer-Prompt.
@@ -113,7 +121,6 @@ class AnthropicClient(LLMClient):
 
         try:
             msg = self._get_client().messages.create(**kwargs)
-            return msg.content[0].text
         except _anthropic.APIStatusError as e:
             raise RuntimeError(
                 f"Anthropic API-Fehler: {e.status_code} – {e.message}"
@@ -122,6 +129,7 @@ class AnthropicClient(LLMClient):
             raise RuntimeError(f"Anthropic nicht erreichbar: {e}") from e
         except _anthropic.RateLimitError as e:
             raise RuntimeError(f"Anthropic Rate-Limit erreicht: {e}") from e
+        return self._extract_text(msg, "generate")
 
     def tool_call(
         self,
@@ -242,7 +250,6 @@ class AnthropicClient(LLMClient):
 
         try:
             msg = self._get_client().messages.create(**kwargs)
-            return msg.content[0].text
         except _anthropic.APIStatusError as e:
             raise RuntimeError(
                 f"Anthropic API-Fehler: {e.status_code} – {e.message}"
@@ -251,6 +258,33 @@ class AnthropicClient(LLMClient):
             raise RuntimeError(f"Anthropic nicht erreichbar: {e}") from e
         except _anthropic.RateLimitError as e:
             raise RuntimeError(f"Anthropic Rate-Limit erreicht: {e}") from e
+        return self._extract_text(msg, "describe_image")
+
+    @staticmethod
+    def _extract_text(msg: Any, path: str) -> str:
+        """Verkettet alle ``text``-Blöcke der Antwort.
+
+        Thinking-Blöcke (5.x-Modelle) und andere Blocktypen werden
+        übersprungen. Bei ``stop_reason == "max_tokens"`` wird gewarnt
+        (ohne Prompt-Inhalt).
+
+        Raises:
+            RuntimeError: Wenn die Antwort keinen Text enthält. Der
+                LLMRouter fällt dann auf das nächste Backend zurück.
+        """
+        stop_reason = getattr(msg, "stop_reason", None)
+        if stop_reason == "max_tokens":
+            logger.warning("Anthropic %s: Antwort bei max_tokens abgeschnitten", path)
+        text = "".join(
+            getattr(block, "text", "")
+            for block in getattr(msg, "content", None) or []
+            if getattr(block, "type", None) == "text"
+        )
+        if not text:
+            raise RuntimeError(
+                f"Anthropic-Antwort ohne Text-Block ({path}, stop_reason={stop_reason})"
+            )
+        return text
 
     def computer_use(
         self,

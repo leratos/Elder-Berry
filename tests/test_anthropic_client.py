@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from elder_berry.llm.anthropic_client import AnthropicClient, ComputerUseAction
+from elder_berry.llm.anthropic_model import DEFAULT_ANTHROPIC_MODEL
 
 _anthropic_installed = importlib.util.find_spec("anthropic") is not None
 requires_anthropic = pytest.mark.skipif(
@@ -37,9 +38,11 @@ def _inject_sdk_mock(client: AnthropicClient) -> MagicMock:
 def _make_message_response(text: str = "Antwort") -> MagicMock:
     """Erstellt eine Mock-Messages-API-Antwort."""
     block = MagicMock()
+    block.type = "text"
     block.text = text
     msg = MagicMock()
     msg.content = [block]
+    msg.stop_reason = "end_turn"
     return msg
 
 
@@ -77,7 +80,7 @@ def _make_tool_use_block(
 class TestAnthropicClientInit:
     def test_default_model(self):
         client = AnthropicClient()
-        assert client.model == "claude-sonnet-4-6"
+        assert client.model == DEFAULT_ANTHROPIC_MODEL
 
     def test_custom_model(self):
         client = AnthropicClient(model="claude-opus-4-6")
@@ -760,3 +763,131 @@ class TestToolCall:
                 prompt="x",
                 tool={"name": "t", "description": "", "input_schema": {}},
             )
+
+
+# ---------------------------------------------------------------------------
+# E1 (Journal elder-berry#1503): Modellaufloesung + robuste Textauswertung
+# ---------------------------------------------------------------------------
+
+
+def _block(block_type: str, text: str | None = None) -> MagicMock:
+    """Content-Block mit festem ``type``; thinking-Bloecke ohne ``text``-Attribut."""
+    block = MagicMock(spec=["type", "text"] if text is not None else ["type", "thinking"])
+    block.type = block_type
+    if text is not None:
+        block.text = text
+    else:
+        block.thinking = ""
+    return block
+
+
+def _response(*blocks: MagicMock, stop_reason: str = "end_turn") -> MagicMock:
+    msg = MagicMock()
+    msg.content = list(blocks)
+    msg.stop_reason = stop_reason
+    return msg
+
+
+class TestAnthropicModelResolution:
+    def test_env_model_used(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-6")
+        assert AnthropicClient().model == "claude-opus-4-6"
+
+    def test_argument_beats_env(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-6")
+        assert AnthropicClient(model="claude-haiku-4-5").model == "claude-haiku-4-5"
+
+    @requires_anthropic
+    def test_resolved_env_model_sent_to_api(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-6")
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _make_message_response("ok")
+
+        client.generate("test")
+
+        assert sdk.messages.create.call_args.kwargs["model"] == "claude-opus-4-6"
+
+
+class TestAnthropicTextExtraction:
+    @requires_anthropic
+    def test_generate_skips_thinking_block(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(
+            _block("thinking"), _block("text", "Hallo "), _block("text", "Lera")
+        )
+        assert client.generate("hi") == "Hallo Lera"
+
+    @requires_anthropic
+    def test_generate_only_thinking_raises_runtime_error(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(_block("thinking"))
+        with pytest.raises(RuntimeError, match="ohne Text-Block"):
+            client.generate("hi")
+
+    @requires_anthropic
+    def test_generate_empty_content_raises_runtime_error(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response()
+        with pytest.raises(RuntimeError, match="ohne Text-Block"):
+            client.generate("hi")
+
+    @requires_anthropic
+    def test_describe_image_skips_thinking_block(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(
+            _block("thinking"), _block("text", "Ein Hund")
+        )
+        assert client.describe_image("imgdata") == "Ein Hund"
+
+    @requires_anthropic
+    def test_describe_image_only_thinking_raises_runtime_error(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(_block("thinking"))
+        with pytest.raises(RuntimeError, match="describe_image"):
+            client.describe_image("imgdata")
+
+    @requires_anthropic
+    def test_max_tokens_stop_logs_warning_without_prompt(self, caplog):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(
+            _block("text", "abgeschn"), stop_reason="max_tokens"
+        )
+        with caplog.at_level("WARNING", logger="elder_berry.llm.anthropic_client"):
+            assert client.generate("GEHEIMER-PROMPT") == "abgeschn"
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("max_tokens" in m for m in messages)
+        assert not any("GEHEIMER-PROMPT" in m for m in messages)
+
+    @requires_anthropic
+    def test_max_tokens_values_unchanged_in_e1(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _make_message_response("ok")
+        client.describe_image("imgdata")
+        assert sdk.messages.create.call_args.kwargs["max_tokens"] == 1024
+
+    @requires_anthropic
+    def test_router_falls_back_when_only_thinking(self):
+        """Nachweis: RuntimeError statt AttributeError -> Router nutzt Fallback."""
+        from elder_berry.llm.router import LLMRouter
+
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(_block("thinking"))
+        fallback = MagicMock()
+        fallback.name = "ollama"
+        fallback.model = "phi4:14b"
+        fallback.is_available.return_value = True
+        fallback.generate.return_value = "lokal"
+
+        router = LLMRouter(primary=client, fallback=fallback)
+
+        assert router.generate("hi").startswith("lokal")
+        fallback.generate.assert_called_once()

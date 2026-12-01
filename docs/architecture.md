@@ -125,7 +125,8 @@ Konsequenzen, die bei Änderungen an Tool-Clients zu beachten sind:
 |---|---|---|
 | `Assistant` | `core.assistant` | Orchestrator: LLM → Aktion → TTS → Avatar → Memory |
 | `LLMRouter` | `llm.router` | Anthropic (primär) → Ollama (Fallback) |
-| `AnthropicClient` | `llm.anthropic_client` | Claude Sonnet 4.6, primäres LLM-Backend |
+| `AnthropicClient` | `llm.anthropic_client` | Claude (Modell per `ANTHROPIC_MODEL`), primäres LLM-Backend |
+| — | `llm.anthropic_model` | Zentrale Anthropic-Modellauflösung, Default und Computer-Use-Pin |
 | `SecretStore` | `core.secret_store` | Fernet-verschlüsselter Credential-Speicher |
 | `AudioRouter` | `core.audio_router` | Thread-safe Audio-Routing (matrix_only / matrix_and_local) |
 | `TTSRouter` | `core.tts_router` | ElevenLabs (primär) → CoquiTTS → WindowsTTS (Notfall) |
@@ -216,6 +217,41 @@ Konsequenzen, die bei Änderungen an Tool-Clients zu beachten sind:
 | `ProposalsAPI` | `web.proposals_api` | Dashboard-API für Plugin-Vorschläge (Phase 78) |
 | `PluginsAPI` | `web.plugins_api` | Dashboard-API für Plugin-Inspector (Phase 77.5) |
 | `WebFetcher` | `tools.web_fetcher` | SSRF-Schutz (private/loopback/metadata-IPs geblockt), 5 MB Stream-Cap (Phase 65 + 70 H3) |
+
+### LLM-Modellwahl (Anthropic)
+
+Alle Anthropic-Aufrufe (`AnthropicClient`: Chat via `LLMRouter`,
+`tool_call`, `describe_image`, DocumentClassifier; `ClaudeAgent`;
+Setup-Wizard-Verbindungstest) lösen ihr Modell zentral in
+`llm/anthropic_model.py` auf:
+
+1. explizites `model`-Argument
+2. Umgebungsvariable `ANTHROPIC_MODEL`
+3. `DEFAULT_ANTHROPIC_MODEL` (derzeit `claude-sonnet-4-6`)
+
+Beim Start steht im Log einmal je Kombination
+`Anthropic-Modell: <name> (Quelle: argument|env|default)`.
+
+**Computer-Use ist gepinnt** auf `COMPUTER_USE_MODEL` (`claude-sonnet-4-6`),
+unabhängig von `ANTHROPIC_MODEL`: Die 5.x-Modelle lehnen den Tooltyp
+`computer_20251124` ab. Die Migration auf `computer_toolset_20260801` ist
+Etappe E4 (Journal elder-berry#1505).
+
+**Bis Etappe E3 (Journal elder-berry#1503) nur `claude-*-4-x` setzen.**
+5.x-Modelle lehnen erzwungenes `tool_choice` ab (Route-/Nearby-Parser) und
+liefern Thinking-Blöcke; der Client warnt beim Start, blockiert aber nicht.
+
+Rootserver (keine `.env`): per systemd-Drop-in setzen.
+
+```bash
+sudo systemctl edit elder-berry
+# [Service]
+# Environment=ANTHROPIC_MODEL=claude-sonnet-4-6
+sudo systemctl restart elder-berry
+journalctl -u elder-berry -n 200 | grep -E "Anthropic-Modell|LLM-Backend"
+```
+
+Lokal (Tower/Laptop): `ANTHROPIC_MODEL=...` in `.env`.
 
 ## Projektstruktur
 
