@@ -990,3 +990,38 @@ class TestAnthropicTextExtraction:
 
         assert router.generate("hi").startswith("lokal")
         fallback.generate.assert_called_once()
+
+
+class TestEffortOnlyForSupportingModels:
+    """Codex-Befund PR #420: Haiku 4.5 & Co. lehnen output_config.effort ab."""
+
+    @requires_anthropic
+    def test_generate_without_output_config_for_haiku_4_5(self):
+        client = _make_client()
+        client.model = "claude-haiku-4-5"
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _make_message_response("ok")
+        client.generate("hi")
+        assert "output_config" not in sdk.messages.create.call_args.kwargs
+
+    @requires_anthropic
+    def test_describe_image_without_output_config_for_sonnet_4_5(self):
+        client = _make_client()
+        client.model = "claude-sonnet-4-5"
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _make_message_response("ok")
+        client.describe_image("imgdata")
+        assert "output_config" not in sdk.messages.create.call_args.kwargs
+
+    @requires_anthropic
+    def test_tool_call_keeps_format_but_drops_effort_for_haiku_4_5(self):
+        client = _make_client()
+        client.model = "claude-haiku-4-5"
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
+        client.tool_call(
+            prompt="x", tool={"name": "t", "description": "", "input_schema": _SCHEMA}
+        )
+        assert sdk.messages.create.call_args.kwargs["output_config"] == {
+            "format": {"type": "json_schema", "schema": _SCHEMA}
+        }

@@ -690,3 +690,16 @@ class TestClaudeAgentModelResolution:
         kwargs = sdk.messages.create.call_args.kwargs
         assert kwargs["output_config"] == {"effort": "medium"}
         assert kwargs["max_tokens"] == 4096
+
+    def test_no_output_config_for_haiku_4_5(self, project_root):
+        """Codex-Befund PR #420: kein effort fuer Modelle ohne Unterstuetzung."""
+        agent = ClaudeAgent(
+            api_key="sk-ant-test", project_root=project_root, model="claude-haiku-4-5"
+        )
+        sdk = MagicMock()
+        sdk.messages.create.return_value = _make_api_response("answer_only")
+        agent._client = sdk
+
+        agent.process("Hallo")
+
+        assert "output_config" not in sdk.messages.create.call_args.kwargs

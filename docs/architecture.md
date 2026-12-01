@@ -237,16 +237,20 @@ unabhängig von `ANTHROPIC_MODEL`: Die 5.x-Modelle lehnen den Tooltyp
 `computer_20251124` ab. Die Migration auf `computer_toolset_20260801` ist
 Etappe E4 (Journal elder-berry#1505).
 
-Erlaubt sind `claude-*-5-x` (z.B. `claude-opus-5-5`) und `claude-*-4-x`
-(Stand E3, Journal elder-berry#1506). Damit beide Generationen ohne
+Vorgesehen sind die 5.x-Modelle (z.B. `claude-opus-5-5`), `claude-sonnet-4-6`
+und Opus ab 4.5 (Stand E3, Journal elder-berry#1506). Damit diese ohne
 Codeänderung laufen:
 
 - `tool_call` (Route-/Nearby-Parser) nutzt Structured Outputs
   (`output_config.format` mit dem `input_schema` des Tools) statt
   erzwungenem `tool_choice`, das die 5.x-Modelle ablehnen. Schemas brauchen
   `additionalProperties: false` auf allen Objekt-Ebenen.
-- `output_config.effort` wird modellunabhängig gesendet: `low` für
-  `generate`, `describe_image`, `tool_call`; `medium` für `ClaudeAgent`.
+- `output_config.effort`: `low` für `generate`, `describe_image`,
+  `tool_call`; `medium` für `ClaudeAgent`. Für Modelle, die effort ablehnen
+  (Haiku 4.5, Sonnet 4.5, Opus/Sonnet 4.0, Opus 4.1, 3.x), wird der
+  Parameter weggelassen (`supports_effort()`, Ausnahmeliste). Ob deren
+  Structured Outputs für die Route-/Nearby-Schemas reichen, ist nicht
+  geprüft.
 - `max_tokens` zählt Thinking mit: `generate` 8192, `tool_call` /
   `describe_image` / `ClaudeAgent` 4096. Die Texte werden nur aus
   `text`-Blöcken gelesen (Thinking-Blöcke werden übersprungen).

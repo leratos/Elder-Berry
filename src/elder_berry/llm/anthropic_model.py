@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +42,46 @@ SOURCE_ENV = "env"
 SOURCE_DEFAULT = "default"
 
 # --- effort (output_config.effort) ------------------------------------------
-# Wird modellunabhängig gesendet; auch Sonnet 4.6 akzeptiert es (M3/T4,
-# Journal elder-berry#1506). Computer-Use sendet KEIN effort (bis E4).
+# Unterstützt von allen 5.x-Modellen, Sonnet 4.6 (M3/T4, Journal
+# elder-berry#1506) und Opus ab 4.5. Ältere Modelle lehnen den Parameter
+# ab (u.a. Haiku 4.5, Sonnet 4.5, Opus/Sonnet 4.0/4.1, 3.x) -- für sie wird
+# er weggelassen (Codex-Befund PR #420). Ausnahmeliste statt Positivliste,
+# damit künftige Modelle effort automatisch bekommen.
+# Computer-Use sendet KEIN effort (bis E4).
 #: generate (Chat, Rezept, DocumentClassifier, ...), describe_image, tool_call.
 EFFORT_DEFAULT = "low"
 #: ClaudeAgent (Projekt-Agent mit Whitelist-Aktionen).
 EFFORT_CLAUDE_AGENT = "medium"
+
+_NO_EFFORT_MODELS = re.compile(
+    r"^claude-(?:"
+    r"3-"  # alle 3.x-IDs (claude-3-...)
+    r"|(?:haiku|sonnet)-4-5(?:-|$)"  # Haiku 4.5, Sonnet 4.5 (+ Datums-Suffix)
+    r"|(?:opus|sonnet)-4(?:-[01])?(?:-\d{8})?$"  # Opus/Sonnet 4.0 und Opus 4.1
+    r")"
+)
+
+
+def supports_effort(model: str) -> bool:
+    """True, wenn das Modell ``output_config.effort`` akzeptiert."""
+    return _NO_EFFORT_MODELS.match(model) is None
+
+
+def build_output_config(
+    model: str, effort: str, response_format: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Baut ``output_config`` für einen Request oder ``None``, wenn leer.
+
+    ``effort`` wird nur gesetzt, wenn ``supports_effort(model)``;
+    ``response_format`` (Structured Outputs) immer.
+    """
+    config: dict[str, Any] = {}
+    if supports_effort(model):
+        config["effort"] = effort
+    if response_format is not None:
+        config["format"] = response_format
+    return config or None
+
 
 # --- max_tokens -------------------------------------------------------------
 # Thinking-Tokens zählen mit (5.x-Modelle denken adaptiv). Abgerechnet wird

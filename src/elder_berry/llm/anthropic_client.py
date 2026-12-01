@@ -15,6 +15,7 @@ from .anthropic_model import (
     MAX_TOKENS_DESCRIBE_IMAGE,
     MAX_TOKENS_GENERATE,
     MAX_TOKENS_TOOL_CALL,
+    build_output_config,
     resolve_anthropic_model,
 )
 from .base import LLMClient
@@ -122,8 +123,10 @@ class AnthropicClient(LLMClient):
             "model": self.model,
             "max_tokens": MAX_TOKENS_GENERATE,
             "messages": [{"role": "user", "content": prompt}],
-            "output_config": {"effort": EFFORT_DEFAULT},
         }
+        output_config = build_output_config(self.model, EFFORT_DEFAULT)
+        if output_config:
+            kwargs["output_config"] = output_config
         if system:
             kwargs["system"] = system
 
@@ -187,10 +190,11 @@ class AnthropicClient(LLMClient):
             "model": self.model,
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
-            "output_config": {
-                "effort": EFFORT_DEFAULT,
-                "format": {"type": "json_schema", "schema": tool["input_schema"]},
-            },
+            "output_config": build_output_config(
+                self.model,
+                EFFORT_DEFAULT,
+                {"type": "json_schema", "schema": tool["input_schema"]},
+            ),
         }
         if system_parts:
             kwargs["system"] = "\n\n".join(system_parts)
@@ -269,8 +273,10 @@ class AnthropicClient(LLMClient):
             "model": self.model,
             "max_tokens": MAX_TOKENS_DESCRIBE_IMAGE,
             "messages": messages,
-            "output_config": {"effort": EFFORT_DEFAULT},
         }
+        output_config = build_output_config(self.model, EFFORT_DEFAULT)
+        if output_config:
+            kwargs["output_config"] = output_config
         if system:
             kwargs["system"] = system
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from elder_berry.llm.anthropic_model import (
     ANTHROPIC_MODEL_ENV,
     COMPUTER_USE_MODEL,
@@ -11,8 +13,10 @@ from elder_berry.llm.anthropic_model import (
     SOURCE_ARGUMENT,
     SOURCE_DEFAULT,
     SOURCE_ENV,
+    build_output_config,
     resolve_anthropic_model,
     resolve_anthropic_model_with_source,
+    supports_effort,
 )
 
 _LOGGER = "elder_berry.llm.anthropic_model"
@@ -104,3 +108,67 @@ class TestE3Values:
         assert m.MAX_TOKENS_TOOL_CALL == 4096
         assert m.MAX_TOKENS_DESCRIBE_IMAGE == 4096
         assert m.MAX_TOKENS_CLAUDE_AGENT == 4096
+
+
+class TestSupportsEffort:
+    """Codex-Befund PR #420: effort nur fuer Modelle, die ihn akzeptieren."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "claude-sonnet-5",
+            "claude-opus-5",
+            "claude-fable-5-2",
+            "claude-sonnet-4-6",
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-opus-4-5",
+            "claude-opus-4-5-20251101",
+            "irgendein-kuenftiges-modell",
+        ],
+    )
+    def test_supported(self, model):
+        assert supports_effort(model) is True
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-5-20250929",
+            "claude-opus-4-1",
+            "claude-opus-4-1-20250805",
+            "claude-opus-4-0",
+            "claude-opus-4-20250514",
+            "claude-sonnet-4-0",
+            "claude-sonnet-4-20250514",
+            "claude-3-5-haiku-20241022",
+            "claude-3-7-sonnet-latest",
+        ],
+    )
+    def test_not_supported(self, model):
+        assert supports_effort(model) is False
+
+
+class TestBuildOutputConfig:
+    def test_effort_only(self):
+        assert build_output_config("claude-sonnet-5-5", "low") == {"effort": "low"}
+
+    def test_none_when_empty(self):
+        assert build_output_config("claude-haiku-4-5", "low") is None
+
+    def test_format_without_effort_for_old_model(self):
+        fmt = {"type": "json_schema", "schema": {}}
+        assert build_output_config("claude-haiku-4-5", "low", fmt) == {"format": fmt}
+
+    def test_effort_and_format(self):
+        fmt = {"type": "json_schema", "schema": {}}
+        assert build_output_config("claude-opus-5-5", "medium", fmt) == {
+            "effort": "medium",
+            "format": fmt,
+        }

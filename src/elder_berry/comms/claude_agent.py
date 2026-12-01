@@ -32,6 +32,7 @@ from typing import Any, cast
 from elder_berry.llm.anthropic_model import (
     EFFORT_CLAUDE_AGENT,
     MAX_TOKENS_CLAUDE_AGENT,
+    build_output_config,
     resolve_anthropic_model,
 )
 
@@ -837,16 +838,21 @@ class ClaudeAgent:
 
         system_prompt = self._build_system_prompt()
 
+        request: dict[str, Any] = {
+            "model": self._model,
+            "max_tokens": self._max_tokens,
+            "system": system_prompt,
+            "messages": [
+                {"role": "user", "content": user_message},
+            ],
+        }
+        # effort nur fuer Modelle, die ihn akzeptieren (Codex-Befund PR #420).
+        output_config = build_output_config(self._model, EFFORT_CLAUDE_AGENT)
+        if output_config:
+            request["output_config"] = output_config
+
         try:
-            response = client.messages.create(
-                model=self._model,
-                max_tokens=self._max_tokens,
-                system=system_prompt,
-                messages=[
-                    {"role": "user", "content": user_message},
-                ],
-                output_config={"effort": EFFORT_CLAUDE_AGENT},
-            )
+            response = client.messages.create(**request)
         except Exception as e:
             logger.error("Claude API Fehler: %s", e)
             return AgentResult(
