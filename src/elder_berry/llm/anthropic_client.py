@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -9,7 +10,13 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from .anthropic_model import resolve_anthropic_model
+from .anthropic_model import (
+    EFFORT_DEFAULT,
+    MAX_TOKENS_DESCRIBE_IMAGE,
+    MAX_TOKENS_GENERATE,
+    MAX_TOKENS_TOOL_CALL,
+    resolve_anthropic_model,
+)
 from .base import LLMClient
 
 load_dotenv()
@@ -113,8 +120,9 @@ class AnthropicClient(LLMClient):
 
         kwargs: dict = {
             "model": self.model,
-            "max_tokens": 2048,
+            "max_tokens": MAX_TOKENS_GENERATE,
             "messages": [{"role": "user", "content": prompt}],
+            "output_config": {"effort": EFFORT_DEFAULT},
         }
         if system:
             kwargs["system"] = system
@@ -136,45 +144,56 @@ class AnthropicClient(LLMClient):
         prompt: str,
         tool: dict,
         system: str = "",
-        max_tokens: int = 1024,
+        max_tokens: int = MAX_TOKENS_TOOL_CALL,
     ) -> dict:
-        """Erzwingt einen Tool-Use-Call und gibt das ``tool_input`` zurueck.
+        """Liefert ein schemagetreues JSON-Objekt zum ``input_schema`` des Tools.
 
-        Phase 92: vom RouteIntentParser genutzt, um Multi-Stop-Anfragen
-        in ein strukturiertes Schema zu zwingen (kein Freitext-Roundtrip,
-        kein Hallucinations-Risiko). Bewusst generisch -- jeder Caller,
-        der eine schema-getreue Antwort braucht, kann das Tool als Dict
-        uebergeben und kriegt das geparste Input-Dict zurueck.
+        Phase 92: vom RouteIntentParser (und NearbyIntentParser) genutzt,
+        um Freitext in ein strukturiertes Schema zu zwingen. Bewusst
+        generisch -- jeder Caller, der eine schema-getreue Antwort braucht,
+        uebergibt eine Tool-Definition und bekommt das geparste Dict.
+
+        E3 (Journal elder-berry#1503 Entscheidung 1, #1506): Intern
+        Structured Outputs (``output_config.format`` = json_schema mit
+        ``tool["input_schema"]``) statt erzwungenem ``tool_choice`` -- die
+        5.x-Modelle lehnen ``tool_choice`` type=tool mit 400 ab. Es wird
+        KEIN ``tools``/``tool_choice`` mehr gesendet. Die ``description``
+        des Tools (Extraktionshinweise) haengt an den System-Prompt, damit
+        sie dem Modell weiterhin vorliegt.
 
         Args:
             prompt: User-Prompt.
             tool: Tool-Definition (Dict mit ``name``, ``description``,
-                ``input_schema``).
+                ``input_schema``). Das Schema muss die Structured-Output-
+                Regeln erfuellen (u.a. ``additionalProperties: false`` auf
+                allen Objekt-Ebenen).
             system: Optionaler System-Prompt.
-            max_tokens: Cap fuer die Antwort. Tool-Calls brauchen normaler-
-                weise wenig, Default 1024.
+            max_tokens: Cap inkl. Thinking-Tokens (Default
+                ``MAX_TOKENS_TOOL_CALL``).
 
         Returns:
-            Das ``input``-Dict des Tool-Use-Blocks. Anthropic erzwingt
-            das Schema serverseitig via ``tool_choice``, der Caller
-            darf dem trauen.
+            Das aus den Text-Bloecken geparste JSON-Objekt.
 
         Raises:
-            RuntimeError: Bei API-Fehlern oder wenn die Antwort keinen
-                Tool-Use-Block enthielt (sollte mit ``tool_choice`` nie
-                passieren, aber defensiv geprueft).
+            RuntimeError: Bei API-Fehlern, fehlendem Text, ungueltigem JSON
+                oder wenn das JSON kein Objekt ist.
         """
         self._check_available()
+
+        description = str(tool.get("description") or "").strip()
+        system_parts = [part for part in (system.strip(), description) if part]
 
         kwargs: dict = {
             "model": self.model,
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
-            "tools": [tool],
-            "tool_choice": {"type": "tool", "name": tool["name"]},
+            "output_config": {
+                "effort": EFFORT_DEFAULT,
+                "format": {"type": "json_schema", "schema": tool["input_schema"]},
+            },
         }
-        if system:
-            kwargs["system"] = system
+        if system_parts:
+            kwargs["system"] = "\n\n".join(system_parts)
 
         try:
             msg = self._get_client().messages.create(**kwargs)
@@ -187,13 +206,19 @@ class AnthropicClient(LLMClient):
         except _anthropic.RateLimitError as e:
             raise RuntimeError(f"Anthropic Rate-Limit erreicht: {e}") from e
 
-        for block in msg.content:
-            if getattr(block, "type", None) == "tool_use":
-                # SDK liefert input als Dict zurueck.
-                return dict(block.input)
-        raise RuntimeError(
-            f"Anthropic-Antwort enthielt keinen tool_use-Block fuer '{tool['name']}'",
-        )
+        text = self._extract_text(msg, "tool_call")
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(
+                f"Anthropic-Antwort fuer '{tool['name']}' ist kein gueltiges JSON "
+                f"(stop_reason={getattr(msg, 'stop_reason', None)})"
+            ) from e
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Anthropic-Antwort fuer '{tool['name']}' ist kein JSON-Objekt"
+            )
+        return data
 
     def describe_image(
         self,
@@ -242,8 +267,9 @@ class AnthropicClient(LLMClient):
 
         kwargs: dict = {
             "model": self.model,
-            "max_tokens": 1024,
+            "max_tokens": MAX_TOKENS_DESCRIBE_IMAGE,
             "messages": messages,
+            "output_config": {"effort": EFFORT_DEFAULT},
         }
         if system:
             kwargs["system"] = system

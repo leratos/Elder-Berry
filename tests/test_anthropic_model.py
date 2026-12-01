@@ -1,4 +1,4 @@
-"""Tests fuer llm/anthropic_model.py -- zentrale Modellaufloesung (Journal elder-berry#1503, E1)."""
+"""Tests fuer llm/anthropic_model.py -- zentrale Modellaufloesung (Journal elder-berry#1503/#1506)."""
 
 from __future__ import annotations
 
@@ -82,29 +82,25 @@ class TestLogging:
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-class TestE3Guard:
-    def _warnings(self, caplog):
-        return [
-            r.getMessage()
-            for r in caplog.records
-            if r.name == _LOGGER and r.levelno == logging.WARNING
-        ]
+class TestE3Values:
+    """E3 (Journal elder-berry#1506): Default 5.5, Guard entfernt, Werte zentral."""
 
-    def test_warns_once_for_5x(self, caplog, monkeypatch):
+    def test_default_is_sonnet_5_5(self):
+        assert DEFAULT_ANTHROPIC_MODEL == "claude-sonnet-5-5"
+        assert resolve_anthropic_model() == "claude-sonnet-5-5"
+
+    def test_no_warning_for_5x_anymore(self, caplog, monkeypatch):
         caplog.set_level(logging.INFO, logger=_LOGGER)
         monkeypatch.setenv(ANTHROPIC_MODEL_ENV, "claude-opus-5-5")
-        resolve_anthropic_model()
-        resolve_anthropic_model()
-        resolve_anthropic_model("claude-opus-5-5")  # andere Quelle, gleiches Modell
-        assert self._warnings(caplog) == [
-            "claude-opus-5-5 ist erst mit E3 unterstuetzt (tool_call/Thinking)"
-        ]
+        assert resolve_anthropic_model() == "claude-opus-5-5"
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
-    def test_warns_for_bare_5_ids(self, caplog):
-        caplog.set_level(logging.INFO, logger=_LOGGER)
-        resolve_anthropic_model("claude-sonnet-5")
-        resolve_anthropic_model("claude-opus-5")
-        assert len(self._warnings(caplog)) == 2
+    def test_effort_and_max_tokens_constants(self):
+        from elder_berry.llm import anthropic_model as m
 
-    def test_does_not_block(self):
-        assert resolve_anthropic_model("claude-sonnet-5-5") == "claude-sonnet-5-5"
+        assert m.EFFORT_DEFAULT == "low"
+        assert m.EFFORT_CLAUDE_AGENT == "medium"
+        assert m.MAX_TOKENS_GENERATE == 8192
+        assert m.MAX_TOKENS_TOOL_CALL == 4096
+        assert m.MAX_TOKENS_DESCRIBE_IMAGE == 4096
+        assert m.MAX_TOKENS_CLAUDE_AGENT == 4096

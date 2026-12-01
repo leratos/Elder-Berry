@@ -207,7 +207,7 @@ class TestAnthropicGenerate:
 
         client.generate("test")
         kwargs = sdk.messages.create.call_args.kwargs
-        assert kwargs["max_tokens"] == 2048
+        assert kwargs["max_tokens"] == 8192
 
     @requires_anthropic
     def test_uses_configured_model(self):
@@ -300,7 +300,7 @@ class TestAnthropicDescribeImage:
         )
         kwargs = sdk.messages.create.call_args.kwargs
         assert kwargs["system"] == "Sei präzise."
-        assert kwargs["max_tokens"] == 1024
+        assert kwargs["max_tokens"] == 4096  # E3 (#1506)
         messages = kwargs["messages"]
         assert len(messages) == 1
         content = messages[0]["content"]
@@ -604,103 +604,178 @@ class TestParseComputerUseResponse:
 # ---------------------------------------------------------------------------
 
 
+_SCHEMA = {
+    "type": "object",
+    "properties": {"a": {"type": "string"}},
+    "required": ["a"],
+    "additionalProperties": False,
+}
+
+
+def _json_response(text: str, *, thinking: bool = False) -> MagicMock:
+    """Structured-Output-Antwort: JSON in text-Bloecken, optional mit thinking davor."""
+    blocks = [_block("thinking")] if thinking else []
+    blocks.append(_block("text", text))
+    return _response(*blocks)
+
+
 class TestToolCall:
+    """E3 (Journal elder-berry#1506): Structured Outputs statt forced tool_choice."""
+
     @requires_anthropic
-    def test_returns_tool_input(self) -> None:
+    def test_returns_parsed_json(self) -> None:
         client = _make_client()
         sdk = _inject_sdk_mock(client)
-        block = MagicMock()
-        block.type = "tool_use"
-        block.input = {"destination": {"type": "contact", "value": "Lisa"}}
-        resp = MagicMock()
-        resp.content = [block]
-        sdk.messages.create.return_value = resp
+        sdk.messages.create.return_value = _json_response(
+            '{"destination": {"type": "contact", "value": "Lisa"}}'
+        )
 
         result = client.tool_call(
             prompt="Fahrt zu Lisa",
-            tool={"name": "extract", "description": "x", "input_schema": {}},
+            tool={"name": "extract", "description": "x", "input_schema": _SCHEMA},
         )
         assert result == {"destination": {"type": "contact", "value": "Lisa"}}
 
     @requires_anthropic
-    def test_passes_tool_choice(self) -> None:
+    def test_parses_json_after_thinking_block(self) -> None:
         client = _make_client()
         sdk = _inject_sdk_mock(client)
-        block = MagicMock()
-        block.type = "tool_use"
-        block.input = {}
-        sdk.messages.create.return_value = MagicMock(content=[block])
+        sdk.messages.create.return_value = _json_response('{"a": "eins"}', thinking=True)
+
+        result = client.tool_call(
+            prompt="x", tool={"name": "t", "description": "", "input_schema": _SCHEMA}
+        )
+        assert result == {"a": "eins"}
+
+    @requires_anthropic
+    def test_sends_output_format_without_tool_choice(self) -> None:
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
 
         client.tool_call(
             prompt="x",
-            tool={"name": "my_tool", "description": "", "input_schema": {}},
+            tool={"name": "my_tool", "description": "", "input_schema": _SCHEMA},
         )
         _, kwargs = sdk.messages.create.call_args
-        assert kwargs["tool_choice"] == {"type": "tool", "name": "my_tool"}
-        assert kwargs["tools"][0]["name"] == "my_tool"
+        assert kwargs["output_config"]["format"] == {
+            "type": "json_schema",
+            "schema": _SCHEMA,
+        }
+        assert "tool_choice" not in kwargs
+        assert "tools" not in kwargs
+
+    @requires_anthropic
+    def test_effort_low(self) -> None:
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
+
+        client.tool_call(
+            prompt="x", tool={"name": "t", "description": "", "input_schema": _SCHEMA}
+        )
+        assert sdk.messages.create.call_args.kwargs["output_config"]["effort"] == "low"
 
     @requires_anthropic
     def test_passes_system_prompt_when_set(self) -> None:
         client = _make_client()
         sdk = _inject_sdk_mock(client)
-        block = MagicMock()
-        block.type = "tool_use"
-        block.input = {}
-        sdk.messages.create.return_value = MagicMock(content=[block])
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
 
         client.tool_call(
             prompt="x",
-            tool={"name": "t", "description": "", "input_schema": {}},
+            tool={"name": "t", "description": "", "input_schema": _SCHEMA},
             system="be precise",
         )
         _, kwargs = sdk.messages.create.call_args
         assert kwargs["system"] == "be precise"
 
     @requires_anthropic
-    def test_omits_system_when_empty(self) -> None:
+    def test_tool_description_appended_to_system(self) -> None:
+        """Die Tool-Beschreibung (Extraktionshinweise) geht nicht verloren."""
         client = _make_client()
         sdk = _inject_sdk_mock(client)
-        block = MagicMock()
-        block.type = "tool_use"
-        block.input = {}
-        sdk.messages.create.return_value = MagicMock(content=[block])
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
 
         client.tool_call(
             prompt="x",
-            tool={"name": "t", "description": "", "input_schema": {}},
+            tool={"name": "t", "description": "Hinweis XY", "input_schema": _SCHEMA},
+            system="be precise",
+        )
+        assert sdk.messages.create.call_args.kwargs["system"] == "be precise\n\nHinweis XY"
+
+    @requires_anthropic
+    def test_omits_system_when_empty(self) -> None:
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
+
+        client.tool_call(
+            prompt="x",
+            tool={"name": "t", "description": "", "input_schema": _SCHEMA},
         )
         _, kwargs = sdk.messages.create.call_args
         assert "system" not in kwargs
 
     @requires_anthropic
+    def test_max_tokens_default(self) -> None:
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
+
+        client.tool_call(
+            prompt="x", tool={"name": "t", "description": "", "input_schema": _SCHEMA}
+        )
+        assert sdk.messages.create.call_args.kwargs["max_tokens"] == 4096
+
+    @requires_anthropic
     def test_max_tokens_passed(self) -> None:
         client = _make_client()
         sdk = _inject_sdk_mock(client)
-        block = MagicMock()
-        block.type = "tool_use"
-        block.input = {}
-        sdk.messages.create.return_value = MagicMock(content=[block])
+        sdk.messages.create.return_value = _json_response('{"a": "x"}')
 
         client.tool_call(
             prompt="x",
-            tool={"name": "t", "description": "", "input_schema": {}},
+            tool={"name": "t", "description": "", "input_schema": _SCHEMA},
             max_tokens=256,
         )
         _, kwargs = sdk.messages.create.call_args
         assert kwargs["max_tokens"] == 256
 
     @requires_anthropic
-    def test_no_tool_use_block_raises(self) -> None:
+    def test_invalid_json_raises(self) -> None:
         client = _make_client()
         sdk = _inject_sdk_mock(client)
-        block = MagicMock()
-        block.type = "text"  # nicht tool_use
-        sdk.messages.create.return_value = MagicMock(content=[block])
+        sdk.messages.create.return_value = _json_response('{"a": "abgeschn')
 
-        with pytest.raises(RuntimeError, match="tool_use"):
+        with pytest.raises(RuntimeError, match="kein gueltiges JSON"):
             client.tool_call(
                 prompt="x",
-                tool={"name": "t", "description": "", "input_schema": {}},
+                tool={"name": "t", "description": "", "input_schema": _SCHEMA},
+            )
+
+    @requires_anthropic
+    def test_json_array_raises(self) -> None:
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _json_response("[1, 2]")
+
+        with pytest.raises(RuntimeError, match="kein JSON-Objekt"):
+            client.tool_call(
+                prompt="x",
+                tool={"name": "t", "description": "", "input_schema": _SCHEMA},
+            )
+
+    @requires_anthropic
+    def test_only_thinking_raises(self) -> None:
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _response(_block("thinking"))
+
+        with pytest.raises(RuntimeError, match="ohne Text-Block"):
+            client.tool_call(
+                prompt="x",
+                tool={"name": "t", "description": "", "input_schema": _SCHEMA},
             )
 
     def test_raises_without_key(self) -> None:
@@ -866,12 +941,36 @@ class TestAnthropicTextExtraction:
         assert not any("GEHEIMER-PROMPT" in m for m in messages)
 
     @requires_anthropic
-    def test_max_tokens_values_unchanged_in_e1(self):
+    def test_describe_image_max_tokens_and_effort(self):
+        """E3: describe_image mit 4096 Tokens und effort=low."""
         client = _make_client()
         sdk = _inject_sdk_mock(client)
         sdk.messages.create.return_value = _make_message_response("ok")
         client.describe_image("imgdata")
-        assert sdk.messages.create.call_args.kwargs["max_tokens"] == 1024
+        kwargs = sdk.messages.create.call_args.kwargs
+        assert kwargs["max_tokens"] == 4096
+        assert kwargs["output_config"] == {"effort": "low"}
+
+    @requires_anthropic
+    def test_generate_effort_low(self):
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        sdk.messages.create.return_value = _make_message_response("ok")
+        client.generate("hi")
+        assert sdk.messages.create.call_args.kwargs["output_config"] == {"effort": "low"}
+
+    @requires_anthropic
+    def test_computer_use_sends_no_effort(self):
+        """CU bleibt bis E4 unveraendert: kein output_config, max_tokens 1024."""
+        client = _make_client()
+        sdk = _inject_sdk_mock(client)
+        resp = MagicMock()
+        resp.content = [_make_tool_use_block("left_click", coordinate=[1, 2])]
+        sdk.beta.messages.create.return_value = resp
+        client.computer_use("png", "klick", 100, 100)
+        kwargs = sdk.beta.messages.create.call_args.kwargs
+        assert "output_config" not in kwargs
+        assert kwargs["max_tokens"] == 1024
 
     @requires_anthropic
     def test_router_falls_back_when_only_thinking(self):

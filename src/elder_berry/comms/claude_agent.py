@@ -29,7 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from elder_berry.llm.anthropic_model import resolve_anthropic_model
+from elder_berry.llm.anthropic_model import (
+    EFFORT_CLAUDE_AGENT,
+    MAX_TOKENS_CLAUDE_AGENT,
+    resolve_anthropic_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +137,7 @@ class ClaudeAgent:
         project_root: Path,
         model: str | None = None,
         allowed_actions: frozenset[str] | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = MAX_TOKENS_CLAUDE_AGENT,
     ) -> None:
         self._api_key = api_key
         self._project_root = Path(project_root).resolve()
@@ -841,6 +845,7 @@ class ClaudeAgent:
                 messages=[
                     {"role": "user", "content": user_message},
                 ],
+                output_config={"effort": EFFORT_CLAUDE_AGENT},
             )
         except Exception as e:
             logger.error("Claude API Fehler: %s", e)

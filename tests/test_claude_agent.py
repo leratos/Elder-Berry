@@ -677,3 +677,16 @@ class TestClaudeAgentModelResolution:
         agent.process("Hallo")
 
         assert sdk.messages.create.call_args.kwargs["model"] == "claude-opus-4-6"
+
+    def test_effort_medium_and_max_tokens(self, project_root):
+        """E3 (Journal elder-berry#1506): ClaudeAgent mit effort=medium, 4096 Tokens."""
+        agent = ClaudeAgent(api_key="sk-ant-test", project_root=project_root)
+        sdk = MagicMock()
+        sdk.messages.create.return_value = _make_api_response("answer_only")
+        agent._client = sdk
+
+        agent.process("Hallo")
+
+        kwargs = sdk.messages.create.call_args.kwargs
+        assert kwargs["output_config"] == {"effort": "medium"}
+        assert kwargs["max_tokens"] == 4096

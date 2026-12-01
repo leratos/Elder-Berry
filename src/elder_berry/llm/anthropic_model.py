@@ -2,7 +2,8 @@
 
 Einzige Stelle im Produktivcode, an der Anthropic-Modell-IDs stehen.
 ``AnthropicClient``, ``ClaudeAgent`` und der Setup-Wizard-Verbindungstest
-lösen ihr Modell hierüber auf.
+lösen ihr Modell hierüber auf. Hier liegen auch die effort- und
+max_tokens-Werte pro Pfad (E3, Journal elder-berry#1503 Entscheidung 2).
 
 Reihenfolge:
     1. explizites Argument (``model=...``)
@@ -18,7 +19,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import threading
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 ANTHROPIC_MODEL_ENV = "ANTHROPIC_MODEL"
 
 #: Default, wenn weder Argument noch ``ANTHROPIC_MODEL`` gesetzt ist.
-DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 
 #: Computer-Use bleibt fest auf diesem Modell (unabhängig von
 #: ``ANTHROPIC_MODEL``): Die 5.x-Modelle akzeptieren den Tooltyp
@@ -39,12 +39,23 @@ SOURCE_ARGUMENT = "argument"
 SOURCE_ENV = "env"
 SOURCE_DEFAULT = "default"
 
-# E1-Schutz bis E3 (#1503 Punkt 6): 5.x-Modelle lehnen forced tool_choice
-# ab und liefern Thinking-Blöcke -- erst E3 passt tool_call/effort an.
-_UNSUPPORTED_UNTIL_E3 = re.compile(r"-5-|^claude-(?:opus|sonnet)-5$")
+# --- effort (output_config.effort) ------------------------------------------
+# Wird modellunabhängig gesendet; auch Sonnet 4.6 akzeptiert es (M3/T4,
+# Journal elder-berry#1506). Computer-Use sendet KEIN effort (bis E4).
+#: generate (Chat, Rezept, DocumentClassifier, ...), describe_image, tool_call.
+EFFORT_DEFAULT = "low"
+#: ClaudeAgent (Projekt-Agent mit Whitelist-Aktionen).
+EFFORT_CLAUDE_AGENT = "medium"
+
+# --- max_tokens -------------------------------------------------------------
+# Thinking-Tokens zählen mit (5.x-Modelle denken adaptiv). Abgerechnet wird
+# nur der Verbrauch; Latenz steuert effort, nicht das Limit.
+MAX_TOKENS_GENERATE = 8192
+MAX_TOKENS_TOOL_CALL = 4096
+MAX_TOKENS_DESCRIBE_IMAGE = 4096
+MAX_TOKENS_CLAUDE_AGENT = 4096
 
 _logged: set[tuple[str, str]] = set()
-_warned: set[str] = set()
 _lock = threading.Lock()
 
 
@@ -80,19 +91,11 @@ def _log_once(model: str, source: str) -> None:
     with _lock:
         first_log = (model, source) not in _logged
         _logged.add((model, source))
-        first_warn = (
-            _UNSUPPORTED_UNTIL_E3.search(model) is not None and model not in _warned
-        )
-        if first_warn:
-            _warned.add(model)
     if first_log:
         logger.info("Anthropic-Modell: %s (Quelle: %s)", model, source)
-    if first_warn:
-        logger.warning("%s ist erst mit E3 unterstuetzt (tool_call/Thinking)", model)
 
 
 def reset_resolution_log() -> None:
     """Setzt das Einmal-Logging zurück (nur für Tests)."""
     with _lock:
         _logged.clear()
-        _warned.clear()
