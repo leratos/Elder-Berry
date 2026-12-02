@@ -31,6 +31,26 @@ Summarizer = Callable[[str, list["ChatMessage"]], str]
 # Anzahl evicted Messages bevor ein Summary-Update getriggert wird
 EVICTION_BATCH_SIZE = 3
 
+# #1355 E5: Per-Nachricht-Cap im Prompt. Head+Tail statt Head-Cut, damit bei
+# Listen das Ende ("... Welcher? Sag mir Treffer 1") erhalten bleibt.
+# Kein Cap-Wegfall: file/git/docker-Commands liefern bis 4000 Zeichen.
+PROMPT_MESSAGE_MAX_CHARS = 2000
+PROMPT_MESSAGE_HEAD_CHARS = 1400
+PROMPT_MESSAGE_TAIL_CHARS = 500
+
+
+def truncate_for_prompt(text: str) -> str:
+    """Kuerzt ``text`` auf Kopf + Schwanz, wenn er den Cap ueberschreitet.
+
+    Der Marker nennt die Zahl ausgelassener Zeichen.
+    """
+    if len(text) <= PROMPT_MESSAGE_MAX_CHARS:
+        return text
+    head = text[:PROMPT_MESSAGE_HEAD_CHARS]
+    tail = text[-PROMPT_MESSAGE_TAIL_CHARS:]
+    omitted = len(text) - PROMPT_MESSAGE_HEAD_CHARS - PROMPT_MESSAGE_TAIL_CHARS
+    return f"{head}\n[... {omitted} Zeichen ausgelassen ...]\n{tail}"
+
 
 @dataclass(frozen=True)
 class ChatMessage:
@@ -201,9 +221,6 @@ class ChatHistory:
             parts.append("Letzte Nachrichten:")
             for msg in messages:
                 prefix = "User" if msg.role == "user" else "Saleria"
-                text = msg.text
-                if len(text) > 500:
-                    text = text[:500] + "... (gekürzt)"
-                parts.append(f"{prefix}: {text}")
+                parts.append(f"{prefix}: {truncate_for_prompt(msg.text)}")
 
         return "\n".join(parts)

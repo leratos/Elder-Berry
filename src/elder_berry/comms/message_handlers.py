@@ -429,6 +429,11 @@ class BridgeMessageHandler(
         # als fehlendes Feld gedeutet -- VOR dem LLM (Early-Intercept).
         if await self._maybe_continue_nearby_draft(msg):
             return
+        # #1355 E3/E4: nackte Zahl / "Treffer N" / "#N" deterministisch auf
+        # die juengste aktive Liste bzw. den Mail-UID-Pfad -- kein LLM-Raten
+        # des list_type (Live-Befund #1515: route_poi_pick als nearby geraten).
+        if await self._maybe_dispatch_list_index(msg):
+            return
 
         tmp_wav: Path | None = None
 
