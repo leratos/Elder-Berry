@@ -11,10 +11,12 @@ from __future__ import annotations
 import copy
 import logging
 import logging.config
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -137,8 +139,16 @@ class TestRedactRule:
     def test_http_status_error_text(self) -> None:
         out = LogRedactor.redact(str(_status_error()))
         assert _FAKE_KEY not in out
-        assert "key=***" in out
-        assert "maps.googleapis.com" in out
+        # URL strukturiert pruefen statt Host-Substring (CodeQL
+        # py/incomplete-url-substring-sanitization, vgl. test_message_handlers).
+        url_match = re.search(r"https?://[^\s']+", out)
+        assert url_match is not None
+        parsed = urlparse(url_match.group(0))
+        assert parsed.hostname == "maps.googleapis.com"
+        query = parse_qs(parsed.query)
+        assert query["key"] == ["***"]
+        assert query["origin"] == ["X"]
+        assert query["language"] == ["de"]
 
 
 # ===========================================================================
