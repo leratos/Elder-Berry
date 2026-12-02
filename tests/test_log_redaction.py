@@ -3,7 +3,8 @@
 Abgedeckt: Redaktionsregel (Query, Key-Value, Bearer, Wortgrenzen),
 RedactingFormatter inkl. Traceback, ErrorCollector-Matrix-Alert,
 user_friendly_error, log-Command und die zentrale Logging-Konfiguration
-(httpx/httpcore auf WARNING, auch bei Root=DEBUG).
+(HTTP-Client-Logger auf WARNING, auch bei Root=DEBUG; #1538: httpx2,
+httpcore2, urllib3, urllib3_future).
 """
 
 from __future__ import annotations
@@ -294,10 +295,21 @@ class TestUserVisiblePaths:
 # ===========================================================================
 
 
+#: Logger, die Request-URLs auf INFO (bzw. DEBUG) schreiben -- Inventur #1538.
+_HTTP_CLIENT_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpx2",
+    "httpcore2",
+    "urllib3",
+    "urllib3_future",
+)
+
+
 @pytest.fixture
 def restore_http_loggers() -> Iterator[None]:
     """dictConfig setzt Logger-Level global -- danach zuruecksetzen."""
-    names = ("httpx", "httpcore")
+    names = _HTTP_CLIENT_LOGGERS
     saved = {n: logging.getLogger(n).level for n in names}
     root = logging.getLogger()
     root_level = root.level
@@ -318,8 +330,8 @@ class TestLoggingConfig:
     def test_http_loggers_warning(self) -> None:
         from start_saleria import LOGGING_CONFIG
 
-        assert LOGGING_CONFIG["loggers"]["httpx"]["level"] == "WARNING"
-        assert LOGGING_CONFIG["loggers"]["httpcore"]["level"] == "WARNING"
+        for name in _HTTP_CLIENT_LOGGERS:
+            assert LOGGING_CONFIG["loggers"][name]["level"] == "WARNING", name
 
     @pytest.mark.parametrize("root_level", [logging.INFO, logging.DEBUG])
     def test_httpx_info_not_emitted(
@@ -347,6 +359,45 @@ class TestLoggingConfig:
         finally:
             root.removeHandler(capture)
         assert capture.lines == ["httpx-Warnung bleibt sichtbar"]
+
+    @pytest.mark.parametrize("root_level", [logging.INFO, logging.DEBUG])
+    def test_httpx2_and_urllib3_info_not_emitted(
+        self, restore_http_loggers: None, root_level: int
+    ) -> None:
+        """#1538: Anthropic-SDK 2.x loggt ueber httpx2; urllib3/urllib3_future
+        loggen Redirects auf INFO und Requests auf DEBUG. Gepruefte Namen wie
+        in den installierten Paketen (Kind-Logger erben das Level)."""
+        from start_saleria import LOGGING_CONFIG
+
+        loggers = copy.deepcopy(LOGGING_CONFIG["loggers"])
+        loggers.pop("elder_berry.security", None)
+        logging.config.dictConfig(
+            {"version": 1, "disable_existing_loggers": False, "loggers": loggers}
+        )
+        logging.getLogger().setLevel(root_level)
+
+        capture = _ListHandler()
+        root = logging.getLogger()
+        root.addHandler(capture)
+        try:
+            logging.getLogger("httpx2").info(
+                'HTTP Request: POST %s "HTTP/1.1 200 OK"',
+                "https://api.anthropic.com/v1/messages",
+            )
+            logging.getLogger("httpcore2.connection").debug("connect_tcp.started")
+            logging.getLogger("urllib3.poolmanager").info(
+                "Redirecting %s -> %s", _MAPS_URL, _MAPS_URL
+            )
+            logging.getLogger("urllib3.connectionpool").debug(
+                '%s://%s:%s "%s %s %s"', "https", "x", 443, "GET", _MAPS_URL, "1.1"
+            )
+            logging.getLogger("urllib3_future.poolmanager").info(
+                "Redirecting %s -> %s", _MAPS_URL, _MAPS_URL
+            )
+            logging.getLogger("httpx2").warning("httpx2-Warnung bleibt sichtbar")
+        finally:
+            root.removeHandler(capture)
+        assert capture.lines == ["httpx2-Warnung bleibt sichtbar"]
 
     def test_formatter_class_loadable_via_dictconfig(self) -> None:
         """Der Klassenpfad in LOGGING_CONFIG muss per dictConfig aufloesbar sein."""

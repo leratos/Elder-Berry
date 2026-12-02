@@ -47,7 +47,7 @@ LOGGING_CONFIG = {
     "disable_existing_loggers": False,
     # #1513: Alle Formatter maskieren Secrets (key=, token=, Bearer ...) in
     # der fertigen Ausgabe inkl. Traceback -- zweite Linie hinter dem
-    # WARNING-Level fuer httpx/httpcore unten.
+    # WARNING-Level fuer die HTTP-Client-Logger unten.
     "formatters": {
         "standard": {
             "class": "elder_berry.core.log_redaction.RedactingFormatter",
@@ -96,6 +96,15 @@ LOGGING_CONFIG = {
         # Logger, damit auch --debug (setzt nur den Root) es nicht oeffnet.
         "httpx": {"level": "WARNING"},
         "httpcore": {"level": "WARNING"},
+        # #1538: Die Anthropic-SDK 2.x nutzt httpx2/httpcore2 (Fork mit
+        # eigenen Logger-Namen) -- httpx2 loggt dieselbe INFO-Zeile mit URL.
+        "httpx2": {"level": "WARNING"},
+        "httpcore2": {"level": "WARNING"},
+        # #1538: urllib3 (requests/google-auth) und urllib3_future
+        # (niquests/caldav) loggen Redirect-URLs auf INFO und jede
+        # Request-URL inkl. Query auf DEBUG (connectionpool).
+        "urllib3": {"level": "WARNING"},
+        "urllib3_future": {"level": "WARNING"},
         # Phase 59: elder_berry.security schreibt in security.log + console.
         "elder_berry.security": {
             "handlers": ["security_file", "console"],
