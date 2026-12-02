@@ -46,12 +46,30 @@ _NAMES_ALTERNATION = "|".join(
 
 SECRET_PAIR_PATTERN = re.compile(
     rf"(?<![A-Za-z0-9_])(?P<name>{_NAMES_ALTERNATION})"
-    r"(?P<sep>[\"']?\s*[=:]\s*[\"']?)"
-    r"(?P<value>[^\s&\"',;)}\]>]+)",
+    r"(?P<sep>[\"']?\s*[=:]\s*)"
+    r"(?:"
+    # Gequotet und geschlossen: bis zum passenden Quote, Escapes erlaubt,
+    # Leerzeichen/&/; gehoeren zum Wert ("correct horse battery staple").
+    r"(?P<quote>[\"'])(?:\\.|(?!(?P=quote))[^\\\r\n])*(?P=quote)"
+    # Gequotet, aber auf der Zeile nicht geschlossen (z.B. gekuerzter Text):
+    # Rest der Zeile maskieren -- lieber zu viel als ein halbes Secret.
+    r"|(?P<open>[\"'])[^\r\n]*"
+    # Ungequotet: Query-/Header-Form, endet an Trennzeichen.
+    r"|[^\s&\"',;)}\]>]+"
+    r")",
     re.IGNORECASE,
 )
 """Key-Value-Paar mit sensiblem Namen: Query (``&key=X``), Header-artig
-(``api_key: X``), JSON/Repr (``"token": "X"``)."""
+(``api_key: X``), JSON/Repr (``"token": "X"``, auch mit Leerzeichen im Wert)."""
+
+
+def _mask_pair(match: re.Match[str]) -> str:
+    """Ersetzt den Wert eines Treffers von ``SECRET_PAIR_PATTERN`` durch ``***``;
+    Quotes bleiben stehen, damit JSON/Repr lesbar bleibt."""
+    quote = match.group("quote") or match.group("open") or ""
+    closing = match.group("quote") or ""
+    return f"{match.group('name')}{match.group('sep')}{quote}{REDACTED}{closing}"
+
 
 BEARER_PATTERN = re.compile(
     r"(?P<prefix>\bBearer\s+)(?P<value>[A-Za-z0-9\-._~+/]+=*)",
@@ -76,9 +94,7 @@ class LogRedactor:
         """
         if not text:
             return text
-        redacted = SECRET_PAIR_PATTERN.sub(
-            lambda m: f"{m.group('name')}{m.group('sep')}{REDACTED}", text
-        )
+        redacted = SECRET_PAIR_PATTERN.sub(_mask_pair, text)
         return BEARER_PATTERN.sub(lambda m: f"{m.group('prefix')}{REDACTED}", redacted)
 
 

@@ -128,6 +128,36 @@ class TestRedactRule:
         assert "'client_secret': '***'" in out
         assert '"user": "lera"' in out
 
+    # --- Codex-Review PR #422 (P2): gequotete Werte vollstaendig maskieren ---
+
+    def test_quoted_value_with_spaces_fully_masked(self) -> None:
+        out = LogRedactor.redact('{"password": "correct horse battery staple"}')
+        assert out == '{"password": "***"}'
+
+    def test_quoted_value_with_ampersand_fully_masked(self) -> None:
+        assert LogRedactor.redact('password="abc&def" user=x') == (
+            'password="***" user=x'
+        )
+
+    def test_quoted_value_with_semicolon_and_single_quotes(self) -> None:
+        out = LogRedactor.redact("{'client_secret': 'a; b, c', 'n': 1}")
+        assert out == "{'client_secret': '***', 'n': 1}"
+
+    def test_quoted_value_with_escaped_quote(self) -> None:
+        out = LogRedactor.redact(r'{"token": "ab\"cd ef", "next": "ok"}')
+        assert out == '{"token": "***", "next": "ok"}'
+
+    def test_empty_quoted_value(self) -> None:
+        assert LogRedactor.redact('password=""') == 'password="***"'
+
+    def test_unclosed_quote_masks_rest_of_line_only(self) -> None:
+        out = LogRedactor.redact('password="abc def ghi\nnaechste Zeile')
+        assert out == 'password="***\nnaechste Zeile'
+
+    def test_quoted_masking_idempotent(self) -> None:
+        once = LogRedactor.redact('{"password": "a b"} token="x')
+        assert LogRedactor.redact(once) == once
+
     def test_bearer_token(self) -> None:
         out = LogRedactor.redact("Authorization: Bearer eyJhbGciOi.payload.sig==")
         assert out == "Authorization: Bearer ***"
