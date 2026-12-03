@@ -156,7 +156,9 @@ class AdvancedCommandHandler(CommandHandler):
         return [
             "zusammenfassung <pfad>: PDF/TXT zusammenfassen",
             "fasse <url> zusammen: Webseite zusammenfassen",
-            "suche <begriff>: Im Internet suchen (Brave Search)",
+            "suche <begriff>: Im Internet suchen (Brave Search). Ausdrücklich per "
+            "'google <begriff>' oder 'suche im internet nach <begriff>'; "
+            "'suche mail/rezept/termin/notiz ...' geht an den jeweiligen Fachbereich",
             "klick auf <element> / tippe <text> / scroll runter|hoch / drück <taste>: PC-Steuerung per Vision",
             "audio / audio lokal an / audio lokal aus: Audio-Modus steuern",
         ]
@@ -642,6 +644,8 @@ class AdvancedCommandHandler(CommandHandler):
 
 HELP_SECTION_ADVANCED = """Web-Suche & Computer Use:
   suche <Begriff> / google <Begriff>
+  suche im internet nach <Begriff> -- ausdruecklich Websuche
+  (suche mail/rezept/termin/notiz ... landet im jeweiligen Fachbereich)
   fasse <URL> zusammen / zusammenfassung von <URL>
   zusammenfassung <Pfad> -- PDF/TXT zusammenfassen
   klick auf <Element> / tippe <Text> / scroll runter|hoch

@@ -221,7 +221,8 @@ class NoteCommandHandler(CommandHandler):
             "vergiss <schlüssel>: Fakt löschen",
             "notiz: <text> / notiz <Kategorie>: <text>: Notiz speichern",
             "notizen / notizen liste <Kategorie>: Notizen anzeigen",
-            "notizen suche <begriff>: Notizen durchsuchen",
+            "notizen suche <begriff>: Notizen durchsuchen "
+            "(auch 'suche notiz zu <begriff>')",
             "notizen kategorien: Kategorien-Übersicht",
             "notiz löschen #<id>: Notiz löschen",
         ]
@@ -597,6 +598,7 @@ Notizen (Nextcloud Notes):
   notizen                             -- Alle Notizen anzeigen (max 20)
   notizen liste <Kategorie>           -- Notizen einer Kategorie
   notizen suche <Begriff>             -- Notizen durchsuchen
+  suche notiz zu <Begriff>            -- ebenso
   notizen kategorien                  -- Kategorien-Uebersicht
   notiz loeschen #<id>                -- Notiz per ID loeschen
   Tipp: Hashtags (#dringend) direkt in den Text -- per Suche auffindbar."""

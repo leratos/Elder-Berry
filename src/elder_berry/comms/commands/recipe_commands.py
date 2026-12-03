@@ -287,6 +287,8 @@ class RecipeCommandHandler(CommandHandler):
     def command_descriptions(self) -> list[str]:
         return [
             "rezept <name>: Rezept aus Nextcloud Cookbook suchen",
+            "suche ein rezept für <gericht>: Rezeptsuche im Kochbuch "
+            "(Rezept-Anfragen ohne 'google'/'im internet' gehen ins Kochbuch)",
             "kochbuch <name>: Alias fuer Rezeptsuche",
             "cocktail <name>: Cocktail als Rezept suchen",
             "wie mache ich <gericht>: Rezept suchen oder Entwurf erzeugen",
@@ -1036,6 +1038,7 @@ class RecipeCommandHandler(CommandHandler):
 
 HELP_SECTION_RECIPE = """Rezepte (Nextcloud Cookbook):
   rezept <name>           -- Rezept suchen
+  suche ein rezept fuer <gericht> -- Rezeptsuche im Kochbuch
   kochbuch <name>         -- Alias fuer Rezeptsuche
   cocktail <name>         -- Cocktail als Rezept suchen
   wie mache ich <gericht> -- Rezept suchen oder Entwurf erzeugen"""

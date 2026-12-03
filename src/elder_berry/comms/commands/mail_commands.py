@@ -176,7 +176,8 @@ class MailCommandHandler(CommandHandler):
         return [
             "mails: Ungelesene E-Mails anzeigen",
             "mails <N>: E-Mails der letzten N Tage",
-            "mail suche <begriff>: E-Mails nach Betreff/Absender durchsuchen",
+            "mail suche <begriff>: E-Mails nach Betreff/Absender durchsuchen "
+            "(auch 'suche mail von <name>', 'suche die mail mit <begriff>')",
             "mail <ID>: Einzelne Mail anzeigen (z.B. mail 99)",
             "mail anhang <ID>: Anhänge einer Mail senden",
             "mail zusammenfassung: LLM-Zusammenfassung ungelesener Mails",
@@ -951,6 +952,7 @@ def _mails_to_list_items(mails: list[EmailMessage]) -> list[dict[str, Any]]:
 HELP_SECTION_MAIL = """E-Mail:
   mails / mails 5 -- Ungelesene E-Mails (mit Tage-Filter)
   mail suche <Begriff> -- Mails durchsuchen
+  suche mail von <Name> / suche die mail mit <Begriff> -- ebenso
   mail <ID> / mail #<ID> -- Mail anzeigen
   mail anhang <ID> -- Anhaenge senden
   mail zusammenfassung -- LLM-Zusammenfassung

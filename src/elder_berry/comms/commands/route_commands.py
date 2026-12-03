@@ -206,9 +206,12 @@ class RouteCommandHandler(CommandHandler):
     @property
     def command_descriptions(self) -> list[str]:
         return [
-            "plane fahrt zu <Name>: Route von Zuhause zu Kontakt berechnen",
-            "fahrt von <Name> zu <Name>: Route zwischen zwei Kontakten",
-            "wie komme ich zu <Name>: Route von Zuhause berechnen",
+            "plane fahrt zu <Name oder Ort>: Route von Zuhause zu Kontakt oder Ort "
+            "berechnen",
+            "route zum/zur/nach <Ort>: Route von Zuhause (auch 'fahr mich zum <Ort>')",
+            "fahrt von <Name> zu <Name>: Route zwischen zwei Kontakten oder Orten "
+            "(auch 'Route von <Name> zum <Ort>')",
+            "wie komme ich zu/zum/nach <Name oder Ort>: Route von Zuhause berechnen",
             'Optional Ankunftszeit: "morgen um 16 uhr", "übermorgen 10 uhr"',
         ]
 
@@ -477,9 +480,10 @@ class RouteCommandHandler(CommandHandler):
 # ---------------------------------------------------------------------------
 
 HELP_SECTION_ROUTE = """Routenplanung:
-  plane fahrt zu <Name> -- Route von Zuhause zu Kontakt
-  fahrt von <Name> zu <Name> -- Route zwischen zwei Kontakten
-  wie komme ich zu <Name> -- Route von Zuhause
+  plane fahrt zu <Name|Ort> -- Route von Zuhause zu Kontakt oder Ort
+  Route zum/nach <Ort> / fahr mich zum <Ort> -- Route von Zuhause
+  wie komme ich zu/zum/nach <Name|Ort> -- Route von Zuhause
+  fahrt von <Name> zu <Name> / Route von <Name> zum <Ort> -- mit Startpunkt
   Optional: "morgen um 16 uhr", "uebermorgen 10 uhr" -> Abfahrtszeit"""
 
 
