@@ -85,6 +85,18 @@ NOTE_SEARCH_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# #1589 E3 (R2): Suchverb vorne -- "suche notiz zu Heizung",
+# "finde meine notizen ueber Urlaub", "such mal die notiz von gestern".
+# Als pattern_search (70); die Praeposition ist Pflicht, damit
+# "suche notizbuch app" o.ae. nicht hier landet.
+NOTE_SEARCH_NL_PATTERN = re.compile(
+    r"^(?:bitte\s+)?(?:such(?:e)?|finde?)\s+"
+    r"(?:(?:mal|mir|bitte)\s+)*"
+    r"(?:(?:die|der|den|meine|meinen)\s+)?"
+    r"notiz(?:en)?\s+(?:zu|zum|zur|ueber|über|mit|von)\s+(.+)$",
+    re.IGNORECASE,
+)
+
 # "notizen liste" / "notizen liste Einkauf"
 NOTE_LIST_PATTERN = re.compile(
     r"^(?:bitte\s+)?notize?n?\s+liste(?:\s+(?P<category>[\wÄÖÜäöüß\-]+))?\s*$",
@@ -194,6 +206,8 @@ class NoteCommandHandler(CommandHandler):
             (NOTE_LIST_PATTERN, "note_list", False, False),
             (NOTE_DELETE_PATTERN, "note_delete", False, False),
             (NOTE_SEARCH_PATTERN, "note_search", False, False),
+            # #1589 E3: "suche notiz zu X" als pattern_search (70).
+            (NOTE_SEARCH_NL_PATTERN, "note_search", False, True),
             (NOTE_DELETE_FACT_PATTERN, "note_delete_fact", False, False),
             (NOTE_ADD_PATTERN, "note_add", False, False),
             (NOTE_GET_FACT_PATTERN, "note_get_fact", False, False),
@@ -424,6 +438,8 @@ class NoteCommandHandler(CommandHandler):
             return self._unavailable("note_search")
 
         match = NOTE_SEARCH_PATTERN.match(raw_text.strip())
+        if not match:
+            match = NOTE_SEARCH_NL_PATTERN.match(raw_text.strip())
         if not match:
             return CommandResult(
                 command="note_search",

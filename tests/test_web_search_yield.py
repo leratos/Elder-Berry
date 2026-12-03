@@ -68,6 +68,9 @@ def handler() -> RemoteCommandHandler:
         ("such mal Rezept", "recipe_lookup"),
         ("such mir bitte ein gutes Rezept", "recipe_lookup"),
         ("suche nach einem rezept für lasagne", "recipe_lookup"),
+        # Notiz (R2, Pattern aus #1589 E3)
+        ("suche notiz zu Heizung", "note_search"),
+        ("such mal die notiz von gestern", "note_search"),
     ],
 )
 def test_web_search_yields_to_domain(
