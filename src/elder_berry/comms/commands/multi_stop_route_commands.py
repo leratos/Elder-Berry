@@ -111,7 +111,7 @@ HELP_SECTION_MULTI_STOP_ROUTE = """Multi-Stop-Routenplanung:
     -- Route mit Zwischenstop, ggf. Disambig-Liste
   "Fahr nach <Ziel>, unterwegs bei <Marke> einkaufen"
     -- Route + POI-Suche entlang des Weges, dann Pick aus Liste
-  Disambiguierung laeuft per Listen-Position ("nimm Treffer 2")."""
+  Auswahl aus der Liste per Nummer oder Name ("2" oder "den Lidl")."""
 
 
 class MultiStopRouteCommandHandler(CommandHandler):

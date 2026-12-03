@@ -722,3 +722,13 @@ class TestListPrompt:
         text = result.text or ""
         assert text.splitlines()[-1] == "Welcher passt? Nummer oder Name."
         assert "Treffer 1" not in text
+
+
+def test_help_section_offers_number_or_name() -> None:
+    """#1568 E7: Hilfetext nennt die Auswahl per Nummer oder Name."""
+    from elder_berry.comms.commands.multi_stop_route_commands import (
+        HELP_SECTION_MULTI_STOP_ROUTE,
+    )
+
+    assert "Nummer oder Name" in HELP_SECTION_MULTI_STOP_ROUTE
+    assert "Listen-Position" not in HELP_SECTION_MULTI_STOP_ROUTE
