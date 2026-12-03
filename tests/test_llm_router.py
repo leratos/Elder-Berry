@@ -64,7 +64,7 @@ class TestAnthropicClient:
         client = AnthropicClient()
 
         mock_message = MagicMock()
-        mock_message.content = [MagicMock(text="Hallo von Sonnet!")]
+        mock_message.content = [MagicMock(type="text", text="Hallo von Sonnet!")]
 
         mock_sdk_client = MagicMock()
         mock_sdk_client.messages.create.return_value = mock_message
@@ -79,7 +79,7 @@ class TestAnthropicClient:
         client = AnthropicClient()
 
         mock_message = MagicMock()
-        mock_message.content = [MagicMock(text="ok")]
+        mock_message.content = [MagicMock(type="text", text="ok")]
         mock_sdk_client = MagicMock()
         mock_sdk_client.messages.create.return_value = mock_message
         client._client = mock_sdk_client
@@ -95,7 +95,7 @@ class TestAnthropicClient:
         client = AnthropicClient()
 
         mock_message = MagicMock()
-        mock_message.content = [MagicMock(text="ok")]
+        mock_message.content = [MagicMock(type="text", text="ok")]
         mock_sdk_client = MagicMock()
         mock_sdk_client.messages.create.return_value = mock_message
         client._client = mock_sdk_client

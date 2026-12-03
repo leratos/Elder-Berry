@@ -389,3 +389,38 @@ class TestStore:
             (USER_ID,),
         ).fetchone()
         assert row is None
+
+
+class TestPlaceResolutionFields:
+    """#1556 E1: Aufloesungsergebnis ueberlebt die Persistenz."""
+
+    def test_roundtrip(self, store: RouteSessionStore) -> None:
+        dest = ResolvedStop(
+            label="Glashaus im Clarapark",
+            intent_type="address",
+            intent_value="Glashaus",
+            address="Karl-Tauchnitz-Straße 26, 04107 Leipzig",
+            place_id="ChIJglas",
+            place_locality="Leipzig",
+            place_is_area=False,
+            distance_km=1.2,
+        )
+        session = _session(destination=dest)
+        session.places_resolved = True
+        store.set(USER_ID, session)
+        loaded = store.get(USER_ID)
+        assert loaded is not None
+        assert loaded.places_resolved is True
+        assert loaded.destination.place_id == "ChIJglas"
+        assert loaded.destination.place_locality == "Leipzig"
+        assert loaded.destination.distance_km == 1.2
+
+    def test_old_blob_defaults(self) -> None:
+        data = _session().to_dict()
+        data.pop("places_resolved")
+        for key in ("place_id", "place_locality", "place_is_area", "distance_km"):
+            data["destination"].pop(key)
+        loaded = RouteSession.from_dict(data)
+        assert loaded.places_resolved is False
+        assert loaded.destination.place_id == ""
+        assert loaded.destination.distance_km is None

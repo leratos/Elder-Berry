@@ -1,7 +1,7 @@
 """ClaudeAgent – Anthropic API Client für komplexe Anfragen via Matrix.
 
 Stufe 2 des Remote-Feature-Systems: Wenn eine Nachricht kein direkter Command ist,
-wird sie an die Claude API (Sonnet) weitergeleitet. Claude analysiert die Anfrage,
+wird sie an die Claude API weitergeleitet. Claude analysiert die Anfrage,
 entscheidet welche Aktion ausgeführt werden soll (aus einer Whitelist), und gibt
 ein strukturiertes JSON-Ergebnis zurück.
 
@@ -29,10 +29,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-logger = logging.getLogger(__name__)
+from elder_berry.llm.anthropic_model import (
+    EFFORT_CLAUDE_AGENT,
+    MAX_TOKENS_CLAUDE_AGENT,
+    build_output_config,
+    resolve_anthropic_model,
+)
 
-# Standard-Modell für den Agent
-DEFAULT_MODEL = "claude-sonnet-4-6"
+logger = logging.getLogger(__name__)
 
 # Maximale Anzahl Zeilen aus journal.txt für den Kontext
 JOURNAL_TAIL_LINES = 80
@@ -132,13 +136,14 @@ class ClaudeAgent:
         self,
         api_key: str,
         project_root: Path,
-        model: str = DEFAULT_MODEL,
+        model: str | None = None,
         allowed_actions: frozenset[str] | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = MAX_TOKENS_CLAUDE_AGENT,
     ) -> None:
         self._api_key = api_key
         self._project_root = Path(project_root).resolve()
-        self._model = model
+        # Argument > ANTHROPIC_MODEL > Default (llm/anthropic_model.py)
+        self._model = resolve_anthropic_model(model)
         self._allowed_actions = allowed_actions or ALLOWED_ACTIONS
         self._max_tokens = max_tokens
         self._client: Any = None  # Lazy-Init des Anthropic Clients
@@ -833,15 +838,21 @@ class ClaudeAgent:
 
         system_prompt = self._build_system_prompt()
 
+        request: dict[str, Any] = {
+            "model": self._model,
+            "max_tokens": self._max_tokens,
+            "system": system_prompt,
+            "messages": [
+                {"role": "user", "content": user_message},
+            ],
+        }
+        # effort nur fuer Modelle, die ihn akzeptieren (Codex-Befund PR #420).
+        output_config = build_output_config(self._model, EFFORT_CLAUDE_AGENT)
+        if output_config:
+            request["output_config"] = output_config
+
         try:
-            response = client.messages.create(
-                model=self._model,
-                max_tokens=self._max_tokens,
-                system=system_prompt,
-                messages=[
-                    {"role": "user", "content": user_message},
-                ],
-            )
+            response = client.messages.create(**request)
         except Exception as e:
             logger.error("Claude API Fehler: %s", e)
             return AgentResult(

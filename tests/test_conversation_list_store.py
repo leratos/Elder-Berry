@@ -472,3 +472,94 @@ class TestThreadSafety:
         active = s.get_active(USER_A, "search")
         assert active is not None
         assert len(active[1]) == 1
+
+
+# ---------------------------------------------------------------------------
+# #1355 E1: get_latest_active
+# ---------------------------------------------------------------------------
+
+
+class TestGetLatestActive:
+    def test_empty_store_none(self, store: ConversationListStore) -> None:
+        assert store.get_latest_active(USER_A) is None
+
+    def test_youngest_across_types_wins(
+        self, store: ConversationListStore, clock: _FakeClock
+    ) -> None:
+        store.register(USER_A, "mail_inbox", [{"msg_id": "1"}])
+        clock.advance(timedelta(seconds=5))
+        store.register(USER_A, "search", _search_items())
+        clock.advance(timedelta(seconds=5))
+        ref = store.register(USER_A, "nearby_place_pick", [{"name": "Bar"}])
+
+        latest = store.get_latest_active(USER_A)
+        assert latest is not None
+        list_ref, list_type, items = latest
+        assert list_ref == ref
+        assert list_type == "nearby_place_pick"
+        assert items == [{"name": "Bar"}]
+
+    def test_touch_does_not_change_order(
+        self, store: ConversationListStore, clock: _FakeClock
+    ) -> None:
+        """created_at, nicht last_accessed: ein Pick aus der alten Liste
+        macht sie nicht zur juengsten (Lera-Entscheidung 3)."""
+        old_ref = store.register(USER_A, "mail_inbox", [{"msg_id": "1"}])
+        clock.advance(timedelta(seconds=5))
+        store.register(USER_A, "nearby_place_pick", [{"name": "Bar"}])
+        clock.advance(timedelta(seconds=5))
+        store.get_active(USER_A, "mail_inbox")
+        store.get_item(USER_A, old_ref, 1)
+
+        latest = store.get_latest_active(USER_A)
+        assert latest is not None
+        assert latest[1] == "nearby_place_pick"
+
+    def test_expired_list_skipped(
+        self, store: ConversationListStore, clock: _FakeClock
+    ) -> None:
+        store.register(USER_A, "mail_inbox", [{"msg_id": "1"}])
+        clock.advance(timedelta(minutes=50))
+        store.register(USER_A, "search", _search_items())
+        clock.advance(timedelta(minutes=20))  # search lebt noch, mail nicht
+        latest = store.get_latest_active(USER_A)
+        assert latest is not None
+        assert latest[1] == "search"
+        clock.advance(timedelta(hours=2))
+        assert store.get_latest_active(USER_A) is None
+
+    def test_same_timestamp_later_registration_wins(
+        self, store: ConversationListStore
+    ) -> None:
+        """Feste Clock: der seq-Tiebreaker entscheidet."""
+        store.register(USER_A, "search", _search_items())
+        store.register(USER_A, "mail_inbox", [{"msg_id": "1"}])
+        latest = store.get_latest_active(USER_A)
+        assert latest is not None
+        assert latest[1] == "mail_inbox"
+
+    def test_reregister_older_type_becomes_latest(
+        self, store: ConversationListStore, clock: _FakeClock
+    ) -> None:
+        store.register(USER_A, "search", _search_items())
+        clock.advance(timedelta(seconds=1))
+        store.register(USER_A, "mail_inbox", [{"msg_id": "1"}])
+        clock.advance(timedelta(seconds=1))
+        store.register(USER_A, "search", [{"url": "neu"}])
+        latest = store.get_latest_active(USER_A)
+        assert latest is not None
+        assert latest[1] == "search"
+        assert latest[2] == [{"url": "neu"}]
+
+    def test_user_isolation(self, store: ConversationListStore) -> None:
+        store.register(USER_B, "search", _search_items())
+        assert store.get_latest_active(USER_A) is None
+
+    def test_items_deep_copied(self, store: ConversationListStore) -> None:
+        store.register(USER_A, "search", [{"url": "a"}])
+        latest = store.get_latest_active(USER_A)
+        assert latest is not None
+        latest[2][0]["url"] = "manipuliert"
+        again = store.get_latest_active(USER_A)
+        assert again is not None
+        assert again[2][0]["url"] == "a"

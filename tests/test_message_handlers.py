@@ -170,6 +170,51 @@ class TestHandleRemoteCommand:
 
         run_async(_test())
 
+    def test_llm_initiated_fallthrough_sends_visible_notice(
+        self, handler, channel, remote_commands, caplog
+    ):
+        """#1589 E5: Rekursions-Guard bleibt, aber der Nutzer bekommt eine
+        sichtbare Meldung statt eines stillen Abbruchs (#1583 F4c)."""
+        import logging
+
+        from elder_berry.comms.message_handlers import LLM_COMMAND_FALLTHROUGH_NOTICE
+
+        async def _test():
+            from elder_berry.comms.commands.base import CommandResult
+
+            remote_commands.execute.return_value = CommandResult(
+                command="route_plan",
+                success=False,
+                text=None,
+                fallthrough=True,
+            )
+            handler.handle_assistant_message = AsyncMock()
+            msg = _make_msg("wie komme ich zum Geheimort")
+            handler._in_llm_command.add(msg.sender)
+            try:
+                with caplog.at_level(
+                    logging.WARNING, logger="elder_berry.comms.message_handlers"
+                ):
+                    await handler.handle_remote_command(msg, "route_plan")
+            finally:
+                handler._in_llm_command.discard(msg.sender)
+
+            # Keine Rekursion ins LLM
+            handler.handle_assistant_message.assert_not_called()
+            # Sichtbare Meldung mit echten Umlauten
+            channel.send_text.assert_called_once()
+            sent = channel.send_text.call_args[0][1]
+            assert sent == LLM_COMMAND_FALLTHROUGH_NOTICE
+            assert "ausführen" in sent
+            # WARNING nennt den Command, aber keinen Nutzertext
+            warnings = [
+                r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+            ]
+            assert any("route_plan" in w for w in warnings)
+            assert not any("Geheimort" in w for w in warnings)
+
+        run_async(_test())
+
     def test_command_with_image(self, handler, channel, remote_commands, tmp_path):
         async def _test():
             from elder_berry.comms.commands.base import CommandResult

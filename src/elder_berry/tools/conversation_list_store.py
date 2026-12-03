@@ -22,6 +22,7 @@ Logger pro Modul) -- aber KEIN SQLite.
 from __future__ import annotations
 
 import copy
+import itertools
 import logging
 import secrets
 import threading
@@ -54,6 +55,9 @@ class ListEntry:
     created_at: datetime
     last_accessed: datetime
     expires_at: datetime
+    seq: int = 0
+    """Monotone Registrierungs-Nummer: Tiebreaker fuer ``get_latest_active``
+    bei gleichem ``created_at`` (grobe/feste Clock)."""
 
 
 class ConversationListStore:
@@ -81,6 +85,7 @@ class ConversationListStore:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
         self._store: dict[tuple[str, str], ListEntry] = {}
+        self._seq = itertools.count(1)
 
     # ------------------------------------------------------------------
     # Schreiben
@@ -127,6 +132,7 @@ class ConversationListStore:
         )
         key = (user_id, list_type)
         with self._lock:
+            entry = replace(entry, seq=next(self._seq))
             previous = self._store.get(key)
             self._store[key] = entry
         if previous is not None:
@@ -163,6 +169,35 @@ class ConversationListStore:
             if entry is None:
                 return None
             return entry.list_ref, [copy.deepcopy(item) for item in entry.items]
+
+    def get_latest_active(
+        self, user_id: str
+    ) -> tuple[str, str, list[Any]] | None:
+        """Liefert ``(list_ref, list_type, items)`` der zuletzt REGISTRIERTEN
+        aktiven Liste dieses Users ueber alle Listentypen, sonst None.
+
+        #1355 E1: Sortierkriterium ist ``created_at`` (Tiebreaker ``seq``),
+        NICHT ``last_accessed`` -- ``get_active``/``get_item`` verlaengern
+        die TTL per Touch; ein Pick aus einer alten Liste darf diese nicht
+        zur "juengsten" machen (Lera-Entscheidung 3).
+
+        Touch auf die getroffene Liste wie bei ``get_active``; Items werden
+        deep-kopiert.
+        """
+        with self._lock:
+            self._evict_expired_locked()
+            candidates = [e for e in self._store.values() if e.user_id == user_id]
+            if not candidates:
+                return None
+            latest = max(candidates, key=lambda e: (e.created_at, e.seq))
+            entry = self._touch_locked(user_id, latest.list_type)
+            if entry is None:  # pragma: no cover -- unter Lock unmoeglich
+                return None
+            return (
+                entry.list_ref,
+                entry.list_type,
+                [copy.deepcopy(item) for item in entry.items],
+            )
 
     def get_item(
         self,

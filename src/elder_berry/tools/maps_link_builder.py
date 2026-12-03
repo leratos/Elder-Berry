@@ -53,6 +53,11 @@ class Stop:
     """Anzeigename, derzeit nicht im Link verwendet -- Google nimmt nur
     den ``address``-String fuer das URL-Encoding."""
 
+    place_id: str = ""
+    """#1556 E2: Optionale Google-Place-ID. Wird als ``origin_place_id``/
+    ``destination_place_id``/``waypoint_place_ids`` gesetzt und pinnt den
+    Ort; ``address`` bleibt als Pflicht-Text im Link."""
+
 
 class MapsLinkBuilder:
     """Baut Google-Maps-Deep-Links fuer Android-Auto-Anzeige."""
@@ -96,12 +101,24 @@ class MapsLinkBuilder:
             f"origin={quote_plus(origin.address)}",
             f"destination={quote_plus(destination.address)}",
         ]
+        # #1556 E2: Place-IDs pinnen den Ort (Place-IDs sind URL-sicher).
+        if origin.place_id:
+            params.append(f"origin_place_id={origin.place_id}")
+        if destination.place_id:
+            params.append(f"destination_place_id={destination.place_id}")
         if waypoints:
             non_empty = [wp for wp in waypoints if wp.address.strip()]
             if non_empty:
                 encoded = [quote_plus(wp.address) for wp in non_empty]
                 # Pipes BLEIBEN literal -- nicht durch quote_plus jagen.
                 params.append("waypoints=" + "|".join(encoded))
+                # waypoint_place_ids braucht genau einen Eintrag je
+                # Waypoint -> nur setzen, wenn ALLE eine Place-ID haben.
+                if all(wp.place_id for wp in non_empty):
+                    params.append(
+                        "waypoint_place_ids="
+                        + "|".join(wp.place_id for wp in non_empty),
+                    )
         params.append(f"travelmode={travel_mode}")
         return _BASE + "&" + "&".join(params)
 

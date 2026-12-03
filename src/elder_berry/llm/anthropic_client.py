@@ -1,19 +1,32 @@
-"""Anthropic-Client – Claude Sonnet 4.6 als primäres LLM-Backend."""
+"""Anthropic-Client – Claude als primäres LLM-Backend (Modell: siehe anthropic_model)."""
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from dataclasses import dataclass
+from typing import Any
 
 from dotenv import load_dotenv
 
+from .anthropic_model import (
+    EFFORT_DEFAULT,
+    MAX_TOKENS_DESCRIBE_IMAGE,
+    MAX_TOKENS_GENERATE,
+    MAX_TOKENS_TOOL_CALL,
+    build_output_config,
+    resolve_anthropic_model,
+)
 from .base import LLMClient
 
 load_dotenv()
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+logger = logging.getLogger(__name__)
 
-# Beta-Header und Tool-Version für Sonnet 4.6 / Opus 4.6 / Opus 4.5
+# Beta-Header und Tool-Version für Computer-Use. Gilt nur für das gepinnte
+# COMPUTER_USE_MODEL (anthropic_model.py); 5.x-Modelle brauchen
+# computer_toolset_20260801 (E4, Journal elder-berry#1505).
 COMPUTER_USE_BETA = "computer-use-2025-11-24"
 COMPUTER_USE_TOOL_VERSION = "computer_20251124"
 
@@ -41,12 +54,15 @@ class ComputerUseAction:
 
 class AnthropicClient(LLMClient):
     """
-    LLM-Client für die Anthropic API (Claude Sonnet 4.6).
+    LLM-Client für die Anthropic API (Claude).
 
     Primäres Backend des LLMRouter – höchste Antwortqualität für
     Charakter-Konsistenz, JSON-Aktionsparsen und RAG-Kontext-Verarbeitung.
 
     Unterstützt auch Computer Use (Vision + Tool) über die Beta-API.
+
+    Modell: explizites ``model``-Argument > ANTHROPIC_MODEL > Default
+    (zentrale Auflösung in ``anthropic_model.py``).
 
     Benötigt: ANTHROPIC_API_KEY (Umgebungsvariable oder .env)
               anthropic-Paket: pip install anthropic (oder pip install -e .[remote])
@@ -54,8 +70,8 @@ class AnthropicClient(LLMClient):
 
     name = "anthropic"
 
-    def __init__(self, model: str = DEFAULT_MODEL) -> None:
-        self.model = model
+    def __init__(self, model: str | None = None) -> None:
+        self.model = resolve_anthropic_model(model)
         self._api_key: str | None = os.environ.get("ANTHROPIC_API_KEY")
         self._client = None
 
@@ -89,7 +105,7 @@ class AnthropicClient(LLMClient):
 
     def generate(self, prompt: str, system: str = "") -> str:
         """
-        Sendet einen Prompt an Claude Sonnet 4.6 und gibt die Antwort zurück.
+        Sendet einen Prompt an Claude und gibt die Antwort zurück.
 
         Args:
             prompt: Der Benutzer-Prompt.
@@ -105,15 +121,17 @@ class AnthropicClient(LLMClient):
 
         kwargs: dict = {
             "model": self.model,
-            "max_tokens": 2048,
+            "max_tokens": MAX_TOKENS_GENERATE,
             "messages": [{"role": "user", "content": prompt}],
         }
+        output_config = build_output_config(self.model, EFFORT_DEFAULT)
+        if output_config:
+            kwargs["output_config"] = output_config
         if system:
             kwargs["system"] = system
 
         try:
             msg = self._get_client().messages.create(**kwargs)
-            return msg.content[0].text
         except _anthropic.APIStatusError as e:
             raise RuntimeError(
                 f"Anthropic API-Fehler: {e.status_code} – {e.message}"
@@ -122,51 +140,64 @@ class AnthropicClient(LLMClient):
             raise RuntimeError(f"Anthropic nicht erreichbar: {e}") from e
         except _anthropic.RateLimitError as e:
             raise RuntimeError(f"Anthropic Rate-Limit erreicht: {e}") from e
+        return self._extract_text(msg, "generate")
 
     def tool_call(
         self,
         prompt: str,
         tool: dict,
         system: str = "",
-        max_tokens: int = 1024,
+        max_tokens: int = MAX_TOKENS_TOOL_CALL,
     ) -> dict:
-        """Erzwingt einen Tool-Use-Call und gibt das ``tool_input`` zurueck.
+        """Liefert ein schemagetreues JSON-Objekt zum ``input_schema`` des Tools.
 
-        Phase 92: vom RouteIntentParser genutzt, um Multi-Stop-Anfragen
-        in ein strukturiertes Schema zu zwingen (kein Freitext-Roundtrip,
-        kein Hallucinations-Risiko). Bewusst generisch -- jeder Caller,
-        der eine schema-getreue Antwort braucht, kann das Tool als Dict
-        uebergeben und kriegt das geparste Input-Dict zurueck.
+        Phase 92: vom RouteIntentParser (und NearbyIntentParser) genutzt,
+        um Freitext in ein strukturiertes Schema zu zwingen. Bewusst
+        generisch -- jeder Caller, der eine schema-getreue Antwort braucht,
+        uebergibt eine Tool-Definition und bekommt das geparste Dict.
+
+        E3 (Journal elder-berry#1503 Entscheidung 1, #1506): Intern
+        Structured Outputs (``output_config.format`` = json_schema mit
+        ``tool["input_schema"]``) statt erzwungenem ``tool_choice`` -- die
+        5.x-Modelle lehnen ``tool_choice`` type=tool mit 400 ab. Es wird
+        KEIN ``tools``/``tool_choice`` mehr gesendet. Die ``description``
+        des Tools (Extraktionshinweise) haengt an den System-Prompt, damit
+        sie dem Modell weiterhin vorliegt.
 
         Args:
             prompt: User-Prompt.
             tool: Tool-Definition (Dict mit ``name``, ``description``,
-                ``input_schema``).
+                ``input_schema``). Das Schema muss die Structured-Output-
+                Regeln erfuellen (u.a. ``additionalProperties: false`` auf
+                allen Objekt-Ebenen).
             system: Optionaler System-Prompt.
-            max_tokens: Cap fuer die Antwort. Tool-Calls brauchen normaler-
-                weise wenig, Default 1024.
+            max_tokens: Cap inkl. Thinking-Tokens (Default
+                ``MAX_TOKENS_TOOL_CALL``).
 
         Returns:
-            Das ``input``-Dict des Tool-Use-Blocks. Anthropic erzwingt
-            das Schema serverseitig via ``tool_choice``, der Caller
-            darf dem trauen.
+            Das aus den Text-Bloecken geparste JSON-Objekt.
 
         Raises:
-            RuntimeError: Bei API-Fehlern oder wenn die Antwort keinen
-                Tool-Use-Block enthielt (sollte mit ``tool_choice`` nie
-                passieren, aber defensiv geprueft).
+            RuntimeError: Bei API-Fehlern, fehlendem Text, ungueltigem JSON
+                oder wenn das JSON kein Objekt ist.
         """
         self._check_available()
+
+        description = str(tool.get("description") or "").strip()
+        system_parts = [part for part in (system.strip(), description) if part]
 
         kwargs: dict = {
             "model": self.model,
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
-            "tools": [tool],
-            "tool_choice": {"type": "tool", "name": tool["name"]},
+            "output_config": build_output_config(
+                self.model,
+                EFFORT_DEFAULT,
+                {"type": "json_schema", "schema": tool["input_schema"]},
+            ),
         }
-        if system:
-            kwargs["system"] = system
+        if system_parts:
+            kwargs["system"] = "\n\n".join(system_parts)
 
         try:
             msg = self._get_client().messages.create(**kwargs)
@@ -179,13 +210,19 @@ class AnthropicClient(LLMClient):
         except _anthropic.RateLimitError as e:
             raise RuntimeError(f"Anthropic Rate-Limit erreicht: {e}") from e
 
-        for block in msg.content:
-            if getattr(block, "type", None) == "tool_use":
-                # SDK liefert input als Dict zurueck.
-                return dict(block.input)
-        raise RuntimeError(
-            f"Anthropic-Antwort enthielt keinen tool_use-Block fuer '{tool['name']}'",
-        )
+        text = self._extract_text(msg, "tool_call")
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(
+                f"Anthropic-Antwort fuer '{tool['name']}' ist kein gueltiges JSON "
+                f"(stop_reason={getattr(msg, 'stop_reason', None)})"
+            ) from e
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Anthropic-Antwort fuer '{tool['name']}' ist kein JSON-Objekt"
+            )
+        return data
 
     def describe_image(
         self,
@@ -234,15 +271,17 @@ class AnthropicClient(LLMClient):
 
         kwargs: dict = {
             "model": self.model,
-            "max_tokens": 1024,
+            "max_tokens": MAX_TOKENS_DESCRIBE_IMAGE,
             "messages": messages,
         }
+        output_config = build_output_config(self.model, EFFORT_DEFAULT)
+        if output_config:
+            kwargs["output_config"] = output_config
         if system:
             kwargs["system"] = system
 
         try:
             msg = self._get_client().messages.create(**kwargs)
-            return msg.content[0].text
         except _anthropic.APIStatusError as e:
             raise RuntimeError(
                 f"Anthropic API-Fehler: {e.status_code} – {e.message}"
@@ -251,6 +290,33 @@ class AnthropicClient(LLMClient):
             raise RuntimeError(f"Anthropic nicht erreichbar: {e}") from e
         except _anthropic.RateLimitError as e:
             raise RuntimeError(f"Anthropic Rate-Limit erreicht: {e}") from e
+        return self._extract_text(msg, "describe_image")
+
+    @staticmethod
+    def _extract_text(msg: Any, path: str) -> str:
+        """Verkettet alle ``text``-Blöcke der Antwort.
+
+        Thinking-Blöcke (5.x-Modelle) und andere Blocktypen werden
+        übersprungen. Bei ``stop_reason == "max_tokens"`` wird gewarnt
+        (ohne Prompt-Inhalt).
+
+        Raises:
+            RuntimeError: Wenn die Antwort keinen Text enthält. Der
+                LLMRouter fällt dann auf das nächste Backend zurück.
+        """
+        stop_reason = getattr(msg, "stop_reason", None)
+        if stop_reason == "max_tokens":
+            logger.warning("Anthropic %s: Antwort bei max_tokens abgeschnitten", path)
+        text = "".join(
+            getattr(block, "text", "")
+            for block in getattr(msg, "content", None) or []
+            if getattr(block, "type", None) == "text"
+        )
+        if not text:
+            raise RuntimeError(
+                f"Anthropic-Antwort ohne Text-Block ({path}, stop_reason={stop_reason})"
+            )
+        return text
 
     def computer_use(
         self,
