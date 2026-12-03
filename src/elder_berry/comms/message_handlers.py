@@ -60,6 +60,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: #1589 E5: Sichtbare Meldung, wenn ein vom LLM ausgeloester Command
+#: fallthrough liefert und der Rekursions-Guard den zweiten LLM-Lauf
+#: verhindert. Bewusst ohne Nutzertext/Command-Namen.
+LLM_COMMAND_FALLTHROUGH_NOTICE = (
+    "Das konnte ich gerade nicht direkt ausführen. "
+    "Magst du es noch einmal etwas anders formulieren?"
+)
+
 
 class BridgeMessageHandler(
     EnrichmentMixin,
@@ -184,9 +192,16 @@ class BridgeMessageHandler(
             # kommen (verhindert Endlosrekursion LLM→Command→fallthrough→LLM)
             if result.fallthrough:
                 if msg.sender in self._in_llm_command:
+                    # #1589 E5: Guard bleibt (keine Rekursion), aber nicht
+                    # mehr still -- sonst sieht der Nutzer nur die
+                    # angekuendigte LLM-Antwort ohne Ergebnis (#1583 F4c).
                     logger.warning(
-                        "Fallthrough '%s' blockiert (LLM-initiiert, Rekursions-Guard)",
+                        "Fallthrough '%s' blockiert (LLM-initiiert, "
+                        "Rekursions-Guard) -- Hinweis an Nutzer gesendet",
                         command,
+                    )
+                    await self._channel.send_text(
+                        msg.room_id, LLM_COMMAND_FALLTHROUGH_NOTICE
                     )
                     return
                 logger.debug("Command '%s' fallthrough → LLM", command)

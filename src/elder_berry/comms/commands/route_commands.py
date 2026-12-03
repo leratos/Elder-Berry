@@ -63,14 +63,31 @@ ROUTE_FROM_TO_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# #1589 E4: "Route von Lisa zum Glashaus" -- zum/zur NUR mit Pflicht-
+# Routenwort vor "von X". Ohne diese Bedingung finge das unverankerte
+# search auch "verschiebe termin von 10 zur besprechung" (#1583 F6).
+ROUTE_FROM_TO_ROUTEWORD_PATTERN = re.compile(
+    r"\b(?:plane|berechne|navigation|route|fahrt|reise)\b.*?"
+    r"\bvon\s+(.+?)\s+(?:zum|zur)\s+(.+)",
+    re.IGNORECASE,
+)
+
 # "plane (meine) fahrt/reise/route zu Lisa"
 # "wie komme ich zu Lisa"
 # "navigation zu Lisa"
+# #1589 E4: zusaetzlich zum/zur, verblos am Satzanfang
+# ("Route zum Glashaus", "die Route nach Berlin", "Fahrt zur Arbeit"; bewusst
+# OHNE "weg", damit "weg zum Erfolg" nicht gefangen wird) und R3
+# "fahr (mich) zum Bahnhof".
 ROUTE_PLAN_PATTERN = re.compile(
+    r"(?:"
     r"(?:plane|planen|berechne|navigation|navigiere|"
     r"wie\s+(?:komme|fahre)\s+ich)\s+"
     r"(?:meine\s+)?(?:fahrt|reise|route|weg)?\s*"
-    r"(?:zu|nach|richtung)\s+(.+)",
+    r"|^(?:die\s+)?(?:route|fahrt|navigation)\s+"
+    r"|^fahre?\s+(?:mich\s+)?"
+    r")"
+    r"(?:zu|zum|zur|nach|richtung)\s+(.+)",
     re.IGNORECASE,
 )
 
@@ -166,6 +183,7 @@ class RouteCommandHandler(CommandHandler):
         return [
             # "von X zu Y" muss vor "zu Y" stehen (spezifischer)
             (ROUTE_FROM_TO_PATTERN, "route_from_to", False, True),
+            (ROUTE_FROM_TO_ROUTEWORD_PATTERN, "route_from_to", False, True),
             (ROUTE_PLAN_PATTERN, "route_plan", False, True),
         ]
 
@@ -188,9 +206,10 @@ class RouteCommandHandler(CommandHandler):
     @property
     def command_descriptions(self) -> list[str]:
         return [
-            "plane fahrt zu <Name>: Route von Zuhause zu Kontakt berechnen",
-            "fahrt von <Name> zu <Name>: Route zwischen zwei Kontakten",
-            "wie komme ich zu <Name>: Route von Zuhause berechnen",
+            "plane fahrt zu <Name oder Ort>: Route von Zuhause zu Kontakt oder Ort berechnen",
+            "route zum/zur/nach <Ort>: Route von Zuhause (auch 'fahr mich zum <Ort>')",
+            "fahrt von <Name> zu <Name>: Route zwischen zwei Kontakten oder Orten (auch 'Route von <Name> zum <Ort>')",
+            "wie komme ich zu/zum/nach <Name oder Ort>: Route von Zuhause berechnen",
             'Optional Ankunftszeit: "morgen um 16 uhr", "übermorgen 10 uhr"',
         ]
 
@@ -210,6 +229,8 @@ class RouteCommandHandler(CommandHandler):
     def _cmd_route_from_to(self, raw_text: str) -> CommandResult:
         """Route von X nach Y (expliziter Start)."""
         m = ROUTE_FROM_TO_PATTERN.search(raw_text)
+        if not m:
+            m = ROUTE_FROM_TO_ROUTEWORD_PATTERN.search(raw_text)
         if not m:
             return CommandResult(
                 command="route_from_to",
@@ -457,9 +478,10 @@ class RouteCommandHandler(CommandHandler):
 # ---------------------------------------------------------------------------
 
 HELP_SECTION_ROUTE = """Routenplanung:
-  plane fahrt zu <Name> -- Route von Zuhause zu Kontakt
-  fahrt von <Name> zu <Name> -- Route zwischen zwei Kontakten
-  wie komme ich zu <Name> -- Route von Zuhause
+  plane fahrt zu <Name|Ort> -- Route von Zuhause zu Kontakt oder Ort
+  Route zum/nach <Ort> / fahr mich zum <Ort> -- Route von Zuhause
+  wie komme ich zu/zum/nach <Name|Ort> -- Route von Zuhause
+  fahrt von <Name> zu <Name> / Route von <Name> zum <Ort> -- mit Startpunkt
   Optional: "morgen um 16 uhr", "uebermorgen 10 uhr" -> Abfahrtszeit"""
 
 
