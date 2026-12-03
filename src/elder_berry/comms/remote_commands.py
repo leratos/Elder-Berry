@@ -246,21 +246,24 @@ def _strip_filler_prefix(text: str) -> str:
 # Plural ("mails von") oder "mail mit" umgangen (Preflight #1583).
 # Die Regel wirkt deshalb auf die bereits extrahierte Websuche-Query:
 # beginnt sie (nach Fuellwoertern, Artikel/Possessiv und optionalem
-# Adjektiv) mit einem Fachobjekt UND hat die Fachdomaene einen eigenen
-# Kandidaten, entfaellt web_search aus der Kandidatenliste.
+# Adjektiv) mit einem Fachobjekt UND hat der SUCH-Command dieser Domaene
+# einen eigenen Kandidaten, entfaellt web_search aus der Kandidatenliste.
+# Bewusst der Such-Command, nicht nur irgendein Kandidat desselben Plugins:
+# sonst gewinnt z.B. das Listen-Keyword "notizen" bei "suche notizen fuer
+# Urlaub" und ignoriert den Suchbegriff (Codex-Review PR #425).
 
-#: Fachobjekt-Regex -> (Plugin-Name der Fachdomaene, Praeposition/Satzende
+#: Fachobjekt-Regex -> (Such-Command der Fachdomaene, Praeposition/Satzende
 #: nach dem Objekt erforderlich). Rezept (R1 in #1589) braucht keine
 #: Praeposition ("suche rezept lasagne", "such mal Rezept"); "cocktail"
 #: bewusst MIT Praeposition, damit "suche cocktail bars leipzig" Websuche
 #: bleibt.
 _WEB_SEARCH_YIELD_OBJECTS: tuple[tuple[str, str, bool], ...] = (
-    (r"mails?|e-?mails?", "mail", True),
-    (r"rezepte?|kochbuch", "recipe", False),
-    (r"cocktails?", "recipe", True),
-    (r"termine?", "calendar", True),
-    (r"notiz(?:en)?", "note", True),
-    (r"kontakte?", "contact", True),
+    (r"mails?|e-?mails?", "mail_search", True),
+    (r"rezepte?|kochbuch", "recipe_lookup", False),
+    (r"cocktails?", "recipe_lookup", True),
+    (r"termine?", "termin_search", True),
+    (r"notiz(?:en)?", "note_search", True),
+    (r"kontakte?", "contact_search", True),
 )
 _WEB_SEARCH_YIELD_FILLERS: tuple[str, ...] = ("mal", "mir", "bitte", "nach", "in")
 _WEB_SEARCH_YIELD_DETERMINERS: tuple[str, ...] = (
@@ -288,12 +291,12 @@ def _build_web_search_yield_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
     )
     tail_prep = r"(?:\s+(?:" + "|".join(_WEB_SEARCH_YIELD_PREPOSITIONS) + r")\b|\s*$)"
     rules: list[tuple[re.Pattern[str], str]] = []
-    for obj, plugin_name, needs_prep in _WEB_SEARCH_YIELD_OBJECTS:
+    for obj, search_command, needs_prep in _WEB_SEARCH_YIELD_OBJECTS:
         tail = tail_prep if needs_prep else r"\b"
         rules.append(
             (
                 re.compile(prefix + r"(?:" + obj + r")" + tail, re.IGNORECASE),
-                plugin_name,
+                search_command,
             )
         )
     return tuple(rules)
@@ -762,8 +765,10 @@ class RemoteCommandHandler:
           Marker "im internet"/"online"/"im web" setzen die Regel aus),
         - die von web_search extrahierte Query mit einem Fachobjekt beginnt
           (``_WEB_SEARCH_YIELD_RULES``) und
-        - die zugehoerige Fachdomaene selbst einen Kandidaten hat.
-        Ohne Fachkandidat bleibt die Websuche (sonst ginge der Satz ans LLM).
+        - der Such-Command der Fachdomaene (z.B. ``note_search``, nicht das
+          Listen-Keyword ``notizen``) selbst Kandidat ist.
+        Ohne Such-Kandidat bleibt die Websuche (sonst ginge der Satz ans LLM
+        oder an einen Command, der den Suchbegriff ignoriert).
         """
         web = [c for c in candidates if c.command == "web_search"]
         if not web:
@@ -780,15 +785,13 @@ class RemoteCommandHandler:
         if not query:
             return candidates
 
-        domain_plugins = {
-            c.plugin_name for c in candidates if c.command != "web_search"
-        }
-        for rule, plugin_name in _WEB_SEARCH_YIELD_RULES:
-            if plugin_name in domain_plugins and rule.match(query):
+        candidate_commands = {c.command for c in candidates}
+        for rule, search_command in _WEB_SEARCH_YIELD_RULES:
+            if search_command in candidate_commands and rule.match(query):
                 logger.info(
                     "Routing-Regel web_search_yield: Websuche tritt zugunsten "
-                    "von Plugin '%s' zurueck",
-                    plugin_name,
+                    "von '%s' zurueck",
+                    search_command,
                 )
                 return [c for c in candidates if c.command != "web_search"]
         return candidates

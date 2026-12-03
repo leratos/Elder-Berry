@@ -86,14 +86,15 @@ NOTE_SEARCH_PATTERN = re.compile(
 )
 
 # #1589 E3 (R2): Suchverb vorne -- "suche notiz zu Heizung",
-# "finde meine notizen ueber Urlaub", "such mal die notiz von gestern".
+# "finde meine notizen ueber Urlaub", "such mal die notiz von gestern",
+# "suche notizen für Urlaub" (fuer/für ergaenzt nach Codex-Review PR #425).
 # Als pattern_search (70); die Praeposition ist Pflicht, damit
 # "suche notizbuch app" o.ae. nicht hier landet.
 NOTE_SEARCH_NL_PATTERN = re.compile(
     r"^(?:bitte\s+)?(?:such(?:e)?|finde?)\s+"
     r"(?:(?:mal|mir|bitte)\s+)*"
     r"(?:(?:die|der|den|meine|meinen)\s+)?"
-    r"notiz(?:en)?\s+(?:zu|zum|zur|ueber|über|mit|von)\s+(.+)$",
+    r"notiz(?:en)?\s+(?:zu|zum|zur|ueber|über|mit|von|fuer|für)\s+(.+)$",
     re.IGNORECASE,
 )
 

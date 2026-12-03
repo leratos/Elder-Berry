@@ -390,6 +390,7 @@ class TestExecuteSearch:
             ("finde meine notizen über Urlaub", "Urlaub"),
             ("such mal die notiz von gestern", "gestern"),
             ("suche notizen mit Passwort", "Passwort"),
+            ("suche notizen für Urlaub", "Urlaub"),
         ],
     )
     def test_search_natural_form(self, handler, notes, text, query):

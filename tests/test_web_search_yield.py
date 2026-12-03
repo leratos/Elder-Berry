@@ -71,6 +71,7 @@ def handler() -> RemoteCommandHandler:
         # Notiz (R2, Pattern aus #1589 E3)
         ("suche notiz zu Heizung", "note_search"),
         ("such mal die notiz von gestern", "note_search"),
+        ("suche notizen für Urlaub", "note_search"),
     ],
 )
 def test_web_search_yields_to_domain(
@@ -105,6 +106,35 @@ def test_web_search_stays(handler: RemoteCommandHandler, text: str) -> None:
     assert handler.parse_command(text) == "web_search"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Nur Listen-Keyword "notizen"/"mails", kein Such-Command -> Websuche
+        # bleibt (Codex-Review PR #425: sonst wuerde der Suchbegriff von
+        # einem Listen-Command ignoriert).
+        "suche notizen",
+        "suche mails",
+        # termin_search versteht "termine fuer ..." nicht -> kein Such-Kandidat
+        "suche termine für morgen",
+    ],
+)
+def test_non_search_domain_candidate_does_not_suppress_web_search(
+    handler: RemoteCommandHandler, text: str
+) -> None:
+    assert handler.parse_command(text) == "web_search"
+
+
+def test_listing_keyword_alone_does_not_suppress_web_search() -> None:
+    """Direkter Nachweis: Ein reiner Keyword-Kandidat ``notizen`` (Liste)
+    reicht nicht, damit web_search entfaellt."""
+    h = RemoteCommandHandler(ctx=_full_ctx())
+    texts = ["suche notizen app empfehlung", "suche notizen"]
+    for text in texts:
+        commands = {c.command for c in h.collect_candidates(text)}
+        assert "note_search" not in commands
+        assert "web_search" in commands
+
+
 def test_without_domain_candidate_web_search_stays() -> None:
     """Ohne Fachkandidat (kein Rezept-Handler geladen) bleibt die Websuche.
 
@@ -124,7 +154,7 @@ def test_yield_logs_plugin_without_query(
         r.getMessage() for r in caplog.records if "web_search_yield" in r.getMessage()
     ]
     assert messages, "Regel hat nicht geloggt"
-    assert "'mail'" in messages[0]
+    assert "'mail_search'" in messages[0]
     assert "geheimrechnung" not in messages[0].lower()
 
 
