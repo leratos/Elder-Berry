@@ -5,6 +5,7 @@ Kein Netzwerk: httpx.Client und GoogleGeocoder sind gemockt.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -210,3 +211,85 @@ def test_haversine_leipzig_berlin() -> None:
     # Luftlinie Leipzig-Berlin ca. 150 km.
     assert 145 < haversine_km(LEIPZIG, BERLIN) < 155
     assert haversine_km(LEIPZIG, LEIPZIG) == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# #1568 E6: gemeinsame Logik fuer Multi- und Single-Stop
+# ---------------------------------------------------------------------------
+
+from elder_berry.tools.route_place_resolver import (  # noqa: E402
+    PLAUSIBLE_DISTANCE_KM,
+    plausibility_hint,
+)
+
+
+class TestResolveStop:
+    def test_hit_with_distance_and_log(self, caplog: pytest.LogCaptureFixture) -> None:
+        client = _client(response={"places": [_place()]})
+        with caplog.at_level(logging.INFO):
+            res = _resolver(client).resolve_stop("Glashaus", LEIPZIG, slot="destination")
+        assert res is not None
+        assert res.place.place_id == "ChIJglashaus"
+        assert res.distance_km is not None and res.distance_km < 2
+        msgs = [r.getMessage() for r in caplog.records]
+        assert msgs == [
+            "Stop aufgeloest: Typ address -> place (Slot destination, "
+            "Distanz zum Start 1 km)",
+        ]
+
+    def test_without_center_distance_unknown(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        client = _client(response={"places": [_place()]})
+        with caplog.at_level(logging.INFO):
+            res = _resolver(client).resolve_stop("Glashaus", None, slot="origin")
+        assert res is not None and res.distance_km is None
+        assert "Distanz zum Start unbekannt" in caplog.records[-1].getMessage()
+
+    def test_no_hit_warns_returns_none(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING):
+            res = _resolver(_client(response={})).resolve_stop(
+                "Glashaus", LEIPZIG, slot="destination",
+            )
+        assert res is None
+        assert "ohne Treffer" in caplog.records[-1].getMessage()
+
+    def test_api_error_warns_returns_none(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            res = _resolver(_client(status=500)).resolve_stop(
+                "Glashaus", LEIPZIG, slot="destination",
+            )
+        assert res is None
+        msg = caplog.records[-1].getMessage()
+        assert "fehlgeschlagen" in msg and "Glashaus" not in msg
+
+
+class TestPlausibilityHint:
+    def _hint(self, **kw: Any) -> str | None:
+        args: dict[str, Any] = {
+            "label": "Glashaus",
+            "distance_km": 200.0,
+            "is_area": False,
+            "locality": "Leipzig",
+        }
+        args.update(kw)
+        return plausibility_hint(**args)
+
+    def test_far_establishment(self) -> None:
+        assert self._hint() == (
+            "Hinweis: Glashaus liegt ca. 200 km entfernt (Leipzig). "
+            "Falls du einen anderen Ort meinst, nenn den Ort dazu."
+        )
+
+    def test_area_no_hint(self) -> None:
+        assert self._hint(is_area=True) is None
+
+    def test_threshold_and_unknown(self) -> None:
+        assert self._hint(distance_km=PLAUSIBLE_DISTANCE_KM) is None
+        assert self._hint(distance_km=None) is None
+
+    def test_without_locality_no_parentheses(self) -> None:
+        hint = self._hint(locality="")
+        assert hint is not None and "entfernt." in hint

@@ -53,10 +53,7 @@ from elder_berry.tools.route_intent_parser import (
     RouteIntentExtractionError,
     is_multi_stop_candidate,
 )
-from elder_berry.tools.route_place_resolver import (
-    PlaceResolutionError,
-    haversine_km,
-)
+from elder_berry.tools.route_place_resolver import plausibility_hint
 from elder_berry.tools.route_session_store import (
     ResolvedStop,
     RouteSession,
@@ -90,10 +87,6 @@ _DEPARTURE_BUFFER_MINUTES = 15
 # einen optionalen Konstruktor-Parameter ueberschreiben -- aktuell
 # hartkodiert (Konzept §"Offene Designentscheidung").
 _DEFAULT_MAX_DETOUR_SECONDS = 600
-
-# #1556 E3: Ab dieser Luftlinie zum Start (km) bekommt ein aufgeloestes
-# Nicht-Orts-Ziel (kein locality/administrative_area_*) einen Hinweis.
-PLAUSIBLE_DISTANCE_KM = 100.0
 
 
 # ---------------------------------------------------------------------------
@@ -499,39 +492,23 @@ class MultiStopRouteCommandHandler(CommandHandler):
         resolver = self._place_resolver
         if resolver is None:
             return None
-        try:
-            place = resolver.resolve(stop.intent_value, center)
-        except PlaceResolutionError as exc:
-            logger.warning(
-                "Stop-Aufloesung fehlgeschlagen (%s, Slot %s): %s -- Freitext",
-                stop.intent_type,
-                slot,
-                exc,
-            )
+        # Fallback-Warnungen und E4-Logzeile liegen im Resolver (#1568 E6,
+        # gemeinsam mit dem Single-Stop-Pfad).
+        resolution = resolver.resolve_stop(
+            stop.intent_value,
+            center,
+            slot=slot,
+            intent_type=stop.intent_type,
+        )
+        if resolution is None:
             return None
-        if place is None:
-            logger.warning(
-                "Stop-Aufloesung ohne Treffer (%s, Slot %s) -- Freitext",
-                stop.intent_type,
-                slot,
-            )
-            return None
-
-        distance: float | None = None
-        if center is not None and place.location is not None and slot != "origin":
-            distance = haversine_km(center, place.location)
+        place = resolution.place
         stop.place_id = place.place_id
         stop.label = place.name or stop.label
         stop.address = place.formatted_address or stop.address
         stop.place_locality = place.locality
         stop.place_is_area = place.is_area
-        stop.distance_km = distance
-        logger.info(
-            "Stop aufgeloest: Typ %s -> place (Slot %s, Distanz zum Start %s)",
-            stop.intent_type,
-            slot,
-            f"{distance:.0f} km" if distance is not None else "unbekannt",
-        )
+        stop.distance_km = resolution.distance_km
         return place
 
     @staticmethod
@@ -539,16 +516,16 @@ class MultiStopRouteCommandHandler(CommandHandler):
         """E3: Hinweiszeilen fuer weit entfernte Nicht-Orts-Ziele."""
         hints: list[str] = []
         for stop in (session.destination, *session.waypoints):
-            if not stop.place_id or stop.place_is_area:
+            if not stop.place_id:
                 continue
-            if stop.distance_km is None or stop.distance_km <= PLAUSIBLE_DISTANCE_KM:
-                continue
-            where = f" ({stop.place_locality})" if stop.place_locality else ""
-            hints.append(
-                f"Hinweis: {stop.label} liegt ca. {stop.distance_km:.0f} km "
-                f"entfernt{where}. Falls du einen anderen Ort meinst, nenn "
-                "den Ort dazu.",
+            hint = plausibility_hint(
+                label=stop.label,
+                distance_km=stop.distance_km,
+                is_area=stop.place_is_area,
+                locality=stop.place_locality,
             )
+            if hint is not None:
+                hints.append(hint)
         return hints
 
     @staticmethod

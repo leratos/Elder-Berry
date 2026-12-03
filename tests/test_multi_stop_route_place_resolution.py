@@ -17,7 +17,6 @@ import httpx
 import pytest
 
 from elder_berry.comms.commands.multi_stop_route_commands import (
-    PLAUSIBLE_DISTANCE_KM,
     MultiStopRouteCommandHandler,
 )
 from elder_berry.tools.google_geocoder import LatLng
@@ -31,6 +30,7 @@ from elder_berry.tools.google_maps_route_planner import (
 from elder_berry.tools.maps_link_builder import MapsLinkBuilder
 from elder_berry.tools.route_intent_parser import IntentStop, RouteIntent
 from elder_berry.tools.route_place_resolver import (
+    PLAUSIBLE_DISTANCE_KM,
     PlaceResolutionError,
     ResolvedPlace,
     RoutePlaceResolver,
@@ -103,10 +103,12 @@ def contact_store() -> MagicMock:
 
 
 @pytest.fixture
-def resolver() -> MagicMock:
-    r = MagicMock(spec=RoutePlaceResolver)
-    r.locate.return_value = START
-    r.resolve.return_value = GLASHAUS
+def resolver() -> Any:
+    # Echter Resolver (resolve_stop/Logging laufen echt), nur die beiden
+    # API-nahen Methoden sind gemockt.
+    r = RoutePlaceResolver(API_KEY, MagicMock(), client=MagicMock(spec=httpx.Client))
+    r.locate = MagicMock(return_value=START)  # type: ignore[method-assign]
+    r.resolve = MagicMock(return_value=GLASHAUS)  # type: ignore[method-assign]
     return r
 
 

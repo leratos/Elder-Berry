@@ -54,6 +54,11 @@ _FIELD_MASK = (
 
 _EARTH_RADIUS_KM = 6_371.0
 
+# #1556 E3: Ab dieser Luftlinie zum Start (km) bekommt ein aufgeloestes
+# Nicht-Orts-Ziel (kein locality/administrative_area_*) einen Hinweis.
+# Gemeinsam fuer Multi-Stop und Single-Stop (#1568 E6).
+PLAUSIBLE_DISTANCE_KM = 100.0
+
 # Typen, die ein Stadt- oder Regionsziel markieren ("Berlin", "Sachsen").
 # Bei solchen Zielen ist eine grosse Entfernung gewollt, kein Hinweis.
 _AREA_TYPE = "locality"
@@ -84,6 +89,36 @@ class ResolvedPlace:
         return any(
             t == _AREA_TYPE or t.startswith(_AREA_TYPE_PREFIX) for t in self.types
         )
+
+
+@dataclass(frozen=True)
+class StopResolution:
+    """Ergebnis von ``resolve_stop``: Treffer plus Luftlinie zum Start."""
+
+    place: ResolvedPlace
+    distance_km: float | None
+    """``None``, wenn kein Bias-Zentrum bekannt war."""
+
+
+def plausibility_hint(
+    *,
+    label: str,
+    distance_km: float | None,
+    is_area: bool,
+    locality: str,
+) -> str | None:
+    """#1556 E3: Hinweiszeile fuer ein weit entferntes Ziel.
+
+    Kein Hinweis bei Stadt-/Regionszielen, ohne bekannte Distanz, bis
+    ``PLAUSIBLE_DISTANCE_KM``. Gemeinsam fuer Multi-Stop- und Single-Stop-Routen.
+    """
+    if is_area or distance_km is None or distance_km <= PLAUSIBLE_DISTANCE_KM:
+        return None
+    where = f" ({locality})" if locality else ""
+    return (
+        f"Hinweis: {label} liegt ca. {distance_km:.0f} km entfernt{where}. "
+        "Falls du einen anderen Ort meinst, nenn den Ort dazu."
+    )
 
 
 def haversine_km(a: LatLng, b: LatLng) -> float:
@@ -185,6 +220,50 @@ class RoutePlaceResolver:
         if not places or not isinstance(places[0], dict):
             return None
         return self._to_place(places[0])
+
+    def resolve_stop(
+        self,
+        text: str,
+        center: LatLng | None,
+        *,
+        slot: str,
+        intent_type: str = "address",
+    ) -> StopResolution | None:
+        """Ein Routen-Stop: ``resolve`` plus Fallback-Logging (E1) und
+        E4-Logzeile. Gemeinsam fuer Multi-Stop und Single-Stop.
+
+        Returns:
+            ``None`` bei "kein Treffer" oder API-Fehler -- der Aufrufer
+            faellt dann auf sein bisheriges Verhalten (Freitext) zurueck.
+            Logs enthalten weder Adresse noch Key.
+        """
+        try:
+            place = self.resolve(text, center)
+        except PlaceResolutionError as exc:
+            logger.warning(
+                "Stop-Aufloesung fehlgeschlagen (%s, Slot %s): %s -- Freitext",
+                intent_type,
+                slot,
+                exc,
+            )
+            return None
+        if place is None:
+            logger.warning(
+                "Stop-Aufloesung ohne Treffer (%s, Slot %s) -- Freitext",
+                intent_type,
+                slot,
+            )
+            return None
+        distance: float | None = None
+        if center is not None and place.location is not None:
+            distance = haversine_km(center, place.location)
+        logger.info(
+            "Stop aufgeloest: Typ %s -> place (Slot %s, Distanz zum Start %s)",
+            intent_type,
+            slot,
+            f"{distance:.0f} km" if distance is not None else "unbekannt",
+        )
+        return StopResolution(place=place, distance_km=distance)
 
     def close(self) -> None:
         """HTTP-Client schliessen, falls wir ihn besitzen."""
