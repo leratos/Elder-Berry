@@ -236,6 +236,72 @@ def _strip_filler_prefix(text: str) -> str:
     return current or text.strip()
 
 
+# ---------------------------------------------------------------------------
+# #1589 E1: Routing-Regel "Websuche tritt bei Fachobjekten zurueck"
+# ---------------------------------------------------------------------------
+# web_search ist ein pattern_match (Konfidenz 90) und schlaegt damit jeden
+# Fachhandler-pattern_search (70) und jedes Keyword (45/30). Die negativen
+# Lookaheads in WEB_SEARCH_PATTERN schuetzen nur die Wortposition direkt
+# nach dem Verb und werden von Fuellwoertern ("such mal die Mail von X"),
+# Plural ("mails von") oder "mail mit" umgangen (Preflight #1583).
+# Die Regel wirkt deshalb auf die bereits extrahierte Websuche-Query:
+# beginnt sie (nach Fuellwoertern, Artikel/Possessiv und optionalem
+# Adjektiv) mit einem Fachobjekt UND hat die Fachdomaene einen eigenen
+# Kandidaten, entfaellt web_search aus der Kandidatenliste.
+
+#: Fachobjekt-Regex -> (Plugin-Name der Fachdomaene, Praeposition/Satzende
+#: nach dem Objekt erforderlich). Rezept (R1 in #1589) braucht keine
+#: Praeposition ("suche rezept lasagne", "such mal Rezept"); "cocktail"
+#: bewusst MIT Praeposition, damit "suche cocktail bars leipzig" Websuche
+#: bleibt.
+_WEB_SEARCH_YIELD_OBJECTS: tuple[tuple[str, str, bool], ...] = (
+    (r"mails?|e-?mails?", "mail", True),
+    (r"rezepte?|kochbuch", "recipe", False),
+    (r"cocktails?", "recipe", True),
+    (r"termine?", "calendar", True),
+    (r"notiz(?:en)?", "note", True),
+    (r"kontakte?", "contact", True),
+)
+_WEB_SEARCH_YIELD_FILLERS: tuple[str, ...] = ("mal", "mir", "bitte", "nach", "in")
+_WEB_SEARCH_YIELD_DETERMINERS: tuple[str, ...] = (
+    "der", "die", "das", "den", "dem",
+    "ein", "eine", "einen", "einem", "einer",
+    "mein", "meine", "meinen", "meinem", "meiner",
+)  # fmt: skip
+_WEB_SEARCH_YIELD_PREPOSITIONS: tuple[str, ...] = (
+    "von", "vom", "mit", "nach", "zu", "zum", "zur",
+    "fuer", "für", "ueber", "über", "aus", "am",
+)  # fmt: skip
+#: Explizite Websuche: diese Verben bzw. Marker setzen die Regel aus.
+_WEB_SEARCH_EXPLICIT_VERB_RE = re.compile(r"^(?:google|recherchiere)\b", re.IGNORECASE)
+_WEB_SEARCH_EXPLICIT_MARKER_RE = re.compile(
+    r"\b(?:im\s+internet|online|im\s+web)\b", re.IGNORECASE
+)
+
+
+def _build_web_search_yield_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
+    """Kompiliert je Fachobjekt einen Regex gegen die Websuche-Query."""
+    prefix = (
+        r"^(?:(?:" + "|".join(_WEB_SEARCH_YIELD_FILLERS) + r")\s+)*"
+        r"(?:(?:" + "|".join(_WEB_SEARCH_YIELD_DETERMINERS) + r")\s+)?"
+        r"(?:\w+\s+)?"  # optionales Adjektiv ("ein gutes Rezept")
+    )
+    tail_prep = r"(?:\s+(?:" + "|".join(_WEB_SEARCH_YIELD_PREPOSITIONS) + r")\b|\s*$)"
+    rules: list[tuple[re.Pattern[str], str]] = []
+    for obj, plugin_name, needs_prep in _WEB_SEARCH_YIELD_OBJECTS:
+        tail = tail_prep if needs_prep else r"\b"
+        rules.append(
+            (
+                re.compile(prefix + r"(?:" + obj + r")" + tail, re.IGNORECASE),
+                plugin_name,
+            )
+        )
+    return tuple(rules)
+
+
+_WEB_SEARCH_YIELD_RULES = _build_web_search_yield_rules()
+
+
 # Aggregierte Keyword-Map (aus allen Handlern zusammengeführt).
 # Wird von der Bridge für Keyword-Routing genutzt.
 KEYWORD_MAP: dict[str, list[str]] = {}
@@ -662,6 +728,69 @@ class RemoteCommandHandler:
                             )
                             existing_commands.add(command)
 
+        return self._apply_web_search_yield(candidates, normalized)
+
+    def _web_search_query(self, candidate: CommandMatchCandidate) -> str | None:
+        """Extrahiert die Websuche-Query aus einem web_search-Pattern-Kandidaten.
+
+        Nutzt das Pattern des Kandidaten selbst (ueber ``pattern_name``),
+        damit der Orchestrator keine Handler-Konstanten importiert.
+        Keyword-Kandidaten haben keine Query -> None.
+        """
+        if candidate.pattern_name is None:
+            return None
+        handler = self._handler_by_plugin_name.get(candidate.plugin_name)
+        if handler is None:
+            return None
+        for spec in iter_pattern_specs(handler):
+            if spec.name != candidate.pattern_name:
+                continue
+            m = spec.pattern.match(candidate.matched_text)
+            if m is None:
+                return None
+            groups = [g for g in m.groups() if g]
+            return groups[-1].strip() if groups else None
+        return None
+
+    def _apply_web_search_yield(
+        self, candidates: list[CommandMatchCandidate], normalized: str
+    ) -> list[CommandMatchCandidate]:
+        """#1589 E1: Websuche tritt bei Fachobjekten zurueck.
+
+        Entfernt alle web_search-Kandidaten, wenn
+        - die Websuche nicht explizit ist (Verb google/recherchiere oder
+          Marker "im internet"/"online"/"im web" setzen die Regel aus),
+        - die von web_search extrahierte Query mit einem Fachobjekt beginnt
+          (``_WEB_SEARCH_YIELD_RULES``) und
+        - die zugehoerige Fachdomaene selbst einen Kandidaten hat.
+        Ohne Fachkandidat bleibt die Websuche (sonst ginge der Satz ans LLM).
+        """
+        web = [c for c in candidates if c.command == "web_search"]
+        if not web:
+            return candidates
+        if _WEB_SEARCH_EXPLICIT_VERB_RE.match(normalized):
+            return candidates
+        if _WEB_SEARCH_EXPLICIT_MARKER_RE.search(normalized):
+            return candidates
+
+        query = next(
+            (q for q in (self._web_search_query(c) for c in web) if q),
+            None,
+        )
+        if not query:
+            return candidates
+
+        domain_plugins = {
+            c.plugin_name for c in candidates if c.command != "web_search"
+        }
+        for rule, plugin_name in _WEB_SEARCH_YIELD_RULES:
+            if plugin_name in domain_plugins and rule.match(query):
+                logger.info(
+                    "Routing-Regel web_search_yield: Websuche tritt zugunsten "
+                    "von Plugin '%s' zurueck",
+                    plugin_name,
+                )
+                return [c for c in candidates if c.command != "web_search"]
         return candidates
 
     def _plugin_info_for(self, handler: CommandHandler) -> tuple[str, int]:
