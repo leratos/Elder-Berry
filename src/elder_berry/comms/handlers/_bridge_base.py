@@ -97,6 +97,11 @@ class BridgeHandlerBase:
     ) -> None:
         raise NotImplementedError
 
+    async def _dispatch_pick(
+        self, msg: IncomingMessage, list_type: str, item: Any
+    ) -> None:
+        raise NotImplementedError
+
     async def _dispatch_mail_pick(
         self, msg: IncomingMessage, item: dict[str, Any]
     ) -> None:

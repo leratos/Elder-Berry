@@ -45,12 +45,17 @@ _LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOGGING_CONFIG = {
     "version": 1,
     "disable_existing_loggers": False,
+    # #1513: Alle Formatter maskieren Secrets (key=, token=, Bearer ...) in
+    # der fertigen Ausgabe inkl. Traceback -- zweite Linie hinter dem
+    # WARNING-Level fuer die HTTP-Client-Logger unten.
     "formatters": {
         "standard": {
+            "class": "elder_berry.core.log_redaction.RedactingFormatter",
             "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             "datefmt": "%H:%M:%S",
         },
         "file": {
+            "class": "elder_berry.core.log_redaction.RedactingFormatter",
             "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             "datefmt": "%Y-%m-%d %H:%M:%S",
         },
@@ -86,6 +91,20 @@ LOGGING_CONFIG = {
         },
     },
     "loggers": {
+        # #1513: httpx loggt auf INFO jede Request-URL -- inkl. Google-Maps-Key
+        # als Query-Parameter und Start-/Zieladressen. Explizites Level am
+        # Logger, damit auch --debug (setzt nur den Root) es nicht oeffnet.
+        "httpx": {"level": "WARNING"},
+        "httpcore": {"level": "WARNING"},
+        # #1538: Die Anthropic-SDK 2.x nutzt httpx2/httpcore2 (Fork mit
+        # eigenen Logger-Namen) -- httpx2 loggt dieselbe INFO-Zeile mit URL.
+        "httpx2": {"level": "WARNING"},
+        "httpcore2": {"level": "WARNING"},
+        # #1538: urllib3 (requests/google-auth) und urllib3_future
+        # (niquests/caldav) loggen Redirect-URLs auf INFO und jede
+        # Request-URL inkl. Query auf DEBUG (connectionpool).
+        "urllib3": {"level": "WARNING"},
+        "urllib3_future": {"level": "WARNING"},
         # Phase 59: elder_berry.security schreibt in security.log + console.
         "elder_berry.security": {
             "handlers": ["security_file", "console"],
@@ -1101,6 +1120,18 @@ def _init_productivity_services(secrets, default_user_id, probe_failed=None):
         except Exception as e:
             logger.warning("RoutePlanner nicht verfügbar: %s", e)
 
+        # #1556: EIN Geocoder fuer Umkreissuche (Phase 97) und
+        # Routen-Ortsaufloesung (Bias um den Start).
+        geocoder = None
+        try:
+            from elder_berry.tools.google_geocoder import GoogleGeocoder
+
+            geocoder = GoogleGeocoder(
+                api_key=secrets.get("google_maps_api_key"),
+            )
+        except Exception as e:
+            logger.warning("Google-Geocoder nicht verfügbar: %s", e)
+
         # Phase 92: Multi-Stop-Routing braucht denselben API-Key plus
         # einen persistenten Session-Store (TTL=1h, restart-fest).
         try:
@@ -1119,6 +1150,22 @@ def _init_productivity_services(secrets, default_user_id, probe_failed=None):
         except Exception as e:
             logger.warning("Multi-Stop-Routing nicht verfügbar: %s", e)
 
+        # #1556 E1: Freitext-Routenziele per Places searchText mit
+        # Ortsbezug zum Start aufloesen. Ohne Geocoder: bisheriges Verhalten.
+        if geocoder is not None:
+            try:
+                from elder_berry.tools.route_place_resolver import (
+                    RoutePlaceResolver,
+                )
+
+                svc["route_place_resolver"] = RoutePlaceResolver(
+                    api_key=secrets.get("google_maps_api_key"),
+                    geocoder=geocoder,
+                )
+                logger.info("Routen-Ortsaufloesung: aktiv (Places searchText)")
+            except Exception as e:
+                logger.warning("Routen-Ortsaufloesung nicht verfügbar: %s", e)
+
         # Phase 97: Umkreissuche (Geocoding + Places searchText). Eigener
         # Geocoder als Distanz-Bezugspunkt + per-User-Draft-Store fuer die
         # Rueckfrage-Persistenz (Key = default_user_id, B1).
@@ -1129,9 +1176,8 @@ def _init_productivity_services(secrets, default_user_id, probe_failed=None):
 
             svc["nearby_place_search"] = NearbyPlaceSearch(
                 api_key=secrets.get("google_maps_api_key"),
-                geocoder=GoogleGeocoder(
-                    api_key=secrets.get("google_maps_api_key"),
-                ),
+                geocoder=geocoder
+                or GoogleGeocoder(api_key=secrets.get("google_maps_api_key")),
             )
             svc["nearby_draft_store"] = NearbyDraftStore()
             logger.info("Umkreissuche: aktiv (Geocoding + Places searchText)")
@@ -1432,6 +1478,7 @@ def run_matrix(
         route_planner=svc.get("route_planner"),
         multi_stop_route_planner=svc.get("multi_stop_route_planner"),
         route_session_store=svc.get("route_session_store"),
+        route_place_resolver=svc.get("route_place_resolver"),
         nearby_place_search=svc.get("nearby_place_search"),
         nearby_draft_store=svc.get("nearby_draft_store"),
         default_user_id=default_user_id,

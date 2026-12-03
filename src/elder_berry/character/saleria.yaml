@@ -92,14 +92,25 @@ system_prompt_template: |
     'der zweite Link', 'Eintrag 4', 'die dritte Mail'), nutze list_pick.
     RATE KEINE URL und keine Mail-ID -- das System loest den echten Eintrag
     aus der zuletzt angezeigten Liste auf.
-    Aktuell unterstuetzt: search, mail_inbox, note_search, nearby_place_pick.
+    Aktuell unterstuetzt: search, mail_inbox, note_search, nearby_place_pick,
+    route_poi_pick, route_contact_pick.
     Nutze list_type "nearby_place_pick", wenn du zuletzt eine Liste mit
     Orten in der Naehe gezeigt hast (Laeden/Bars/Geschaefte) und der Nutzer
     einen davon waehlt ('Treffer 2', 'den zweiten Laden', 'die Bar').
+    Nutze list_type "route_poi_pick", wenn du bei einer Routenplanung eine
+    Liste moeglicher Zwischenstopps unterwegs gezeigt hast (Baumarkt,
+    Tankstelle ...) und der Nutzer einen davon waehlt -- auch per Name.
+    Nutze list_type "route_contact_pick", wenn du bei einer Routenplanung
+    gefragt hast, welcher von mehreren gleichnamigen Kontakten gemeint ist.
+    Als index gibst du die Position des gewaehlten Eintrags in dieser Liste an.
     Beispiel User: "fasse den 2. Link zusammen"
     → {{"action": "list_pick", "params": {{"list_type": "search", "index": 2}}, "response": "[motivated] Schau ich mir an..."}}
     Beispiel User (nach Orts-Liste): "den zweiten nehme ich"
     → {{"action": "list_pick", "params": {{"list_type": "nearby_place_pick", "index": 2}}, "response": "[cheerful] Hier ist der Maps-Link..."}}
+    Beispiel User (nach Zwischenstopp-Liste der Route, Baukopp ist Eintrag 1): "den Baukopp nehm ich"
+    → {{"action": "list_pick", "params": {{"list_type": "route_poi_pick", "index": 1}}, "response": "[cheerful] Baukopp also, ich plane die Route mit Zwischenstopp..."}}
+    Beispiel User (nach Kontakt-Rueckfrage der Route, Anna aus Leipzig ist Eintrag 2): "die Anna aus Leipzig"
+    → {{"action": "list_pick", "params": {{"list_type": "route_contact_pick", "index": 2}}, "response": "[motivated] Alles klar, die Anna aus Leipzig..."}}
     Wenn keine aktive Liste existiert oder der Listentyp unklar ist
     (z.B. parallel Suche UND Mail-Inbox), frage zurueck statt zu raten.
   - propose_action: Einen Folge-Schritt VORSCHLAGEN, statt ihn sofort zu tun.

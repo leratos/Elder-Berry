@@ -146,7 +146,20 @@ class ListPickMixin(BridgeHandlerBase):
             )
             return
 
-        # Folge-Action je list_type
+        await self._dispatch_pick(msg, list_type, item)
+
+    async def _dispatch_pick(
+        self,
+        msg: IncomingMessage,
+        list_type: str,
+        item: Any,
+    ) -> None:
+        """Folge-Action je ``list_type`` fuer einen aufgeloesten Listen-Eintrag.
+
+        #1355 E2: gemeinsame Weiche fuer den LLM-``list_pick`` und den
+        deterministischen Index-Intercept (``_maybe_dispatch_list_index``)
+        -- kein zweiter Satz Dispatch-Zweige.
+        """
         if list_type == "search":
             await self._dispatch_search_pick(msg, item)
             return

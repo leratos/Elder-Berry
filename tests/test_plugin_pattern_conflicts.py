@@ -63,6 +63,25 @@ SAMPLE_INPUTS = [
     "fernsehen an",
     "log",
     "log errors 50",
+    # #1589 E7: Satzformen mit Suchverb vorne und Route-Formen
+    # (Korpus #1577/#1583). Fachsaetze haben nach der Router-Regel E1 nur
+    # noch den Fachkandidaten; die Mehrkandidaten-Faelle stehen unten in
+    # EXPECTED_ROUTING_CONFLICTS.
+    "such mal die mail von amazon",
+    "suche die mail mit rechnung",
+    "suche ein rezept für kürbissuppe",
+    "such mir bitte ein gutes rezept",
+    "suche notiz zu heizung",
+    "suche termin am freitag",
+    "route zum glashaus",
+    "wie komme ich zur arbeit",
+    "fahr mich zum bahnhof",
+    "route von lisa zum glashaus",
+    "route zum glashaus, unterwegs blumen",
+    "suche nach öffnungszeiten baumarkt leipzig",
+    "google lasagne rezept",
+    "suche im internet nach lasagne rezept",
+    "suche mail client windows",
 ]
 
 
@@ -96,6 +115,32 @@ EXPECTED_ROUTING_CONFLICTS: dict[str, dict[str, object]] = {
         "winner": "contact_field_query",
         "losers": {"note_get_fact"},
         "reason": "Kontakt-Adresse ist spezifischer als die generische Faktfrage.",
+    },
+    # #1589 E7: Konflikte aus dem Routing-Korpus #1577/#1583
+    "route zum glashaus, unterwegs blumen": {
+        "winner": "multi_stop_route",
+        "losers": {"route_plan"},
+        "reason": "Multi-Stop-Hint: Multi-Stop (95) vor Single-Route (70).",
+    },
+    "suche nach öffnungszeiten baumarkt leipzig": {
+        "winner": "web_search",
+        "losers": {"nearby_place"},
+        "reason": "Kein Fachobjekt: Websuche vor Nearby-pattern_search.",
+    },
+    "google lasagne rezept": {
+        "winner": "web_search",
+        "losers": {"recipe_lookup"},
+        "reason": "Verb google ist explizite Websuche; Rezept-Keyword verliert.",
+    },
+    "suche im internet nach lasagne rezept": {
+        "winner": "web_search",
+        "losers": {"recipe_lookup"},
+        "reason": "Marker 'im internet' setzt die Fachobjekt-Regel (#1589 E1) aus.",
+    },
+    "suche mail client windows": {
+        "winner": "web_search",
+        "losers": {"mail_search"},
+        "reason": "Mail ohne Praeposition danach ist externes Thema (#1589 E1).",
     },
 }
 
@@ -136,6 +181,12 @@ def _full_mock_ctx() -> HandlerContext:
         route_planner=MagicMock(),
         multi_stop_route_planner=MagicMock(),
         route_session_store=MagicMock(),
+        # #1589 E7 / #1583 F5: wie in Produktion (start_saleria) auch
+        # Nearby-Suche und Ortsaufloesung, sonst fehlt nearby_place
+        # als Kandidat in den Konflikttests.
+        route_place_resolver=MagicMock(),
+        nearby_place_search=MagicMock(),
+        nearby_draft_store=MagicMock(),
         web_fetcher=MagicMock(),
         search_client=MagicMock(),
         document_reader=MagicMock(),
