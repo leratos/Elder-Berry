@@ -672,3 +672,63 @@ class TestPlugin:
         )
         handler = PLUGIN.factory(ctx)
         assert isinstance(handler, MultiStopRouteCommandHandler)
+
+
+class TestListPrompt:
+    """#1560 E5: Listen bieten die Auswahl per Nummer oder Name an."""
+
+    def test_poi_list_offers_number_or_name(
+        self,
+        handler: MultiStopRouteCommandHandler,
+        intent_parser: MagicMock,
+        planner: MagicMock,
+    ) -> None:
+        intent_parser.parse.return_value = _intent(
+            destination=IntentStop(type="address", value="Leipzig Hbf"),
+            waypoints=(IntentStop(type="poi", value="Kaufland"),),
+        )
+        planner.plan.return_value = PlannedRoute(
+            route=planner.plan.return_value.route,
+            poi_candidates=(POICandidate("Kaufland A", "Adr-A", "ChIJ1", 120, None),),
+        )
+        result = handler.execute(
+            "multi_stop_route",
+            "Fahr nach Leipzig Hbf, unterwegs bei Kaufland einkaufen",
+        )
+        assert result.list_type == "route_poi_pick"
+        text = result.text or ""
+        assert text.splitlines()[-1] == "Welchen nehmen? Nummer oder Name."
+        assert "Treffer 1" not in text
+
+    def test_contact_list_offers_number_or_name(
+        self,
+        handler: MultiStopRouteCommandHandler,
+        intent_parser: MagicMock,
+        contact_store: MagicMock,
+    ) -> None:
+        intent_parser.parse.return_value = _intent(
+            destination=IntentStop(type="address", value="Hauptbahnhof Leipzig"),
+            waypoints=(IntentStop(type="contact", value="Lisa"),),
+        )
+        contact_store.search.return_value = [
+            _contact("Lisa Müller", "Adr-M"),
+            _contact("Lisa Schmidt", "Adr-S"),
+        ]
+        result = handler.execute(
+            "multi_stop_route",
+            "Ich muss nach Hauptbahnhof Leipzig, vorher Lisa abholen",
+        )
+        assert result.list_type == "route_contact_pick"
+        text = result.text or ""
+        assert text.splitlines()[-1] == "Welcher passt? Nummer oder Name."
+        assert "Treffer 1" not in text
+
+
+def test_help_section_offers_number_or_name() -> None:
+    """#1568 E7: Hilfetext nennt die Auswahl per Nummer oder Name."""
+    from elder_berry.comms.commands.multi_stop_route_commands import (
+        HELP_SECTION_MULTI_STOP_ROUTE,
+    )
+
+    assert "Nummer oder Name" in HELP_SECTION_MULTI_STOP_ROUTE
+    assert "Listen-Position" not in HELP_SECTION_MULTI_STOP_ROUTE
