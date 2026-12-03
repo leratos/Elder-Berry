@@ -32,7 +32,7 @@ Summarizer = Callable[[str, list["ChatMessage"]], str]
 EVICTION_BATCH_SIZE = 3
 
 # #1355 E5: Per-Nachricht-Cap im Prompt. Head+Tail statt Head-Cut, damit bei
-# Listen das Ende ("... Welcher? Sag mir Treffer 1") erhalten bleibt.
+# Listen das Ende ("... Welchen nehmen? Nummer oder Name.") erhalten bleibt.
 # Kein Cap-Wegfall: file/git/docker-Commands liefern bis 4000 Zeichen.
 PROMPT_MESSAGE_MAX_CHARS = 2000
 PROMPT_MESSAGE_HEAD_CHARS = 1400

@@ -599,7 +599,7 @@ class MultiStopRouteCommandHandler(CommandHandler):
                     "address": addr or "",
                 },
             )
-        lines.append('Welcher passt? Sag mir "Treffer 1" oder "die zweite".')
+        lines.append("Welcher passt? Nummer oder Name.")
         return CommandResult(
             command="multi_stop_route",
             success=True,
@@ -633,7 +633,7 @@ class MultiStopRouteCommandHandler(CommandHandler):
                     "rating": cand.rating,
                 },
             )
-        lines.append('Welchen nehmen? "Treffer 1" oder die Nummer.')
+        lines.append("Welchen nehmen? Nummer oder Name.")
         return CommandResult(
             command="multi_stop_route",
             success=True,

@@ -338,7 +338,7 @@ class NearbyPlaceCommandHandler(CommandHandler):
                 },
             )
             attributions.update(cand.attributions)
-        lines.append('Welcher? Sag mir "Treffer 1" oder die Nummer.')
+        lines.append("Welchen nehmen? Nummer oder Name.")
         # Pflicht-Attribution (R2-C4): Anzeige ohne Karte.
         attr = "Orte via Google Maps"
         if attributions:
