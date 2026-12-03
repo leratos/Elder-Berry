@@ -1120,6 +1120,18 @@ def _init_productivity_services(secrets, default_user_id, probe_failed=None):
         except Exception as e:
             logger.warning("RoutePlanner nicht verfügbar: %s", e)
 
+        # #1556: EIN Geocoder fuer Umkreissuche (Phase 97) und
+        # Routen-Ortsaufloesung (Bias um den Start).
+        geocoder = None
+        try:
+            from elder_berry.tools.google_geocoder import GoogleGeocoder
+
+            geocoder = GoogleGeocoder(
+                api_key=secrets.get("google_maps_api_key"),
+            )
+        except Exception as e:
+            logger.warning("Google-Geocoder nicht verfügbar: %s", e)
+
         # Phase 92: Multi-Stop-Routing braucht denselben API-Key plus
         # einen persistenten Session-Store (TTL=1h, restart-fest).
         try:
@@ -1138,6 +1150,22 @@ def _init_productivity_services(secrets, default_user_id, probe_failed=None):
         except Exception as e:
             logger.warning("Multi-Stop-Routing nicht verfügbar: %s", e)
 
+        # #1556 E1: Freitext-Routenziele per Places searchText mit
+        # Ortsbezug zum Start aufloesen. Ohne Geocoder: bisheriges Verhalten.
+        if geocoder is not None:
+            try:
+                from elder_berry.tools.route_place_resolver import (
+                    RoutePlaceResolver,
+                )
+
+                svc["route_place_resolver"] = RoutePlaceResolver(
+                    api_key=secrets.get("google_maps_api_key"),
+                    geocoder=geocoder,
+                )
+                logger.info("Routen-Ortsaufloesung: aktiv (Places searchText)")
+            except Exception as e:
+                logger.warning("Routen-Ortsaufloesung nicht verfügbar: %s", e)
+
         # Phase 97: Umkreissuche (Geocoding + Places searchText). Eigener
         # Geocoder als Distanz-Bezugspunkt + per-User-Draft-Store fuer die
         # Rueckfrage-Persistenz (Key = default_user_id, B1).
@@ -1148,9 +1176,8 @@ def _init_productivity_services(secrets, default_user_id, probe_failed=None):
 
             svc["nearby_place_search"] = NearbyPlaceSearch(
                 api_key=secrets.get("google_maps_api_key"),
-                geocoder=GoogleGeocoder(
-                    api_key=secrets.get("google_maps_api_key"),
-                ),
+                geocoder=geocoder
+                or GoogleGeocoder(api_key=secrets.get("google_maps_api_key")),
             )
             svc["nearby_draft_store"] = NearbyDraftStore()
             logger.info("Umkreissuche: aktiv (Geocoding + Places searchText)")
@@ -1451,6 +1478,7 @@ def run_matrix(
         route_planner=svc.get("route_planner"),
         multi_stop_route_planner=svc.get("multi_stop_route_planner"),
         route_session_store=svc.get("route_session_store"),
+        route_place_resolver=svc.get("route_place_resolver"),
         nearby_place_search=svc.get("nearby_place_search"),
         nearby_draft_store=svc.get("nearby_draft_store"),
         default_user_id=default_user_id,

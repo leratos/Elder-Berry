@@ -214,3 +214,41 @@ class TestBuildPlaceLink:
     def test_empty_place_id_raises(self, builder: MapsLinkBuilder) -> None:
         with pytest.raises(ValueError, match="place_id"):
             builder.build_place_link("Kaufland", "")
+
+
+class TestPlaceIds:
+    """#1556 E2: Place-IDs pinnen den Ort im Route-Link."""
+
+    def test_origin_and_destination_place_ids(self, builder: MapsLinkBuilder) -> None:
+        url = builder.build_multi_stop_link(
+            origin=Stop("Startstr. 1", place_id="ChIJstart"),
+            waypoints=[],
+            destination=Stop("Karl-Tauchnitz-Straße 26", place_id="ChIJziel"),
+        )
+        params = _params(url)
+        assert params["origin_place_id"] == ["ChIJstart"]
+        assert params["destination_place_id"] == ["ChIJziel"]
+        # Text bleibt Pflicht-Parameter.
+        assert params["destination"] == ["Karl-Tauchnitz-Straße 26"]
+
+    def test_waypoint_place_ids_only_if_all_have_one(
+        self, builder: MapsLinkBuilder,
+    ) -> None:
+        all_ids = builder.build_multi_stop_link(
+            origin=Stop("A"),
+            waypoints=[Stop("B", place_id="ChIJb"), Stop("C", place_id="ChIJc")],
+            destination=Stop("Z"),
+        )
+        assert "waypoint_place_ids=ChIJb|ChIJc" in all_ids
+        mixed = builder.build_multi_stop_link(
+            origin=Stop("A"),
+            waypoints=[Stop("B", place_id="ChIJb"), Stop("Lisa-Adresse")],
+            destination=Stop("Z"),
+        )
+        assert "waypoint_place_ids" not in mixed
+
+    def test_without_place_ids_unchanged(self, builder: MapsLinkBuilder) -> None:
+        url = builder.build_multi_stop_link(
+            origin=Stop("A"), waypoints=[Stop("B")], destination=Stop("Z"),
+        )
+        assert "place_id" not in url

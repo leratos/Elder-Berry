@@ -63,6 +63,16 @@ class Stop:
 
     address: str
     label: str = ""
+    place_id: str = ""
+    """#1556 E1: Google-Place-ID. Gesetzt -> Directions bekommt
+    ``place_id:<id>`` statt des Freitexts (eindeutiger Ort)."""
+
+    @property
+    def directions_value(self) -> str:
+        """Wert fuer origin/destination/waypoints im Directions-Call."""
+        if self.place_id:
+            return f"place_id:{self.place_id}"
+        return self.address
 
 
 @dataclass(frozen=True)
@@ -219,15 +229,15 @@ class GoogleMapsRoutePlanner:
     ) -> MultiStopRouteResult:
         """Directions-API-Call (synchron)."""
         params: dict[str, str] = {
-            "origin": origin.address,
-            "destination": destination.address,
+            "origin": origin.directions_value,
+            "destination": destination.directions_value,
             "key": self._api_key,
             "language": "de",
             "units": "metric",
             "mode": "driving",
         }
         if waypoints:
-            wp_addresses = [wp.address for wp in waypoints]
+            wp_addresses = [wp.directions_value for wp in waypoints]
             params["waypoints"] = "optimize:true|" + "|".join(wp_addresses)
 
         resp = self._client.get(DIRECTIONS_URL, params=params)

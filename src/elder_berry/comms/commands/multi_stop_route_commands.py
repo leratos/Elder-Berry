@@ -53,6 +53,10 @@ from elder_berry.tools.route_intent_parser import (
     RouteIntentExtractionError,
     is_multi_stop_candidate,
 )
+from elder_berry.tools.route_place_resolver import (
+    PlaceResolutionError,
+    haversine_km,
+)
 from elder_berry.tools.route_session_store import (
     ResolvedStop,
     RouteSession,
@@ -60,12 +64,17 @@ from elder_berry.tools.route_session_store import (
 
 if TYPE_CHECKING:
     from elder_berry.tools.contact_store import ContactStore
+    from elder_berry.tools.google_geocoder import LatLng
     from elder_berry.tools.google_maps_route_planner import (
         GoogleMapsRoutePlanner,
     )
     from elder_berry.core.privacy_state import PrivacyState
     from elder_berry.tools.maps_link_builder import MapsLinkBuilder
     from elder_berry.tools.route_intent_parser import RouteIntentParser
+    from elder_berry.tools.route_place_resolver import (
+        ResolvedPlace,
+        RoutePlaceResolver,
+    )
     from elder_berry.tools.route_session_store import RouteSessionStore
 
 
@@ -81,6 +90,10 @@ _DEPARTURE_BUFFER_MINUTES = 15
 # einen optionalen Konstruktor-Parameter ueberschreiben -- aktuell
 # hartkodiert (Konzept §"Offene Designentscheidung").
 _DEFAULT_MAX_DETOUR_SECONDS = 600
+
+# #1556 E3: Ab dieser Luftlinie zum Start (km) bekommt ein aufgeloestes
+# Nicht-Orts-Ziel (kein locality/administrative_area_*) einen Hinweis.
+PLAUSIBLE_DISTANCE_KM = 100.0
 
 
 # ---------------------------------------------------------------------------
@@ -121,8 +134,11 @@ class MultiStopRouteCommandHandler(CommandHandler):
         default_user_id: str = "",
         max_detour_seconds: int = _DEFAULT_MAX_DETOUR_SECONDS,
         privacy_state: PrivacyState | None = None,
+        place_resolver: RoutePlaceResolver | None = None,
     ) -> None:
         self._parser = intent_parser
+        # #1556 E1: None -> bisheriges Verhalten (Freitext an Directions).
+        self._place_resolver = place_resolver
         self._planner = route_planner
         self._contacts = contact_store
         self._sessions = session_store
@@ -304,6 +320,11 @@ class MultiStopRouteCommandHandler(CommandHandler):
                 ),
             )
 
+        # #1556 E1: Vor dem ersten Directions-Call Freitext-Stops mit
+        # Ortsbezug aufloesen (einmal je Session). Erst hier ist der
+        # Start sicher bekannt (Kontakt-Disambig ist abgeschlossen).
+        self._ensure_places_resolved(session)
+
         # 3. Wenn ein POI offen ist: erst Routing fuer Polyline, dann
         # POI-Suche.
         if session.poi_request is not None and not session.poi_candidates:
@@ -439,6 +460,121 @@ class MultiStopRouteCommandHandler(CommandHandler):
         return None
 
     # ------------------------------------------------------------------
+    # #1556 E1/E3/E4: Ortsaufloesung freier Stops
+    # ------------------------------------------------------------------
+
+    def _ensure_places_resolved(self, session: RouteSession) -> None:
+        """Loest alle ``address``-Stops per searchText mit Bias um den Start
+        auf. Fehler fuehren zum bisherigen Freitext-Verhalten."""
+        if self._place_resolver is None or session.places_resolved:
+            return
+        session.places_resolved = True
+
+        origin = session.origin
+        center: LatLng | None
+        if origin.intent_type == "address":
+            place = self._resolve_place("origin", origin, None)
+            center = place.location if place is not None else None
+        else:
+            center = self._place_resolver.locate(origin.address or "")
+
+        targets: list[tuple[str, ResolvedStop]] = [
+            ("destination", session.destination),
+        ]
+        targets.extend(
+            (f"waypoint_{idx}", wp) for idx, wp in enumerate(session.waypoints)
+        )
+        for slot, stop in targets:
+            if stop.intent_type == "address":
+                self._resolve_place(slot, stop, center)
+        self._sessions.set(self._user_id, session)
+
+    def _resolve_place(
+        self,
+        slot: str,
+        stop: ResolvedStop,
+        center: LatLng | None,
+    ) -> ResolvedPlace | None:
+        """Ein Stop -> searchText; Ergebnis in ``stop`` uebernehmen."""
+        resolver = self._place_resolver
+        if resolver is None:
+            return None
+        try:
+            place = resolver.resolve(stop.intent_value, center)
+        except PlaceResolutionError as exc:
+            logger.warning(
+                "Stop-Aufloesung fehlgeschlagen (%s, Slot %s): %s -- Freitext",
+                stop.intent_type,
+                slot,
+                exc,
+            )
+            return None
+        if place is None:
+            logger.warning(
+                "Stop-Aufloesung ohne Treffer (%s, Slot %s) -- Freitext",
+                stop.intent_type,
+                slot,
+            )
+            return None
+
+        distance: float | None = None
+        if center is not None and place.location is not None and slot != "origin":
+            distance = haversine_km(center, place.location)
+        stop.place_id = place.place_id
+        stop.label = place.name or stop.label
+        stop.address = place.formatted_address or stop.address
+        stop.place_locality = place.locality
+        stop.place_is_area = place.is_area
+        stop.distance_km = distance
+        logger.info(
+            "Stop aufgeloest: Typ %s -> place (Slot %s, Distanz zum Start %s)",
+            stop.intent_type,
+            slot,
+            f"{distance:.0f} km" if distance is not None else "unbekannt",
+        )
+        return place
+
+    @staticmethod
+    def _plausibility_hints(session: RouteSession) -> list[str]:
+        """E3: Hinweiszeilen fuer weit entfernte Nicht-Orts-Ziele."""
+        hints: list[str] = []
+        for stop in (session.destination, *session.waypoints):
+            if not stop.place_id or stop.place_is_area:
+                continue
+            if stop.distance_km is None or stop.distance_km <= PLAUSIBLE_DISTANCE_KM:
+                continue
+            where = f" ({stop.place_locality})" if stop.place_locality else ""
+            hints.append(
+                f"Hinweis: {stop.label} liegt ca. {stop.distance_km:.0f} km "
+                f"entfernt{where}. Falls du einen anderen Ort meinst, nenn "
+                "den Ort dazu.",
+            )
+        return hints
+
+    @staticmethod
+    def _link_place_id(stop: Stop, chosen_poi: POICandidate | None) -> str:
+        """Place-ID fuer den Maps-Link (E2). Der POI-Stop aus
+        ``finalize_with_poi`` traegt keine eigene ID (Directions laeuft
+        dort unveraendert ueber die Adresse) -> aus ``chosen_poi`` nehmen."""
+        if stop.place_id:
+            return stop.place_id
+        if (
+            chosen_poi is not None
+            and stop.label == chosen_poi.name
+            and stop.address == (chosen_poi.address or f"place_id:{chosen_poi.place_id}")
+        ):
+            return chosen_poi.place_id
+        return ""
+
+    @staticmethod
+    def _planner_stop(stop: ResolvedStop) -> Stop:
+        return Stop(
+            address=stop.address or "",
+            label=stop.label,
+            place_id=stop.place_id,
+        )
+
+    # ------------------------------------------------------------------
     # Disambig-Antworten
     # ------------------------------------------------------------------
 
@@ -476,7 +612,10 @@ class MultiStopRouteCommandHandler(CommandHandler):
         """Listet die POI-Kandidaten + registriert list_items."""
         request = session.poi_request
         label = request.category if request else "POI"
-        lines = [f"Treffer fuer '{label}' entlang der Route:"]
+        lines = [*self._plausibility_hints(session)]
+        if lines:
+            lines.append("")
+        lines.append(f"Treffer fuer '{label}' entlang der Route:")
         items: list[dict[str, Any]] = []
         for idx, cand in enumerate(session.poi_candidates, start=1):
             detour_min = cand.detour_seconds // 60
@@ -575,18 +714,11 @@ class MultiStopRouteCommandHandler(CommandHandler):
         """
         try:
             planned = self._planner.plan(
-                origin=Stop(
-                    address=session.origin.address or "",
-                    label=session.origin.label,
-                ),
+                origin=self._planner_stop(session.origin),
                 people_stops=[
-                    Stop(address=s.address or "", label=s.label)
-                    for s in session.people_stops()
+                    self._planner_stop(s) for s in session.people_stops()
                 ],
-                destination=Stop(
-                    address=session.destination.address or "",
-                    label=session.destination.label,
-                ),
+                destination=self._planner_stop(session.destination),
                 poi_request=session.poi_request,
             )
         except RouteError as exc:
@@ -625,17 +757,9 @@ class MultiStopRouteCommandHandler(CommandHandler):
         # Phase-2-Routing-Call (people_stops enthaelt nur Waypoints,
         # nicht Destination). Wir haengen ggf. chosen_poi ans Ende der
         # Waypoints.
-        origin_stop = Stop(
-            address=session.origin.address or "",
-            label=session.origin.label,
-        )
-        destination_stop = Stop(
-            address=session.destination.address or "",
-            label=session.destination.label,
-        )
-        people_waypoints = [
-            Stop(address=s.address or "", label=s.label) for s in people
-        ]
+        origin_stop = self._planner_stop(session.origin)
+        destination_stop = self._planner_stop(session.destination)
+        people_waypoints = [self._planner_stop(s) for s in people]
 
         try:
             if session.chosen_poi is not None:
@@ -666,14 +790,20 @@ class MultiStopRouteCommandHandler(CommandHandler):
             origin=LinkStop(
                 address=origin_stop.address,
                 label=origin_stop.label,
+                place_id=origin_stop.place_id,
             ),
             waypoints=[
-                LinkStop(address=s.address, label=s.label)
+                LinkStop(
+                    address=s.address,
+                    label=s.label,
+                    place_id=self._link_place_id(s, session.chosen_poi),
+                )
                 for s in final.ordered_stops[1:-1]
             ],
             destination=LinkStop(
                 address=destination_stop.address,
                 label=destination_stop.label,
+                place_id=destination_stop.place_id,
             ),
         )
 
@@ -727,6 +857,10 @@ class MultiStopRouteCommandHandler(CommandHandler):
 
         lines.append("")
         lines.append(f"-> {link}")
+        hints = self._plausibility_hints(session)
+        if hints:
+            lines.append("")
+            lines.extend(hints)
         return "\n".join(lines)
 
     @staticmethod
@@ -764,6 +898,7 @@ def _factory(ctx: HandlerContext) -> CommandHandler | None:
         link_builder=MapsLinkBuilder(),
         default_user_id=ctx.default_user_id,
         privacy_state=ctx.privacy_state,
+        place_resolver=ctx.route_place_resolver,
     )
 
 

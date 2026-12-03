@@ -705,3 +705,35 @@ class TestRoutePlannedLogLine:
                     destination=stops["destination"],
                 )
         assert self._planned_lines(caplog) == []
+
+
+class TestPlaceIdStops:
+    """#1556 E1: Stops mit place_id gehen als ``place_id:<id>`` an Directions."""
+
+    def test_place_id_used_for_destination_and_waypoints(self) -> None:
+        client = _make_client(get_response=_directions_response())
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        planner.plan(
+            origin=Stop("Musterstr. 5, Leipzig", "Home"),
+            people_stops=[Stop("Laden-Adr", "Laden", place_id="ChIJladen")],
+            destination=Stop("Glashaus-Adr", "Glashaus", place_id="ChIJglas"),
+        )
+        params = client.get.call_args.kwargs["params"]
+        assert params["origin"] == "Musterstr. 5, Leipzig"
+        assert params["destination"] == "place_id:ChIJglas"
+        assert params["waypoints"] == "optimize:true|place_id:ChIJladen"
+
+    def test_ordered_stops_keep_place_id(self) -> None:
+        client = _make_client(
+            get_response=_directions_response(
+                legs=[{"distance": {"value": 1000}, "duration": {"value": 60}}],
+            ),
+        )
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        result = planner.plan(
+            origin=Stop("A"),
+            people_stops=[],
+            destination=Stop("Z-Adr", "Z", place_id="ChIJz"),
+        )
+        assert result.route.ordered_stops[-1].place_id == "ChIJz"
+        assert result.route.ordered_stops[-1].address == "Z-Adr"
