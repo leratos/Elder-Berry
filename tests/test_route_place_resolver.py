@@ -214,11 +214,12 @@ def test_haversine_leipzig_berlin() -> None:
 
 
 # ---------------------------------------------------------------------------
-# #1568 E6: gemeinsame Logik fuer Multi- und Single-Stop
+# #1568 E6 / #1570 E8: gemeinsame Logik fuer Multi- und Single-Stop
 # ---------------------------------------------------------------------------
 
 from elder_berry.tools.route_place_resolver import (  # noqa: E402
     PLAUSIBLE_DISTANCE_KM,
+    mentions_locality,
     plausibility_hint,
 )
 
@@ -266,6 +267,24 @@ class TestResolveStop:
         assert "fehlgeschlagen" in msg and "Glashaus" not in msg
 
 
+class TestMentionsLocality:
+    @pytest.mark.parametrize(
+        ("text", "locality", "expected"),
+        [
+            ("Glashaus in Leipzig", "Leipzig", True),
+            ("glashaus in LEIPZIG", "Leipzig", True),
+            ("Cafe in Muenchen", "München", True),
+            ("Cafe in München", "Muenchen", True),
+            ("Glashaus", "Leipzig", False),
+            ("Hallenbad", "Halle", False),
+            ("Glashaus in Connewitz", "Leipzig", False),
+            ("Glashaus in Leipzig", "", False),
+        ],
+    )
+    def test_cases(self, text: str, locality: str, expected: bool) -> None:
+        assert mentions_locality(text, locality) is expected
+
+
 class TestPlausibilityHint:
     def _hint(self, **kw: Any) -> str | None:
         args: dict[str, Any] = {
@@ -273,6 +292,7 @@ class TestPlausibilityHint:
             "distance_km": 200.0,
             "is_area": False,
             "locality": "Leipzig",
+            "query_text": "Glashaus",
         }
         args.update(kw)
         return plausibility_hint(**args)
@@ -282,6 +302,9 @@ class TestPlausibilityHint:
             "Hinweis: Glashaus liegt ca. 200 km entfernt (Leipzig). "
             "Falls du einen anderen Ort meinst, nenn den Ort dazu."
         )
+
+    def test_e8_locality_named(self) -> None:
+        assert self._hint(query_text="Glashaus in Leipzig") is None
 
     def test_area_no_hint(self) -> None:
         assert self._hint(is_area=True) is None

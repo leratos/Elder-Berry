@@ -513,7 +513,7 @@ class MultiStopRouteCommandHandler(CommandHandler):
 
     @staticmethod
     def _plausibility_hints(session: RouteSession) -> list[str]:
-        """E3: Hinweiszeilen fuer weit entfernte Nicht-Orts-Ziele."""
+        """E3/E8: Hinweiszeilen fuer weit entfernte Nicht-Orts-Ziele."""
         hints: list[str] = []
         for stop in (session.destination, *session.waypoints):
             if not stop.place_id:
@@ -523,6 +523,7 @@ class MultiStopRouteCommandHandler(CommandHandler):
                 distance_km=stop.distance_km,
                 is_area=stop.place_is_area,
                 locality=stop.place_locality,
+                query_text=stop.intent_value,
             )
             if hint is not None:
                 hints.append(hint)

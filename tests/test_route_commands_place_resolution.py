@@ -1,4 +1,4 @@
-"""Tests fuer die Ortsaufloesung im Single-Stop-Routenpfad (#1568 E6).
+"""Tests fuer die Ortsaufloesung im Single-Stop-Routenpfad (#1568 E6, #1570 E8).
 
 Gleiche Regeln wie Multi-Stop (#1556 E1-E4), ueber denselben
 RoutePlaceResolver. Kein Netzwerk; Mock-gruen ist kein Nachweis gegen die
@@ -228,6 +228,15 @@ class TestPlausibilityHint:
     def test_near_establishment_no_hint(self, planner, contact_store, resolver) -> None:
         resolver.resolve.return_value = NEAR
         text = _run(_handler(planner, contact_store, resolver), "plane fahrt zu Laden")
+        assert "Hinweis" not in text
+
+    def test_e8_locality_named_no_hint(self, planner, contact_store, resolver) -> None:
+        resolver.resolve.return_value = FAR
+        text = _run(
+            _handler(planner, contact_store, resolver),
+            "plane fahrt zu Glashaus in Coburg",
+        )
+        resolver.resolve.assert_called_once_with("Glashaus in Coburg", START)
         assert "Hinweis" not in text
 
 

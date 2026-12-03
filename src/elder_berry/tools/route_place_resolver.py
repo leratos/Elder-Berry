@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,6 +59,8 @@ _EARTH_RADIUS_KM = 6_371.0
 # Nicht-Orts-Ziel (kein locality/administrative_area_*) einen Hinweis.
 # Gemeinsam fuer Multi-Stop und Single-Stop (#1568 E6).
 PLAUSIBLE_DISTANCE_KM = 100.0
+
+_UMLAUT_MAP = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 
 # Typen, die ein Stadt- oder Regionsziel markieren ("Berlin", "Sachsen").
 # Bei solchen Zielen ist eine grosse Entfernung gewollt, kein Hinweis.
@@ -100,19 +103,41 @@ class StopResolution:
     """``None``, wenn kein Bias-Zentrum bekannt war."""
 
 
+def _normalize(text: str) -> str:
+    return text.casefold().translate(_UMLAUT_MAP)
+
+
+def mentions_locality(query_text: str, locality: str) -> bool:
+    """#1570 E8: Hat der Nutzer den Ort des Treffers selbst genannt?
+
+    Case-insensitiv, Umlaute normalisiert (ae/oe/ue/ss), als ganzes Wort.
+    Ortsteile oder Umschreibungen ("in Connewitz") werden bewusst nicht
+    erkannt (bekannte Grenze laut #1570).
+    """
+    loc = _normalize(locality).strip()
+    if not loc:
+        return False
+    pattern = r"(?<!\w)" + re.escape(loc) + r"(?!\w)"
+    return re.search(pattern, _normalize(query_text)) is not None
+
+
 def plausibility_hint(
     *,
     label: str,
     distance_km: float | None,
     is_area: bool,
     locality: str,
+    query_text: str,
 ) -> str | None:
-    """#1556 E3: Hinweiszeile fuer ein weit entferntes Ziel.
+    """#1556 E3 / #1570 E8: Hinweiszeile fuer ein weit entferntes Ziel.
 
     Kein Hinweis bei Stadt-/Regionszielen, ohne bekannte Distanz, bis
-    ``PLAUSIBLE_DISTANCE_KM``. Gemeinsam fuer Multi-Stop- und Single-Stop-Routen.
+    ``PLAUSIBLE_DISTANCE_KM`` und wenn der Nutzer den Ort selbst genannt
+    hat. Gemeinsam fuer Multi-Stop- und Single-Stop-Routen.
     """
     if is_area or distance_km is None or distance_km <= PLAUSIBLE_DISTANCE_KM:
+        return None
+    if mentions_locality(query_text, locality):
         return None
     where = f" ({locality})" if locality else ""
     return (

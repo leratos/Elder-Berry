@@ -302,6 +302,7 @@ class RouteCommandHandler(CommandHandler):
                 distance_km=place_res.distance_km,
                 is_area=place.is_area,
                 locality=place.locality,
+                query_text=dest_name,
             )
 
         # 2. Ankunftszeit parsen

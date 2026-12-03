@@ -320,6 +320,18 @@ class TestPlausibilityHint:
         text = h.execute("multi_stop_route", TEXT).text or ""
         assert "Hinweis" not in text
 
+    def test_locality_named_by_user_no_hint(
+        self, planner, contact_store, session_store, resolver,
+    ) -> None:
+        """#1570 E8: "Glashaus in Coburg" -> Ort selbst genannt, kein Hinweis."""
+        resolver.resolve.return_value = FAR_GLASHAUS
+        h = _handler(
+            planner, contact_store, session_store, resolver,
+            _intent("Glashaus in coburg"),
+        )
+        text = h.execute("multi_stop_route", TEXT).text or ""
+        assert "Hinweis" not in text
+
     def test_threshold_constant(self) -> None:
         assert PLAUSIBLE_DISTANCE_KM == 100.0
 
