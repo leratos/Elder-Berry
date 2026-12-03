@@ -76,6 +76,23 @@ HOW_TO_PATTERN = re.compile(
     r"(.+)$",
     re.IGNORECASE,
 )
+# #1589 E2: Natuerliche Rezeptsuche mit Suchverb vorne, z.B.
+# "ich suche ein rezept zu lasagne", "such mal rezept",
+# "such mir bitte ein gutes rezept", "suche nach einem rezept für x",
+# "suche im kochbuch nach x". Nur Routing (pattern_search, Konfidenz 70):
+# die Query liefert weiterhin _extract_query (Keyword-Fallback). "cocktail"
+# bewusst nicht, damit "suche cocktail bars leipzig" Websuche bleibt.
+RECIPE_SEARCH_PATTERN = re.compile(
+    r"^(?:ich\s+)?(?:such(?:e)?|finde?)\s+"
+    r"(?:(?:mal|mir|bitte|nach|im)\s+)*"
+    r"(?:(?:ein|eine|einen|einem|das|dem|den|die|mein|meine|meinem|meinen)\s+)?"
+    r"(?:\w+\s+)?"  # optionales Adjektiv ("ein gutes Rezept")
+    r"(?:rezepte?|kochbuch)\b",
+    re.IGNORECASE,
+)
+# Reste, die nach dem Bereinigen keine Rezeptangabe sind
+# ("such mir ein gutes rezept bitte" -> "bitte").
+_EMPTY_QUERY_TOKENS = {"bitte", "danke", "mal"}
 
 _HOW_TO_GENERIC_QUERY_BLOCKLIST = {
     "das",
@@ -262,6 +279,8 @@ class RecipeCommandHandler(CommandHandler):
         return [
             (RECIPE_PATTERN, "recipe_lookup", False, False),
             (HOW_TO_PATTERN, "recipe_lookup", False, False),
+            # #1589 E2: "suche ein rezept fuer X" als pattern_search (70).
+            (RECIPE_SEARCH_PATTERN, "recipe_lookup", False, True),
         ]
 
     @property
@@ -831,10 +850,17 @@ class RecipeCommandHandler(CommandHandler):
 
         # Natural language fallback, e.g.:
         # "gib mir ein Rezept fuer vegetarisches Gulasch"
-        keyword = re.search(r"\b(?:rezept|kochbuch|cocktail)\b", text, re.I)
+        # #1589 E2: auch Plural ("suche rezepte mit X") und "mit"/"nach"
+        # als Verbindungswort ("such mir ein rezept mit hähnchen",
+        # "suche im kochbuch nach lasagne").
+        keyword = re.search(r"\b(?:rezepte?|kochbuch|cocktail)\b", text, re.I)
         if keyword:
             suffix = text[keyword.end() :]
             cleaned = RecipeCommandHandler._clean_extracted_query(suffix)
+            cleaned = re.sub(r"^(?:mit|nach)\s+", "", cleaned, flags=re.I)
+            if cleaned.lower() in _EMPTY_QUERY_TOKENS:
+                # "such mir ein gutes rezept bitte" -> keine Rezeptangabe
+                return ""
             if cleaned:
                 return cleaned
 

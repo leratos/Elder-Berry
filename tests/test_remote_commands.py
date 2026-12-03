@@ -2920,11 +2920,46 @@ class TestWebSearchParseCommand:
 
     def test_such_mal_recognized(self):
         handler = RemoteCommandHandler()
-        assert handler.parse_command("such mal Rezept") == "web_search"
+        assert handler.parse_command("such mal Python Tutorial") == "web_search"
 
     def test_keyword_such_mir(self):
         handler = RemoteCommandHandler()
-        assert handler.parse_command("such mir bitte ein gutes Rezept") == "web_search"
+        assert (
+            handler.parse_command("such mir bitte ein gutes Tutorial") == "web_search"
+        )
+
+    # #1589 R1 (Entscheidung Lera 2026-12-03): Allgemeine Rezept-
+    # Formulierungen ohne explizite Websuche gehen ins KOCHBUCH. Frueher
+    # legten die beiden Tests oben mit "Rezept" web_search fest -- das lief
+    # ohne ctx, also ohne Rezept-Handler, und bildete die Produktion nicht
+    # ab (#1583 F5). Deshalb hier mit einem ctx, der den Rezept-Handler laedt.
+    @staticmethod
+    def _handler_with_recipe() -> RemoteCommandHandler:
+        from elder_berry.comms.commands.base import HandlerContext
+
+        handler = RemoteCommandHandler(
+            ctx=HandlerContext(secret_store=MagicMock(), search_client=MagicMock())
+        )
+        assert handler.get_handler("recipe") is not None
+        return handler
+
+    def test_such_mal_rezept_goes_to_cookbook(self):
+        handler = self._handler_with_recipe()
+        assert handler.parse_command("such mal Rezept") == "recipe_lookup"
+
+    def test_such_mir_gutes_rezept_goes_to_cookbook(self):
+        handler = self._handler_with_recipe()
+        assert (
+            handler.parse_command("such mir bitte ein gutes Rezept") == "recipe_lookup"
+        )
+
+    def test_explicit_web_recipe_stays_web_search(self):
+        handler = self._handler_with_recipe()
+        assert handler.parse_command("google Lasagne Rezept") == "web_search"
+        assert (
+            handler.parse_command("suche im internet nach Lasagne Rezept")
+            == "web_search"
+        )
 
     def test_keyword_google_mal(self):
         handler = RemoteCommandHandler()
