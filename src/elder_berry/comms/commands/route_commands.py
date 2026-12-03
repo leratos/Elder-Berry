@@ -28,11 +28,17 @@ from elder_berry.tools.contact_address_resolver import (
     AddressResolution,
     HOME_SYNONYMS,
     is_home_synonym,
+    looks_like_address,
     resolve_contact_address,
 )
+from elder_berry.tools.route_place_resolver import plausibility_hint
 
 if TYPE_CHECKING:
     from elder_berry.tools.contact_store import ContactStore
+    from elder_berry.tools.route_place_resolver import (
+        RoutePlaceResolver,
+        StopResolution,
+    )
     from elder_berry.tools.route_planner import RoutePlanner
 
 
@@ -57,14 +63,31 @@ ROUTE_FROM_TO_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# #1589 E4: "Route von Lisa zum Glashaus" -- zum/zur NUR mit Pflicht-
+# Routenwort vor "von X". Ohne diese Bedingung finge das unverankerte
+# search auch "verschiebe termin von 10 zur besprechung" (#1583 F6).
+ROUTE_FROM_TO_ROUTEWORD_PATTERN = re.compile(
+    r"\b(?:plane|berechne|navigation|route|fahrt|reise)\b.*?"
+    r"\bvon\s+(.+?)\s+(?:zum|zur)\s+(.+)",
+    re.IGNORECASE,
+)
+
 # "plane (meine) fahrt/reise/route zu Lisa"
 # "wie komme ich zu Lisa"
 # "navigation zu Lisa"
+# #1589 E4: zusaetzlich zum/zur, verblos am Satzanfang
+# ("Route zum Glashaus", "die Route nach Berlin", "Fahrt zur Arbeit"; bewusst
+# OHNE "weg", damit "weg zum Erfolg" nicht gefangen wird) und R3
+# "fahr (mich) zum Bahnhof".
 ROUTE_PLAN_PATTERN = re.compile(
+    r"(?:"
     r"(?:plane|planen|berechne|navigation|navigiere|"
     r"wie\s+(?:komme|fahre)\s+ich)\s+"
     r"(?:meine\s+)?(?:fahrt|reise|route|weg)?\s*"
-    r"(?:zu|nach|richtung)\s+(.+)",
+    r"|^(?:die\s+)?(?:route|fahrt|navigation)\s+"
+    r"|^fahre?\s+(?:mich\s+)?"
+    r")"
+    r"(?:zu|zum|zur|nach|richtung)\s+(.+)",
     re.IGNORECASE,
 )
 
@@ -147,16 +170,20 @@ class RouteCommandHandler(CommandHandler):
         route_planner: RoutePlanner,
         contact_store: ContactStore,
         default_user_id: str = "",
+        place_resolver: RoutePlaceResolver | None = None,
     ) -> None:
         self._planner = route_planner
         self._contacts = contact_store
         self._default_user_id = default_user_id
+        # #1568 E6: None -> bisheriges Verhalten (kein Ortsbezug).
+        self._place_resolver = place_resolver
 
     @property
     def patterns(self) -> list[tuple[re.Pattern[str], str, bool, bool]]:
         return [
             # "von X zu Y" muss vor "zu Y" stehen (spezifischer)
             (ROUTE_FROM_TO_PATTERN, "route_from_to", False, True),
+            (ROUTE_FROM_TO_ROUTEWORD_PATTERN, "route_from_to", False, True),
             (ROUTE_PLAN_PATTERN, "route_plan", False, True),
         ]
 
@@ -179,9 +206,10 @@ class RouteCommandHandler(CommandHandler):
     @property
     def command_descriptions(self) -> list[str]:
         return [
-            "plane fahrt zu <Name>: Route von Zuhause zu Kontakt berechnen",
-            "fahrt von <Name> zu <Name>: Route zwischen zwei Kontakten",
-            "wie komme ich zu <Name>: Route von Zuhause berechnen",
+            "plane fahrt zu <Name oder Ort>: Route von Zuhause zu Kontakt oder Ort berechnen",
+            "route zum/zur/nach <Ort>: Route von Zuhause (auch 'fahr mich zum <Ort>')",
+            "fahrt von <Name> zu <Name>: Route zwischen zwei Kontakten oder Orten (auch 'Route von <Name> zum <Ort>')",
+            "wie komme ich zu/zum/nach <Name oder Ort>: Route von Zuhause berechnen",
             'Optional Ankunftszeit: "morgen um 16 uhr", "übermorgen 10 uhr"',
         ]
 
@@ -201,6 +229,8 @@ class RouteCommandHandler(CommandHandler):
     def _cmd_route_from_to(self, raw_text: str) -> CommandResult:
         """Route von X nach Y (expliziter Start)."""
         m = ROUTE_FROM_TO_PATTERN.search(raw_text)
+        if not m:
+            m = ROUTE_FROM_TO_ROUTEWORD_PATTERN.search(raw_text)
         if not m:
             return CommandResult(
                 command="route_from_to",
@@ -263,13 +293,37 @@ class RouteCommandHandler(CommandHandler):
                 f"Ist eine Adresse im Kontakt hinterlegt?",
             )
 
-        if not dest_addr:
+        # #1568 E6: Freies Ziel (Adresse oder kein Kontakt) per Places
+        # searchText mit Bias um den Start aufloesen -- gleiche Regeln wie
+        # Multi-Stop E1. None -> bisheriges Verhalten.
+        place_res = self._resolve_destination(origin_addr, dest_name, dest_res)
+
+        if not dest_addr and place_res is None:
             return CommandResult(
                 command=command,
                 success=True,
                 text=f"Ich konnte keine Adresse für '{dest_name}' finden. "
                 f"Verwende einen Kontaktnamen oder eine direkte Adresse "
                 f"(z.B. Musterstr. 1, 12345 Berlin).",
+            )
+
+        dest_label = dest_name
+        directions_dest = dest_addr or ""
+        link_dest = dest_addr or ""
+        link_place_id = ""
+        hint: str | None = None
+        if place_res is not None:
+            place = place_res.place
+            dest_label = place.name or dest_name
+            directions_dest = f"place_id:{place.place_id}"
+            link_dest = place.formatted_address or place.name or dest_name
+            link_place_id = place.place_id
+            hint = plausibility_hint(
+                label=dest_label,
+                distance_km=place_res.distance_km,
+                is_area=place.is_area,
+                locality=place.locality,
+                query_text=dest_name,
             )
 
         # 2. Ankunftszeit parsen
@@ -279,7 +333,7 @@ class RouteCommandHandler(CommandHandler):
         try:
             from elder_berry.tools.route_planner import RouteError
 
-            result = self._planner.get_route(origin_addr, dest_addr)
+            result = self._planner.get_route(origin_addr, directions_dest)
         except RouteError as e:
             return CommandResult(
                 command=command,
@@ -307,17 +361,49 @@ class RouteCommandHandler(CommandHandler):
             )
 
         # 5. Google Maps Link
-        link = self._planner.generate_maps_link(origin_addr, dest_addr)
+        link = self._planner.generate_maps_link(
+            origin_addr,
+            link_dest,
+            destination_place_id=link_place_id,
+        )
 
         # 6. Antwort zusammenbauen
         response = (
-            f"Route zu {dest_name}:\n"
+            f"Route zu {dest_label}:\n"
             f"{result.end_address}\n"
             f"Fahrtdauer: {result.duration_text} ({result.distance_text})\n"
             f"{departure_info}"
             f"{link}"
         )
+        if hint:
+            response += f"\n\n{hint}"
         return CommandResult(command=command, success=True, text=response)
+
+    def _resolve_destination(
+        self,
+        origin_addr: str,
+        dest_name: str,
+        dest_res: _AddressResolution,
+    ) -> StopResolution | None:
+        """#1568 E6: Ziel mit Ortsbezug aufloesen, wenn es kein Kontakt ist.
+
+        Aufgeloest werden direkte Adressen und Namen ohne Kontakttreffer
+        ("Glashaus"). Kontakte und Zuhause bleiben unveraendert (wie E1:
+        nur Stops vom Typ address).
+        """
+        resolver = self._place_resolver
+        if resolver is None or is_home_synonym(dest_name):
+            return None
+        if not looks_like_address(dest_name):
+            if dest_res.address is not None:
+                return None  # eindeutiger Kontakt mit Adresse
+            # address=None heisst "kein Kontakt" ODER "Kontakt ohne
+            # Adresse". Letzteres NICHT per Places raten (sonst faehrt
+            # Saleria fuer "Lisa" zu irgendeinem Laden namens Lisa).
+            if self._contacts.search(self._default_user_id, dest_name):
+                return None
+        center = resolver.locate(origin_addr)
+        return resolver.resolve_stop(dest_name, center, slot="destination")
 
     # ------------------------------------------------------------------
     # Hilfsmethoden
@@ -392,9 +478,10 @@ class RouteCommandHandler(CommandHandler):
 # ---------------------------------------------------------------------------
 
 HELP_SECTION_ROUTE = """Routenplanung:
-  plane fahrt zu <Name> -- Route von Zuhause zu Kontakt
-  fahrt von <Name> zu <Name> -- Route zwischen zwei Kontakten
-  wie komme ich zu <Name> -- Route von Zuhause
+  plane fahrt zu <Name|Ort> -- Route von Zuhause zu Kontakt oder Ort
+  Route zum/nach <Ort> / fahr mich zum <Ort> -- Route von Zuhause
+  wie komme ich zu/zum/nach <Name|Ort> -- Route von Zuhause
+  fahrt von <Name> zu <Name> / Route von <Name> zum <Ort> -- mit Startpunkt
   Optional: "morgen um 16 uhr", "uebermorgen 10 uhr" -> Abfahrtszeit"""
 
 
@@ -405,6 +492,7 @@ def _factory(ctx: HandlerContext) -> CommandHandler | None:
         route_planner=ctx.route_planner,
         contact_store=ctx.contact_store,
         default_user_id=ctx.default_user_id,
+        place_resolver=ctx.route_place_resolver,
     )
 
 

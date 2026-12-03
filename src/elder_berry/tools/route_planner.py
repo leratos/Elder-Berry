@@ -118,17 +118,26 @@ class RoutePlanner:
             - timedelta(minutes=self._buffer)
         )
 
-    def generate_maps_link(self, origin: str, destination: str) -> str:
-        """Google Maps Deep-Link (öffnet App auf Android/Desktop)."""
-        params = urlencode(
-            {
-                "api": "1",
-                "origin": origin,
-                "destination": destination,
-                "travelmode": "driving",
-            }
-        )
-        return f"{_MAPS_LINK_BASE}?{params}"
+    def generate_maps_link(
+        self,
+        origin: str,
+        destination: str,
+        destination_place_id: str = "",
+    ) -> str:
+        """Google Maps Deep-Link (öffnet App auf Android/Desktop).
+
+        #1568 E6: ``destination_place_id`` pinnt das Ziel auf den Ort, mit
+        dem auch die Route berechnet wurde; ``destination`` bleibt als Text.
+        """
+        query: dict[str, str] = {
+            "api": "1",
+            "origin": origin,
+            "destination": destination,
+        }
+        if destination_place_id:
+            query["destination_place_id"] = destination_place_id
+        query["travelmode"] = "driving"
+        return f"{_MAPS_LINK_BASE}?{urlencode(query)}"
 
     def _parse_response(self, data: dict[str, Any]) -> RouteResult:
         """Parst die Directions API Response."""

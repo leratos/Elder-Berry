@@ -81,6 +81,16 @@ class ResolvedStop:
     poi_category: str = ""
     poi_place_id: str = ""
 
+    # #1556 E1: Ergebnis der Ortsaufloesung (nur intent_type="address").
+    place_id: str = ""
+    """Google-Place-ID nach searchText; leer = nicht aufgeloest (Freitext)."""
+    place_locality: str = ""
+    """Ort des Treffers fuer den Plausibilitaetshinweis (E3)."""
+    place_is_area: bool = False
+    """Treffer ist Stadt/Region (locality/administrative_area_*)."""
+    distance_km: float | None = None
+    """Luftlinie zum Start; ``None`` wenn der Start nicht verortet war."""
+
     @property
     def is_resolved(self) -> bool:
         return self.address is not None and self.address != ""
@@ -116,6 +126,10 @@ class RouteSession:
     """Gefuellt nach Phase-1-Routing; leer wenn poi_request None."""
 
     chosen_poi: POICandidate | None = None
+
+    places_resolved: bool = False
+    """#1556 E1: Ortsaufloesung fuer diese Session schon gelaufen
+    (auch bei Fehlschlag) -- nicht in jedem Turn erneut."""
 
     def next_open_disambiguation(self) -> tuple[str, ResolvedStop] | None:
         """Liefert den naechsten Slot mit offener Disambig oder None.
@@ -161,6 +175,7 @@ class RouteSession:
             "poi_request": asdict(self.poi_request) if self.poi_request else None,
             "poi_candidates": [asdict(p) for p in self.poi_candidates],
             "chosen_poi": asdict(self.chosen_poi) if self.chosen_poi else None,
+            "places_resolved": self.places_resolved,
         }
 
     @classmethod
@@ -182,6 +197,7 @@ class RouteSession:
             chosen_poi=_poi_candidate_from_dict(data.get("chosen_poi"))
             if data.get("chosen_poi")
             else None,
+            places_resolved=bool(data.get("places_resolved", False)),
         )
 
 
@@ -195,7 +211,20 @@ def _stop_from_dict(data: dict[str, Any]) -> ResolvedStop:
         candidate_addresses=list(data.get("candidate_addresses", []) or []),
         poi_category=str(data.get("poi_category", "")),
         poi_place_id=str(data.get("poi_place_id", "")),
+        place_id=str(data.get("place_id", "")),
+        place_locality=str(data.get("place_locality", "")),
+        place_is_area=bool(data.get("place_is_area", False)),
+        distance_km=_optional_float(data.get("distance_km")),
     )
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _poi_request_from_dict(data: dict[str, Any] | None) -> POIRequest | None:

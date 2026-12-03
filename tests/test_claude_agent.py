@@ -15,6 +15,7 @@ from elder_berry.comms.claude_agent import (
     AgentResult,
     ClaudeAgent,
 )
+from elder_berry.llm.anthropic_model import DEFAULT_ANTHROPIC_MODEL
 
 
 # ---------------------------------------------------------------------------
@@ -111,7 +112,7 @@ class TestAgentResult:
 
 class TestClaudeAgentInit:
     def test_creation(self, agent, project_root):
-        assert agent.model == "claude-sonnet-4-6"
+        assert agent.model == DEFAULT_ANTHROPIC_MODEL
         assert agent.project_root == project_root.resolve()
         assert agent.allowed_actions == ALLOWED_ACTIONS
 
@@ -646,3 +647,59 @@ class TestImportError:
                 "anthropic" in result.summary.lower()
                 or "nicht installiert" in result.summary
             )
+
+
+# ---------------------------------------------------------------------------
+# Modellaufloesung (Journal elder-berry#1503, E1)
+# ---------------------------------------------------------------------------
+
+
+class TestClaudeAgentModelResolution:
+    def test_env_model_used_when_no_argument(self, project_root, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-6")
+        agent = ClaudeAgent(api_key="sk-ant-test", project_root=project_root)
+        assert agent.model == "claude-opus-4-6"
+
+    def test_argument_beats_env(self, project_root, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-6")
+        agent = ClaudeAgent(
+            api_key="sk-ant-test", project_root=project_root, model="claude-x"
+        )
+        assert agent.model == "claude-x"
+
+    def test_resolved_model_sent_to_api(self, project_root, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-6")
+        agent = ClaudeAgent(api_key="sk-ant-test", project_root=project_root)
+        sdk = MagicMock()
+        sdk.messages.create.return_value = _make_api_response("answer_only")
+        agent._client = sdk
+
+        agent.process("Hallo")
+
+        assert sdk.messages.create.call_args.kwargs["model"] == "claude-opus-4-6"
+
+    def test_effort_medium_and_max_tokens(self, project_root):
+        """E3 (Journal elder-berry#1506): ClaudeAgent mit effort=medium, 4096 Tokens."""
+        agent = ClaudeAgent(api_key="sk-ant-test", project_root=project_root)
+        sdk = MagicMock()
+        sdk.messages.create.return_value = _make_api_response("answer_only")
+        agent._client = sdk
+
+        agent.process("Hallo")
+
+        kwargs = sdk.messages.create.call_args.kwargs
+        assert kwargs["output_config"] == {"effort": "medium"}
+        assert kwargs["max_tokens"] == 4096
+
+    def test_no_output_config_for_haiku_4_5(self, project_root):
+        """Codex-Befund PR #420: kein effort fuer Modelle ohne Unterstuetzung."""
+        agent = ClaudeAgent(
+            api_key="sk-ant-test", project_root=project_root, model="claude-haiku-4-5"
+        )
+        sdk = MagicMock()
+        sdk.messages.create.return_value = _make_api_response("answer_only")
+        agent._client = sdk
+
+        agent.process("Hallo")
+
+        assert "output_config" not in sdk.messages.create.call_args.kwargs

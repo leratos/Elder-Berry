@@ -221,6 +221,9 @@ NEARBY_EXTRACT_TOOL: dict[str, Any] = {
             },
         },
         "required": ["subject", "search_query"],
+        # Structured Outputs (E3, Journal elder-berry#1506) verlangen
+        # additionalProperties: false auf allen Objekt-Ebenen.
+        "additionalProperties": False,
     },
 }
 
@@ -265,7 +268,6 @@ class NearbyIntentParser:
             prompt=text,
             tool=NEARBY_EXTRACT_TOOL,
             system=_SYSTEM_PROMPT,
-            max_tokens=1024,
         )
         return self._raw_to_draft(raw)
 

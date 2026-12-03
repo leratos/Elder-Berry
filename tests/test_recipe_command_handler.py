@@ -424,6 +424,66 @@ def test_extract_query_keeps_substantive_how_to_queries(handler):
     )
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("ich suche ein rezept zu Lasagne", "Lasagne"),
+        ("suche ein Rezept für Kürbissuppe", "Kürbissuppe"),
+        ("suche ein Rezept fuer Kuerbissuppe", "Kuerbissuppe"),
+        ("such mir ein rezept mit hähnchen", "hähnchen"),
+        ("suche rezept lasagne", "lasagne"),
+        ("suche nach einem rezept für lasagne", "lasagne"),
+        ("suche rezepte mit kürbis", "kürbis"),
+        ("suche im kochbuch nach lasagne", "lasagne"),
+        # Kein Gericht erkennbar -> leere Query (Rueckfrage, keine Suche)
+        ("such mal Rezept", ""),
+        ("such mir bitte ein gutes Rezept", ""),
+        ("such mir ein gutes rezept bitte", ""),
+    ],
+)
+def test_extract_query_natural_search_forms(handler, text, expected):
+    """#1589 E2: Suchverb-vorne-Formen liefern eine saubere Query."""
+    assert handler._extract_query(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["such mal Rezept", "such mir bitte ein gutes Rezept"],
+)
+def test_lookup_without_dish_asks_back_and_does_not_search(handler, cookbook, text):
+    """#1589 E2: Ohne erkennbares Gericht Rueckfrage, keine Suche nach "gutes"."""
+    result = handler.execute("recipe_lookup", text)
+    assert result.success is False
+    assert "Bitte ein Rezept" in (result.text or "")
+    cookbook.search_recipes.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text,matches",
+    [
+        ("ich suche ein rezept zu lasagne", True),
+        ("suche ein rezept für kürbissuppe", True),
+        ("such mir ein rezept mit hähnchen", True),
+        ("such mal rezept", True),
+        ("such mir bitte ein gutes rezept", True),
+        ("suche rezept lasagne", True),
+        ("suche nach einem rezept für lasagne", True),
+        ("finde ein rezept für pfannkuchen", True),
+        ("suche im kochbuch nach lasagne", True),
+        # kein Rezept-Suchsatz
+        ("suche cocktail bars leipzig", False),
+        ("suche im internet nach lasagne rezept", False),
+        ("google lasagne rezept", False),
+        ("suche dachdecker plattenburg", False),
+        ("rezept für pfannkuchen", False),  # deckt RECIPE_PATTERN ab
+    ],
+)
+def test_recipe_search_pattern(text, matches):
+    from elder_berry.comms.commands.recipe_commands import RECIPE_SEARCH_PATTERN
+
+    assert bool(RECIPE_SEARCH_PATTERN.search(text)) is matches
+
+
 def test_substantive_how_to_query_gate(handler):
     assert handler._is_substantive_how_to_query("") is False
     assert handler._is_substantive_how_to_query("das") is False

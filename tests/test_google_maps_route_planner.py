@@ -7,6 +7,7 @@ bewusst).
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -633,3 +634,106 @@ class TestDataclasses:
         )
         planned = PlannedRoute(route=route)
         assert planned.poi_candidates == ()
+
+
+# ---------------------------------------------------------------------------
+# #1519 E7: INFO-Zeile "Route geplant" (Live-Nachweis ohne httpx-INFO)
+# ---------------------------------------------------------------------------
+
+
+class TestRoutePlannedLogLine:
+    _LOGGER = "elder_berry.tools.google_maps_route_planner"
+
+    def _planned_lines(self, caplog: pytest.LogCaptureFixture) -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == self._LOGGER and r.getMessage().startswith("Route geplant")
+        ]
+
+    def test_finalize_logs_one_waypoint(
+        self, stops: dict[str, Stop], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _make_client(get_response=_directions_response())
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        chosen = POICandidate(
+            name="Baukopp Brandenburg",
+            address="Baumarktweg 1, Brandenburg",
+            place_id="ChIJbau",
+            detour_seconds=300,
+            rating=4.2,
+        )
+        with caplog.at_level(logging.INFO, logger=self._LOGGER):
+            planner.finalize_with_poi(
+                origin=stops["origin"],
+                people_stops=[],
+                destination=stops["destination"],
+                chosen_poi=chosen,
+            )
+        lines = self._planned_lines(caplog)
+        assert lines == ["Route geplant: 1 Zwischenstopps, Modus driving"]
+
+    def test_plan_logs_count_without_key_or_address(
+        self, stops: dict[str, Stop], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _make_client(get_response=_directions_response())
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        with caplog.at_level(logging.INFO, logger=self._LOGGER):
+            planner.plan(
+                origin=stops["origin"],
+                people_stops=[stops["lisa"], stops["andrea"]],
+                destination=stops["destination"],
+            )
+        lines = self._planned_lines(caplog)
+        assert lines == ["Route geplant: 2 Zwischenstopps, Modus driving"]
+        line = lines[0]
+        assert API_KEY not in line
+        for stop in stops.values():
+            assert stop.address not in line
+            assert stop.label not in line
+
+    def test_no_line_on_api_error(
+        self, stops: dict[str, Stop], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _make_client(get_response=_directions_response(status="ZERO_RESULTS"))
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        with caplog.at_level(logging.INFO, logger=self._LOGGER):
+            with pytest.raises(RouteError):
+                planner.plan(
+                    origin=stops["origin"],
+                    people_stops=[],
+                    destination=stops["destination"],
+                )
+        assert self._planned_lines(caplog) == []
+
+
+class TestPlaceIdStops:
+    """#1556 E1: Stops mit place_id gehen als ``place_id:<id>`` an Directions."""
+
+    def test_place_id_used_for_destination_and_waypoints(self) -> None:
+        client = _make_client(get_response=_directions_response())
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        planner.plan(
+            origin=Stop("Musterstr. 5, Leipzig", "Home"),
+            people_stops=[Stop("Laden-Adr", "Laden", place_id="ChIJladen")],
+            destination=Stop("Glashaus-Adr", "Glashaus", place_id="ChIJglas"),
+        )
+        params = client.get.call_args.kwargs["params"]
+        assert params["origin"] == "Musterstr. 5, Leipzig"
+        assert params["destination"] == "place_id:ChIJglas"
+        assert params["waypoints"] == "optimize:true|place_id:ChIJladen"
+
+    def test_ordered_stops_keep_place_id(self) -> None:
+        client = _make_client(
+            get_response=_directions_response(
+                legs=[{"distance": {"value": 1000}, "duration": {"value": 60}}],
+            ),
+        )
+        planner = GoogleMapsRoutePlanner(API_KEY, client=client)
+        result = planner.plan(
+            origin=Stop("A"),
+            people_stops=[],
+            destination=Stop("Z-Adr", "Z", place_id="ChIJz"),
+        )
+        assert result.route.ordered_stops[-1].place_id == "ChIJz"
+        assert result.route.ordered_stops[-1].address == "Z-Adr"

@@ -216,9 +216,11 @@ class SetupTests:
         try:
             import anthropic
 
+            from elder_berry.llm.anthropic_model import resolve_anthropic_model
+
             client = anthropic.Anthropic(api_key=api_key)
             resp = client.messages.create(
-                model="claude-sonnet-4-6-20250514",
+                model=resolve_anthropic_model(),
                 max_tokens=10,
                 messages=[{"role": "user", "content": "ping"}],
             )
