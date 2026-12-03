@@ -221,8 +221,7 @@ class NoteCommandHandler(CommandHandler):
             "vergiss <schlüssel>: Fakt löschen",
             "notiz: <text> / notiz <Kategorie>: <text>: Notiz speichern",
             "notizen / notizen liste <Kategorie>: Notizen anzeigen",
-            "notizen suche <begriff>: Notizen durchsuchen "
-            "(auch 'suche notiz zu <begriff>')",
+            "notizen suche <begriff>: Notizen durchsuchen (auch 'suche notiz zu <begriff>')",
             "notizen kategorien: Kategorien-Übersicht",
             "notiz löschen #<id>: Notiz löschen",
         ]

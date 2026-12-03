@@ -176,8 +176,7 @@ class MailCommandHandler(CommandHandler):
         return [
             "mails: Ungelesene E-Mails anzeigen",
             "mails <N>: E-Mails der letzten N Tage",
-            "mail suche <begriff>: E-Mails nach Betreff/Absender durchsuchen "
-            "(auch 'suche mail von <name>', 'suche die mail mit <begriff>')",
+            "mail suche <begriff>: E-Mails nach Betreff/Absender durchsuchen (auch 'suche mail von <name>', 'suche die mail mit <begriff>')",
             "mail <ID>: Einzelne Mail anzeigen (z.B. mail 99)",
             "mail anhang <ID>: Anhänge einer Mail senden",
             "mail zusammenfassung: LLM-Zusammenfassung ungelesener Mails",
