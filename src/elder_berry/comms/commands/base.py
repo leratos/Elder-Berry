@@ -167,6 +167,14 @@ class CommandResult:
     (z.B. ``"search"``, ``"mail_inbox"``, ``"note_search"``). None wenn
     ``list_items`` ungesetzt ist."""
 
+    proposed_command: str | None = None
+    """#1661: Unverbindlicher Folge-Vorschlag als Command-String (z.B.
+    ``"mail suche Amazon"``). ``handle_remote_command`` legt ihn nach dem
+    Senden von ``text`` als ``PendingInitiative`` ab: eine kurze Bestaetigung
+    fuehrt ihn ueber den normalen Command-Pfad aus (nur Commands aus
+    ``SAFE_PROPOSABLE_COMMANDS``), jede andere Nachricht verwirft ihn.
+    Anders als ``pending_confirmation`` blockiert er nichts."""
+
     kind: ResultKind = RESULT_KIND_ERROR
     """#1644 R-E1: Art des Ergebnisses bei ``success=False``. Default
     ``error`` (wie bisher: ERROR-Log + Matrix-Alarm). Rueckfragen,

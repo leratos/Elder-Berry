@@ -23,48 +23,6 @@ logger = logging.getLogger(__name__)
 class ConfirmationMailMixin(ConfirmationMixinBase):
     """Sendet bestätigte Email-Antworten (+ best-effort IMAP-Sent-Kopie)."""
 
-    async def _execute_mail_fulltext_search(
-        self,
-        msg: IncomingMessage,
-        action: PendingAction,
-    ) -> None:
-        """#1644 M-E3: Nach "ja" auf die Rueckfrage einer leeren
-        Absendersuche im ganzen Text suchen (ohne Praepositions-Bindung)."""
-        self._p._pending.clear(msg.sender)
-        from elder_berry.comms.commands.mail_commands import MailCommandHandler
-
-        # Oeffentlicher Lookup statt des Backwards-Compat-Attributs ``_mail``
-        # (PR #426, Codex P1).
-        rc = self._p._remote_commands
-        handler = rc.get_handler("mail") if rc else None
-        mail_handler = handler if isinstance(handler, MailCommandHandler) else None
-        if mail_handler is None:
-            await self._p._channel.send_text(msg.room_id, "Mail-Suche nicht verfügbar.")
-            return
-
-        query = str(action.data.get("query") or "")
-        loop = asyncio.get_running_loop()
-        try:
-            result = await asyncio.wait_for(
-                loop.run_in_executor(None, mail_handler.fulltext_search, query),
-                timeout=60.0,
-            )
-        except Exception as e:
-            logger.error("Mail-Volltextsuche fehlgeschlagen: %s", e)
-            await self._p._channel.send_text(
-                msg.room_id,
-                f"❌ Mail-Suche fehlgeschlagen: {type(e).__name__}",
-            )
-            return
-
-        self._p._maybe_register_command_list(msg, result)
-        if result.text:
-            await self._p._channel.send_text(msg.room_id, result.text)
-        self._p._chat_history.add(msg.sender, "user", msg.body)
-        self._p._chat_history.add(
-            msg.sender, "assistant", result.history_text or result.text or ""
-        )
-
     async def _execute_mail_send(
         self,
         msg: IncomingMessage,

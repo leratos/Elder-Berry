@@ -140,8 +140,17 @@ _MAIL_CONTENT_PREPOSITIONS = frozenset(
 
 MAIL_SEARCH_DAYS = 90
 MAIL_SEARCH_MAX_RESULTS = 10
-#: Action-Typ der Rueckfrage "im ganzen Text suchen?" (#1644 M-E3).
-MAIL_FULLTEXT_ACTION = "mail_fulltext_search"
+
+
+def fulltext_search_command(query: str) -> str:
+    """Command-String der Volltextsuche fuer den Initiativ-Vorschlag (#1661).
+
+    "mail suche <Woerter>" ist die freie Suche ohne Praeposition (Betreff,
+    Absender und Text je Wort). Fuellwoerter werden vorher entfernt, damit
+    ein Name wie "Ursula von der Leyen" beim erneuten Parsen nicht wieder
+    als Absender ("von ...") gelesen wird (#1667 P3).
+    """
+    return "mail suche " + " ".join(search_words(query))
 
 
 def parse_mail_search(raw_text: str) -> tuple[str, str, str] | None:
@@ -489,24 +498,6 @@ class MailCommandHandler(CommandHandler):
         plain, sender, content = parsed
         return self._run_mail_search(plain, sender, content)
 
-    def fulltext_search(self, query: str) -> CommandResult:
-        """Volltextsuche ohne Praepositions-Bindung (#1644 M-E3, "ja").
-
-        Wird nach der Rueckfrage "im ganzen Text suchen?" aufgerufen:
-        der Begriff gilt in Betreff, Absender und Text (wie vor #1644).
-        """
-        if not self._email_client:
-            return self.not_configured("mail_search", "E-Mail", setup_step=5)
-        plain = " ".join(search_words(query))
-        if not plain:
-            return CommandResult(
-                command="mail_search",
-                success=False,
-                text="Suchbegriff fehlt. Beispiel: mail suche Rechnung",
-                kind="needs_input",
-            )
-        return self._run_mail_search(plain, "", "")
-
     def _run_mail_search(self, plain: str, sender: str, content: str) -> CommandResult:
         """Fuehrt die Mailsuche aus und baut Treffer- bzw. Rueckfrage-Antwort."""
         assert self._email_client is not None  # von den Aufrufern geprueft
@@ -521,20 +512,19 @@ class MailCommandHandler(CommandHandler):
             )
             if not mails and sender and not plain and not content:
                 # #1644 M-E3 (L2): reine Absendersuche ohne Treffer -> kein
-                # stiller Volltext-Fallback, sondern Rueckfrage.
+                # stiller Volltext-Fallback, sondern Rueckfrage. #1661: als
+                # unverbindlicher Vorschlag (PendingInitiative) statt
+                # pending_confirmation -- andere Nachrichten verwerfen ihn
+                # und laufen normal weiter, "ja" startet die Volltextsuche.
                 return CommandResult(
                     command="mail_search",
                     success=True,
                     text=(
                         f"Keine Mail von '{sender}' im Posteingang der letzten "
                         f"{MAIL_SEARCH_DAYS} Tage. Soll ich im ganzen Text "
-                        "suchen? (ja/nein)"
+                        "suchen?"
                     ),
-                    pending_confirmation=True,
-                    pending_data={
-                        "action_type": MAIL_FULLTEXT_ACTION,
-                        "query": sender,
-                    },
+                    proposed_command=fulltext_search_command(sender),
                     kind="not_found",
                 )
             if not mails:

@@ -37,7 +37,10 @@ from elder_berry.comms.handlers.bridge_llmflow import LlmFlowMixin
 from elder_berry.comms.handlers.bridge_picks import PickDispatchMixin
 from elder_berry.comms.handlers.bridge_subcommand import SubCommandMixin
 from elder_berry.comms.pending_confirmation import PendingAction
-from elder_berry.comms.pending_initiative import PendingInitiativeStore
+from elder_berry.comms.pending_initiative import (
+    PendingInitiative,
+    PendingInitiativeStore,
+)
 
 if TYPE_CHECKING:
     from elder_berry.comms.audio_pipeline import AudioPipeline
@@ -266,6 +269,18 @@ class BridgeMessageHandler(
             # Text-Antwort senden
             if result.text:
                 await self._channel.send_text(msg.room_id, result.text)
+
+            # #1661: Unverbindlicher Folge-Vorschlag des Commands -> Phase-89-
+            # Initiative (nicht blockierend; Ausfuehrung/Allowlist im
+            # Bridge-Intercept, siehe bridge._execute_confirmed_initiative).
+            if result.proposed_command:
+                self._pending_initiative.set(
+                    msg.sender,
+                    PendingInitiative(
+                        proposed_command=result.proposed_command,
+                        question=result.text or "",
+                    ),
+                )
 
             # Command-Ergebnis in Chat-History speichern
             if result.success and result.text:

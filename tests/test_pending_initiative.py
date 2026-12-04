@@ -167,6 +167,8 @@ def test_bare_bitte_not_in_confirm_words() -> None:
 def test_calendar_create_is_proposable() -> None:
     # Headline-Szenario (Termin aus Mail) muss erlaubt bleiben.
     assert "termin_create" in SAFE_PROPOSABLE_COMMANDS
+    # #1661: rein lesende Mailsuche (Volltext-Vorschlag)
+    assert "mail_search" in SAFE_PROPOSABLE_COMMANDS
 
 
 @pytest.mark.parametrize(
