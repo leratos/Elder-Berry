@@ -1,6 +1,7 @@
 version: 1
 # Renderer fuer Display und Selfie (elder-berry#1704): legacy | v2
-renderer: legacy
+# Seit der M2-Freigabe (Lera, 2026-12-04) ist V2 der Standard; Rueckweg: legacy.
+renderer: v2
 emotions:
   neutral:
     body: relaxed

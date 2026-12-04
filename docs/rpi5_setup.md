@@ -174,8 +174,10 @@ sudo journalctl -u elder-berry -f    # Live-Logs
 
 Das Saleria-V2-Rig läuft mit `--rig-v2` (elder-berry#1662, #1701) oder mit
 `renderer: v2` in der wirksamen Avatar-Config (#1704, siehe
-`docs/saleria_v2.md`). Das Flag erzwingt V2 unabhängig von der Config. Am
-besten per Drop-in, damit die Basis-Unit unverändert bleibt:
+`docs/saleria_v2.md`). Seit der M2-Freigabe ist `renderer: v2` getrackter
+Standard; das Flag ist dann nicht mehr nötig und erzwingt V2 unabhängig von
+der Config (also auch gegen einen Rückweg per `renderer: legacy`). Falls doch
+gewünscht, am besten per Drop-in, damit die Basis-Unit unverändert bleibt:
 
 ```bash
 sudo systemctl edit elder-berry
