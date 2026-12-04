@@ -14,6 +14,11 @@ Dieser Renderer entscheidet pro Frame nur, **wie** ein Plan gezeichnet wird:
   Rig, wenn beide Pläne V2-fähig sind.
 
 Der Kopfwinkel kommt aus dem :class:`HeadTiltDriver` (Automatik + Tasten).
+
+Testtasten im Fenster (nur Sichtprüfung, kein REST): ``E`` schaltet ein festes
+Augenpaar, ``M`` einen festen Mund aus dem Manifest durch, ``X`` gibt beides
+wieder an Blink/Idle/Lip-Sync zurück. Der feste Ausdruck gilt nur für Zustände,
+die das Rig zeichnet; andere Emotionen zeigt weiter der Bestand.
 ``render_to_file`` (Selfie) bleibt beim Bestandspfad.
 """
 
@@ -23,6 +28,7 @@ import logging
 import os
 import time
 from collections.abc import Collection
+from dataclasses import replace
 from pathlib import Path
 
 from elder_berry.avatar.head_tilt import HeadTiltDriver
@@ -77,6 +83,9 @@ class RigRenderer(LayeredSpriteRenderer):
         self._rig_blend_active = False
         # Letzter Darstellungsweg (True = Rig) – nur für Wechsel-Logging.
         self._last_rig_mode: bool | None = None
+        # Testtasten E/M: fest gewähltes Augenpaar/Mund (Index ins Manifest).
+        self._eye_override: int | None = None
+        self._mouth_override: int | None = None
 
     # -- Setup ----------------------------------------------------------------
 
@@ -155,7 +164,7 @@ class RigRenderer(LayeredSpriteRenderer):
         )
 
     def _pump_events(self) -> bool:
-        """Wie der Bestand, zusätzlich Tasten für die Kopfneigung."""
+        """Wie der Bestand, zusätzlich Tasten für Kopfneigung und festen Ausdruck."""
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self._running = False
@@ -173,14 +182,87 @@ class RigRenderer(LayeredSpriteRenderer):
             self._head_tilt.reset()
         elif key == pygame.K_a:
             self._head_tilt.toggle_auto()
+        elif key == pygame.K_e:
+            self.cycle_eyes()
+        elif key == pygame.K_m:
+            self.cycle_mouth()
+        elif key == pygame.K_x:
+            self.clear_face_override()
+
+    # -- Testtasten: fester Ausdruck -------------------------------------------
+
+    def cycle_eyes(self) -> None:
+        """Nächstes Augenpaar aus dem Manifest fest anzeigen (danach Automatik)."""
+        if self._scene is None:
+            return
+        pairs = self._scene.manifest.eye_pairs
+        self._eye_override = _next_index(self._eye_override, len(pairs))
+        self._log_face_override()
+
+    def cycle_mouth(self) -> None:
+        """Nächsten Mund aus dem Manifest fest anzeigen (danach Automatik)."""
+        if self._scene is None:
+            return
+        mouths = self._scene.manifest.mouth_keys
+        self._mouth_override = _next_index(self._mouth_override, len(mouths))
+        self._log_face_override()
+
+    def clear_face_override(self) -> None:
+        """Augen und Mund wieder automatisch (Blink/Idle/Lip-Sync)."""
+        self._eye_override = None
+        self._mouth_override = None
+        self._log_face_override()
+
+    def _log_face_override(self) -> None:
+        eyes, mouth = self._override_keys()
+        logger.info(
+            "Fester Ausdruck: augen=%s, mund=%s",
+            "/".join(eyes) if eyes else "automatisch",
+            mouth or "automatisch",
+        )
+
+    def _override_keys(self) -> tuple[tuple[str, str] | None, str | None]:
+        if self._scene is None:
+            return None, None
+        manifest = self._scene.manifest
+        eyes = (
+            manifest.eye_pairs[self._eye_override]
+            if self._eye_override is not None
+            else None
+        )
+        mouth = (
+            manifest.mouth_keys[self._mouth_override]
+            if self._mouth_override is not None
+            else None
+        )
+        return eyes, mouth
+
+    def _with_face_override(self, plan: RenderPlan) -> RenderPlan:
+        """Legt den per Taste gewählten Ausdruck auf einen Plan."""
+        eyes, mouth = self._override_keys()
+        if eyes is None and mouth is None:
+            return plan
+        return replace(
+            plan,
+            eye_left=eyes[0] if eyes else plan.eye_left,
+            eye_right=eyes[1] if eyes else plan.eye_right,
+            mouth=mouth or plan.mouth,
+        )
+
+    def _rig_plan(self, plan: RenderPlan) -> RenderPlan | None:
+        """Plan mit festem Ausdruck, falls das Rig ihn zeichnen kann, sonst None."""
+        candidate = self._with_face_override(plan)
+        return candidate if self.supports(candidate) else None
 
     def render(self, plan: RenderPlan) -> None:
         if self._screen is None:
             return
-        if not self.supports(plan):
+        rig_plan = self._rig_plan(plan)
+        if rig_plan is None:
             self._note_mode(False, plan)
             super().render(plan)
             return
+        plan = rig_plan
         self._note_mode(True, plan)
         self._screen.fill(BG_COLOR)
         self._draw_rig(self._screen, plan)
@@ -196,10 +278,13 @@ class RigRenderer(LayeredSpriteRenderer):
     def _composite_crossfade_to_screen(
         self, old_plan: RenderPlan, new_plan: RenderPlan, full_blend: bool = False
     ) -> None:
-        if not (self.supports(old_plan) and self.supports(new_plan)):
+        rig_old = self._rig_plan(old_plan)
+        rig_new = self._rig_plan(new_plan)
+        if rig_old is None or rig_new is None:
             self._note_mode(False, new_plan)
             super()._composite_crossfade_to_screen(old_plan, new_plan, full_blend)
             return
+        old_plan, new_plan = rig_old, rig_new
         self._note_mode(True, new_plan)
         # Im Rig immer der volle Cross-Dissolve: MOUTH_ONLY würde einen
         # Bestands-Mund über das Rig legen.
@@ -247,3 +332,12 @@ class RigRenderer(LayeredSpriteRenderer):
                 plan.mouth,
                 plan.effect,
             )
+
+
+def _next_index(current: int | None, count: int) -> int | None:
+    """Zyklus None → 0 → … → count-1 → None (None = automatisch)."""
+    if count == 0:
+        return None
+    if current is None:
+        return 0
+    return current + 1 if current + 1 < count else None

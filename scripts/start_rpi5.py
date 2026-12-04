@@ -137,8 +137,9 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Opt-in: Saleria-V2-Kopf-Rig (elder-berry#1657). Neutrale Zustaende "
             "mit V2-Ebenen zeichnet der RigRenderer mit Kopfneigung "
-            "(Sinus-Automatik; im Fenster ←/→, 0, A), alles andere "
-            "der bisherige Renderer. Default aus."
+            "(Sinus-Automatik; im Fenster Pfeiltasten links/rechts, 0, A), alles andere "
+            "der bisherige Renderer. Testtasten: E Augenpaar, M Mund, "
+            "X zurueck auf Automatik. Default aus."
         ),
     )
     parser.add_argument(

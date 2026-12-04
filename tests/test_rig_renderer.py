@@ -266,3 +266,60 @@ class TestKeys:
         pg.event.post(pg.event.Event(pg.QUIT))
         assert not renderer._pump_events()
         assert not renderer.is_running()
+
+
+class TestFaceOverride:
+    """Testtasten E/M/X: fester Ausdruck für die Sichtprüfung."""
+
+    def _press(self, r: RigRenderer, key: int) -> None:
+        pg.event.post(pg.event.Event(pg.KEYDOWN, key=key))
+        assert r._pump_events()
+
+    def test_e_cycles_all_eye_pairs_then_auto(self, renderer) -> None:
+        pairs = renderer._scene.manifest.eye_pairs
+        for eyes in pairs:
+            self._press(renderer, pg.K_e)
+            renderer.update()
+            assert _screen(renderer) == _expected(
+                renderer, 0, eyes, "mouth_neutral_close"
+            )
+        self._press(renderer, pg.K_e)  # zurück auf Automatik
+        renderer.update(idle_blink=IdleBlinkOverrides(blink_eyes=CLOSED))
+        assert _screen(renderer) == _expected(
+            renderer, 0, CLOSED, "mouth_neutral_close"
+        )
+
+    def test_m_fixes_mouth_even_while_speaking(self, renderer) -> None:
+        mouths = renderer._scene.manifest.mouth_keys
+        for _ in range(mouths.index("mouth_friendly_open") + 1):
+            self._press(renderer, pg.K_m)
+        renderer.show_speaking(True)
+        renderer.update(speaking_mouth="mouth_wide")
+        assert _screen(renderer) == _expected(renderer, 0, OPEN, "mouth_friendly_open")
+
+    def test_combined_and_x_resets(self, renderer) -> None:
+        self._press(renderer, pg.K_e)
+        self._press(renderer, pg.K_e)
+        self._press(renderer, pg.K_e)  # drittes Paar: Seitenblick
+        for _ in range(4):
+            self._press(renderer, pg.K_m)  # vierter Mund: mouth_open
+        renderer.update()
+        assert _screen(renderer) == _expected(renderer, 0, SIDE, "mouth_open")
+        self._press(renderer, pg.K_x)
+        renderer.update()
+        assert _screen(renderer) == _expected(renderer, 0, OPEN, "mouth_neutral_close")
+
+    def test_override_does_not_affect_other_emotions(self, renderer) -> None:
+        self._press(renderer, pg.K_e)
+        renderer.render(RenderPlan("welcome", *OPEN, "mouth_neutral_close"))
+        assert _has_old_blue(renderer)
+
+    def test_override_applies_to_rig_crossfade(self, renderer) -> None:
+        self._press(renderer, pg.K_m)
+        self._press(renderer, pg.K_m)  # mouth_tiny
+        new = RenderPlan("relaxed", *OPEN, "mouth_wide", alpha=128)
+        renderer._composite_crossfade_to_screen(NEUTRAL, new)
+        # Beide Pläne tragen nach dem Override denselben Mund → wie Einzelbild.
+        frame = _screen(renderer)
+        expected = _expected(renderer, 0, OPEN, "mouth_tiny")
+        assert max(abs(a - b) for a, b in zip(frame, expected, strict=True)) <= 2
