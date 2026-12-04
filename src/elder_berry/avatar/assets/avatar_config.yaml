@@ -93,4 +93,8 @@ idle_actions:
   eye_left: eye_left_surprise_open
   eye_right: eye_right_surprise_open
   mouth: mouth_open
+  brows: surprise
   duration: 1.5
+- name: brow_raise
+  brows: brow_raise
+  duration: 1.4

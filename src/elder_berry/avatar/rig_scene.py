@@ -1,7 +1,8 @@
 """Saleria-V2-Kopf-Rig: Assetvertrag laden und Frames komponieren (M3).
 
 Setzt den Assetvertrag aus dem Übergabepaket Probe 14 um (elder-berry#1657),
-erweitert um Idle- (#1668) und Emotionsgesichter (#1679,
+erweitert um Idle- (#1668) und Emotionsgesichter (#1679) sowie bewegliche
+Brauen (#1696, :mod:`elder_berry.avatar.rig_brows`;
 ``assets_rig/saleria_v2/manifest.json``). Die Komposition folgt exakt
 der freigegebenen Laptop-Vorschau (``referenz/vorschau.py`` im Paket):
 
@@ -40,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from elder_berry.avatar.rig_brows import BrowPose, BrowSet, BrowSpec
+
 try:
     os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
     import pygame
@@ -58,6 +61,7 @@ _NAPE_KEY = "nape_bridge"
 _SHADOW_KEY = "chin_shadow"
 _FRONT_KEYS = ("front_collar",)
 _HAIR_FRONT_KEY = "hair_front"
+# Statische Brauen bis Brauenprobe 03; danach ersetzt der ``brows``-Abschnitt sie.
 _BROWS_KEY = "brows_neutral"
 # Kopfebenen, die fest in der Kopfgruppe liegen (alles andere ist Gesicht).
 _HEAD_BASE_KEYS = frozenset({"hair_back", "bald_head_clean"})
@@ -99,6 +103,12 @@ class RigManifest:
     mouth_keys: tuple[str, ...]
     layers: Mapping[str, RigLayerSpec]
     body_key: str = DEFAULT_BODY_KEY
+    brows: BrowSpec | None = None
+
+    @property
+    def brow_keys(self) -> tuple[str, ...]:
+        """Ebenen der Brauen: bewegliche Brauen oder die statische Altebene."""
+        return self.brows.keys if self.brows is not None else (_BROWS_KEY,)
 
     @classmethod
     def load(cls, rig_dir: Path) -> RigManifest:
@@ -159,6 +169,7 @@ class RigManifest:
                 ),
                 layers=layers,
                 body_key=str(raw.get("body_key", DEFAULT_BODY_KEY)),
+                brows=BrowSpec.from_raw(raw["brows"]) if "brows" in raw else None,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise RigAssetError(f"Rig-Manifest unvollständig: {exc}") from exc
@@ -175,7 +186,10 @@ class RigManifest:
         if missing:
             raise RigAssetError(f"Rig-Ebenen fehlen im Manifest: {missing}")
         face = {key for pair in self.eye_pairs for key in pair} | set(self.mouth_keys)
-        face.add(_BROWS_KEY)
+        face.update(self.brow_keys)
+        missing_brows = [key for key in self.brow_keys if key not in self.layers]
+        if missing_brows:
+            raise RigAssetError(f"Brauenebenen fehlen im Manifest: {missing_brows}")
         not_in_head = sorted(face.difference(self.head_back_to_front))
         if not_in_head:
             raise RigAssetError(f"Gesichtsebenen ohne Kopfreihenfolge: {not_in_head}")
@@ -315,7 +329,15 @@ class RigScene:
 
         face = {key for pair in manifest.eye_pairs for key in pair}
         face.update(manifest.mouth_keys)
-        face.add(_BROWS_KEY)
+        face.update(manifest.brow_keys)
+        # Bewegliche Brauen: Drehpunkt in Kopfkoordinaten des Ausgaberasters.
+        self._brow_pivots: dict[str, tuple[int, int]] = {}
+        if manifest.brows is not None:
+            for key, (bx, by) in manifest.brows.pivots.items():
+                self._brow_pivots[key] = (
+                    round(bx * self._sx) - head_origin[0],
+                    round(by * self._sy) - head_origin[1],
+                )
         self._head_base = self._translucent(head_size)
         self._features: list[tuple[str, pygame.Surface, tuple[int, int]]] = []
         for key in manifest.head_back_to_front:
@@ -371,8 +393,13 @@ class RigScene:
         eyes: tuple[str, str],
         mouth: str,
         hair_front_offset: tuple[int, int] = (0, 0),
+        brows: BrowSet | None = None,
     ) -> pygame.Surface:
         """Komponiert den beweglichen Ausschnitt (vormultipliziert, transparent).
+
+        ``brows`` gibt je Brauenebene eine :class:`BrowPose`; ``None`` → die
+        Neutralpose des Manifests. Ohne beweglichen Brauen-Abschnitt wird es
+        ignoriert.
 
         Raises:
             KeyError: wenn Augenpaar oder Mund keine V2-Ebene ist.
@@ -397,8 +424,11 @@ class RigScene:
 
         head = self._head_base.copy()
         visible = {eyes[0], eyes[1], mouth, _BROWS_KEY}
+        brow_set = self._brow_set(brows)
         for key, surface, position in self._features:
-            if key in visible:
+            if key in brow_set:
+                self._paint_brow(head, key, surface, position, brow_set[key])
+            elif key in visible:
                 head.blit(surface, position, special_flags=pygame.BLEND_PREMULTIPLIED)
         front, (fx, fy) = self._hair_front
         head.blit(
@@ -419,13 +449,14 @@ class RigScene:
         eyes: tuple[str, str],
         mouth: str,
         hair_front_offset: tuple[int, int] = (0, 0),
+        brows: BrowSet | None = None,
     ) -> None:
         """Zeichnet die komplette Figur mit ``topleft`` als Leinwandursprung.
 
         Statischer Hintergrund und beweglicher Ausschnitt werden gemeinsam
         verschoben (Atmung bewegt den Verbund).
         """
-        view = self.render_view(angle, eyes, mouth, hair_front_offset)
+        view = self.render_view(angle, eyes, mouth, hair_front_offset, brows)
         x, y = topleft
         target.blit(self._static, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
         target.blit(
@@ -435,6 +466,49 @@ class RigScene:
         )
 
     # -- Intern ---------------------------------------------------------------
+
+    def _brow_set(self, brows: BrowSet | None) -> BrowSet:
+        spec = self._manifest.brows
+        if spec is None:
+            return {}
+        if brows is None:
+            return spec.pose(None)
+        neutral = spec.pose(None)
+        return {key: brows.get(key, neutral[key]) for key in spec.keys}
+
+    def _paint_brow(
+        self,
+        head: pygame.Surface,
+        key: str,
+        sprite: pygame.Surface,
+        origin: tuple[int, int],
+        pose: BrowPose,
+    ) -> None:
+        """Verschiebt/dreht eine Braue in Kopfkoordinaten (wie ``paint_brow``)."""
+        dx, dy = pose.offset()
+        offset = (round(dx * self._sx), round(dy * self._sy))
+        if pose.angle == 0:
+            head.blit(
+                sprite,
+                (origin[0] + offset[0], origin[1] + offset[1]),
+                special_flags=pygame.BLEND_PREMULTIPLIED,
+            )
+            return
+        pivot = self._brow_pivots[key]
+        px, py = pivot[0] - origin[0], pivot[1] - origin[1]
+        rx = max(px, sprite.get_width() - px)
+        ry = max(py, sprite.get_height() - py)
+        padded = self._translucent((2 * rx, 2 * ry))
+        padded.blit(
+            sprite, (rx - px, ry - py), special_flags=pygame.BLEND_PREMULTIPLIED
+        )
+        turned = pygame.transform.rotozoom(padded, -pose.angle, 1.0)
+        center = (pivot[0] + offset[0], pivot[1] + offset[1])
+        head.blit(
+            turned,
+            turned.get_rect(center=center),
+            special_flags=pygame.BLEND_PREMULTIPLIED,
+        )
 
     def _pose(
         self, sprite: pygame.Surface, angle: float

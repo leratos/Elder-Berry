@@ -8,6 +8,7 @@ pygame (CI ohne ``[avatar]``) werden die Tests übersprungen.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -78,12 +79,17 @@ def renderer(make_renderer) -> RigRenderer:
     return make_renderer()
 
 
-def _expected(r: RigRenderer, angle: float, eyes, mouth, y_offset: int = 0):
+def _expected(r: RigRenderer, angle: float, eyes, mouth, y_offset: int = 0, brows=None):
     target = pg.Surface((WIDTH, HEIGHT), depth=32)
     target.fill((0, 0, 0))
     sw, sh = r._scene.size
     r._scene.draw(
-        target, ((WIDTH - sw) // 2, (HEIGHT - sh) // 2 + y_offset), angle, eyes, mouth
+        target,
+        ((WIDTH - sw) // 2, (HEIGHT - sh) // 2 + y_offset),
+        angle,
+        eyes,
+        mouth,
+        brows=brows,
     )
     return pg.image.tobytes(target, "RGB")
 
@@ -395,3 +401,150 @@ class TestFaceOverride:
         frame = _screen(renderer)
         expected = _expected(renderer, 0, OPEN, "mouth_tiny")
         assert max(abs(a - b) for a, b in zip(frame, expected, strict=True)) <= 2
+
+
+# ---------------------------------------------------------------------------
+# Brauen (#1696)
+# ---------------------------------------------------------------------------
+
+ANGRY_EYES = ("eye_left_angry_open", "eye_right_angry_open")
+
+
+def _pose(r: RigRenderer, name: str):
+    return r._scene.manifest.brows.pose(name)
+
+
+class TestBrows:
+    def test_emotion_brow_pose_applied(self, renderer) -> None:
+        plan = RenderPlan("angry", *ANGRY_EYES, "mouth_angry_open", brow_pose="angry")
+        renderer.render(plan)
+        assert _screen(renderer) == _expected(
+            renderer, 0, ANGRY_EYES, "mouth_angry_open", brows=_pose(renderer, "angry")
+        )
+
+    def test_without_brow_pose_neutral(self, renderer) -> None:
+        renderer.render(NEUTRAL)
+        assert _screen(renderer) == _expected(
+            renderer, 0, OPEN, "mouth_neutral_close", brows=_pose(renderer, "neutral")
+        )
+
+    def test_update_uses_current_emotion_brows(self, renderer) -> None:
+        """Der Bestandspfad _build_plan setzt die Emotion als Brauen-Pose."""
+        from elder_berry.character.base import Emotion
+
+        renderer.show_emotion(Emotion.ANGRY)
+        renderer.update()
+        assert _screen(renderer) == _expected(
+            renderer, 0, ANGRY_EYES, "mouth_angry_open", brows=_pose(renderer, "angry")
+        )
+
+    def test_idle_surprise_brows_replace_emotion(self, renderer) -> None:
+        renderer.update(
+            idle_blink=IdleBlinkOverrides(
+                idle_eyes=SURPRISE, idle_mouth="mouth_open", idle_brows="surprise"
+            )
+        )
+        assert _screen(renderer) == _expected(
+            renderer, 0, SURPRISE, "mouth_open", brows=_pose(renderer, "surprise")
+        )
+
+    def test_idle_brow_raise_envelope_right_only(self, renderer) -> None:
+        plan = replace(NEUTRAL, idle_brows="brow_raise")
+        neutral = _pose(renderer, "neutral")
+        raised = _pose(renderer, "brow_raise")
+        with patch("elder_berry.avatar.rig_renderer.time.monotonic") as clock:
+            clock.return_value = 100.0
+            renderer.render(plan)  # Start der Hüllkurve, Stärke 0
+            assert _screen(renderer) == _expected(
+                renderer, 0, OPEN, "mouth_neutral_close", brows=neutral
+            )
+            clock.return_value = 100.7  # Mitte: volle Stärke
+            renderer.render(plan)
+            peak = {
+                "brow_left": neutral["brow_left"],
+                "brow_right": replace(
+                    raised["brow_right"], max_dy=neutral["brow_right"].max_dy
+                ),
+            }
+            assert _screen(renderer) == _expected(
+                renderer, 0, OPEN, "mouth_neutral_close", brows=peak
+            )
+            clock.return_value = 101.5  # Hüllkurve vorbei, Aktion noch aktiv
+            renderer.render(plan)
+            assert _screen(renderer) == _expected(
+                renderer, 0, OPEN, "mouth_neutral_close", brows=neutral
+            )
+            clock.return_value = 102.0  # Aktion endet → nächste startet neu
+            renderer.render(NEUTRAL)
+            assert renderer._idle_raise_started is None
+
+    def test_crossfade_interpolates_brows(self, renderer) -> None:
+        from elder_berry.avatar.rig_brows import lerp_set
+
+        old = replace(NEUTRAL, brow_pose="neutral")
+        new = RenderPlan(
+            "angry", *ANGRY_EYES, "mouth_angry_open", alpha=102, brow_pose="angry"
+        )
+        renderer._composite_crossfade_to_screen(old, new)
+        expected = lerp_set(
+            _pose(renderer, "neutral"), _pose(renderer, "angry"), 102 / 255
+        )
+        assert renderer._frame_brows == expected
+
+    def test_b_cycles_brow_poses_and_x_resets(self, renderer) -> None:
+        names = list(renderer._scene.manifest.brows.poses)
+        renderer.cycle_brows()
+        renderer.cycle_brows()  # zweite Pose
+        renderer.render(NEUTRAL)
+        assert _screen(renderer) == _expected(
+            renderer, 0, OPEN, "mouth_neutral_close", brows=_pose(renderer, names[1])
+        )
+        renderer.clear_face_override()
+        renderer.render(NEUTRAL)
+        assert _screen(renderer) == _expected(renderer, 0, OPEN, "mouth_neutral_close")
+
+    @pytest.mark.parametrize("side", ["brow_right", "brow_left"])
+    def test_key_raise_lifts_one_side(self, renderer, side) -> None:
+        from elder_berry.avatar.rig_brows import mirrored
+
+        neutral = _pose(renderer, "neutral")
+        target = _pose(renderer, "brow_raise")["brow_right"]
+        if side == "brow_left":
+            target = mirrored(target)
+        with patch("elder_berry.avatar.rig_renderer.time.monotonic") as clock:
+            clock.return_value = 50.0
+            renderer.raise_brow(side)
+            clock.return_value = 50.7
+            renderer.render(NEUTRAL)
+            peak = dict(neutral)
+            peak[side] = replace(target, max_dy=neutral[side].max_dy)
+            assert _screen(renderer) == _expected(
+                renderer, 0, OPEN, "mouth_neutral_close", brows=peak
+            )
+            clock.return_value = 52.0
+            renderer.render(NEUTRAL)
+            assert renderer._key_raise is None
+            assert _screen(renderer) == _expected(
+                renderer, 0, OPEN, "mouth_neutral_close", brows=neutral
+            )
+
+    def test_keys_b_r_l_mapped(self, renderer) -> None:
+        with (
+            patch.object(renderer, "cycle_brows") as cycle,
+            patch.object(renderer, "raise_brow") as lift,
+        ):
+            for key in (pg.K_b, pg.K_r, pg.K_l):
+                pg.event.post(pg.event.Event(pg.KEYDOWN, key=key))
+            assert renderer._pump_events()
+        cycle.assert_called_once()
+        assert [c.args[0] for c in lift.call_args_list] == ["brow_right", "brow_left"]
+
+
+def test_idle_action_brows_from_tracked_config(make_renderer, monkeypatch) -> None:
+    """Die getrackte YAML liefert die Brauen der Idle-Aktionen an die Policy."""
+    from elder_berry.avatar import avatar_config_loader as acl
+
+    tracked = Path(acl.__file__).parent / "assets" / "avatar_config.yaml"
+    monkeypatch.setattr(acl, "DEFAULT_CONFIG_PATH", tracked)
+    r = make_renderer()
+    assert r.idle_action_brows == {"surprise": "surprise", "brow_raise": "brow_raise"}

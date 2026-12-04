@@ -202,7 +202,13 @@ class RPi5AvatarDisplay(AvatarDisplay):
             # sichtbare Verhalten bleibt identisch.
             idle_policy = IdleBehaviorPolicy(
                 idle_actions=[
-                    IdleAction(name=name, eye_left=eye_l, eye_right=eye_r, mouth=mouth)
+                    IdleAction(
+                        name=name,
+                        eye_left=eye_l,
+                        eye_right=eye_r,
+                        mouth=mouth,
+                        brows=self._renderer.idle_action_brows.get(name),
+                    )
                     for name, eye_l, eye_r, mouth in self._renderer.idle_actions
                 ],
                 can_blink={

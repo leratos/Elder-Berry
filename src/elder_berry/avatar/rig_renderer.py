@@ -17,10 +17,16 @@ Dieser Renderer entscheidet pro Frame nur, **wie** ein Plan gezeichnet wird:
 
 Der Kopfwinkel kommt aus dem :class:`HeadTiltDriver` (Automatik + Tasten).
 
+Brauen (#1696): Die Grundpose kommt aus ``plan.brow_pose`` (Emotion), eine
+Idle-Pose (``plan.idle_brows``) ersetzt sie; ``brow_raise`` hebt nur die rechte
+Braue (Bildansicht) mit einer sin²-Hüllkurve über 1,4 s. Beim Emotionswechsel
+gleiten die Brauen mit dem Crossfade-Fortschritt, statt überblendet zu werden.
+
 Testtasten im Fenster (nur Sichtprüfung, kein REST): ``E`` schaltet ein festes
-Augenpaar, ``M`` einen festen Mund aus dem Manifest durch, ``X`` gibt beides
-wieder an Blink/Idle/Lip-Sync zurück. Der feste Ausdruck gilt nur für Zustände,
-die das Rig zeichnet; andere Emotionen zeigt weiter der Bestand.
+Augenpaar, ``M`` einen festen Mund, ``B`` eine feste Brauen-Pose aus dem
+Manifest durch, ``X`` gibt alles wieder an Emotion/Blink/Idle/Lip-Sync zurück.
+``R``/``L`` heben kurz die rechte/linke Braue. Der feste Ausdruck gilt nur für
+Zustände, die das Rig zeichnet; andere Emotionen zeigt weiter der Bestand.
 ``render_to_file`` (Selfie) bleibt beim Bestandspfad.
 """
 
@@ -41,6 +47,15 @@ from elder_berry.avatar.layered_renderer import (
     LayeredSpriteRenderer,
 )
 from elder_berry.avatar.render_plan import OPAQUE_ALPHA, RenderPlan, TransitionState
+from elder_berry.avatar.rig_brows import (
+    BROW_RAISE_POSE,
+    BrowPose,
+    BrowSet,
+    BrowSpec,
+    lerp_set,
+    mirrored,
+    raise_strength,
+)
 from elder_berry.avatar.rig_scene import (
     DEFAULT_RIG_DIR,
     RigAssetError,
@@ -84,9 +99,15 @@ class RigRenderer(LayeredSpriteRenderer):
         self._rig_blend_active = False
         # Letzter Darstellungsweg (True = Rig) – nur für Wechsel-Logging.
         self._last_rig_mode: bool | None = None
-        # Testtasten E/M: fest gewähltes Augenpaar/Mund (Index ins Manifest).
+        # Testtasten E/M/B: fest gewähltes Augenpaar/Mund/Brauen-Pose (Index).
         self._eye_override: int | None = None
         self._mouth_override: int | None = None
+        self._brow_override: int | None = None
+        # Brauenheber: Startzeit des Idle-Hebers bzw. des per Taste ausgelösten
+        # (mit Seite). Brauen des aktuellen Frames für _draw_rig.
+        self._idle_raise_started: float | None = None
+        self._key_raise: tuple[str, float] | None = None
+        self._frame_brows: BrowSet | None = None
 
     # -- Setup ----------------------------------------------------------------
 
@@ -197,6 +218,12 @@ class RigRenderer(LayeredSpriteRenderer):
             self.cycle_eyes()
         elif key == pygame.K_m:
             self.cycle_mouth()
+        elif key == pygame.K_b:
+            self.cycle_brows()
+        elif key == pygame.K_r:
+            self.raise_brow("brow_right")
+        elif key == pygame.K_l:
+            self.raise_brow("brow_left")
         elif key == pygame.K_x:
             self.clear_face_override()
 
@@ -218,19 +245,87 @@ class RigRenderer(LayeredSpriteRenderer):
         self._mouth_override = _next_index(self._mouth_override, len(mouths))
         self._log_face_override()
 
+    def cycle_brows(self) -> None:
+        """Nächste Brauen-Pose aus dem Manifest fest anzeigen (danach Automatik)."""
+        spec = self._brow_spec()
+        if spec is None:
+            return
+        self._brow_override = _next_index(self._brow_override, len(spec.poses))
+        self._log_face_override()
+
+    def raise_brow(self, side: str, now: float | None = None) -> None:
+        """Hebt eine Braue kurz an (``brow_raise``-Werte, links gespiegelt)."""
+        self._key_raise = (side, time.monotonic() if now is None else now)
+
     def clear_face_override(self) -> None:
-        """Augen und Mund wieder automatisch (Blink/Idle/Lip-Sync)."""
+        """Augen, Mund und Brauen wieder automatisch (Emotion/Blink/Idle/Lip-Sync)."""
         self._eye_override = None
         self._mouth_override = None
+        self._brow_override = None
         self._log_face_override()
 
     def _log_face_override(self) -> None:
         eyes, mouth = self._override_keys()
         logger.info(
-            "Fester Ausdruck: augen=%s, mund=%s",
+            "Fester Ausdruck: augen=%s, mund=%s, brauen=%s",
             "/".join(eyes) if eyes else "automatisch",
             mouth or "automatisch",
+            self._brow_override_name() or "automatisch",
         )
+
+    def _brow_spec(self) -> BrowSpec | None:
+        return self._scene.manifest.brows if self._scene is not None else None
+
+    def _brow_override_name(self) -> str | None:
+        spec = self._brow_spec()
+        if spec is None or self._brow_override is None:
+            return None
+        return list(spec.poses)[self._brow_override]
+
+    # -- Brauen pro Frame -----------------------------------------------------
+
+    def _track_idle_raise(self, idle_brows: str | None, now: float) -> None:
+        """Startet die Heber-Hüllkurve mit der steigenden Flanke der Idle-Aktion."""
+        if idle_brows == BROW_RAISE_POSE:
+            if self._idle_raise_started is None:
+                self._idle_raise_started = now
+        else:
+            self._idle_raise_started = None
+
+    def _brows_for(self, plan: RenderPlan, now: float) -> BrowSet | None:
+        """Brauen eines Plans: Emotion, Idle-Pose, Heber und Testtasten."""
+        spec = self._brow_spec()
+        if spec is None:
+            return None
+        fixed = self._brow_override_name()
+        idle = plan.idle_brows if plan.idle_brows in spec.poses else None
+        if fixed is not None:
+            brows = spec.pose(fixed)
+        elif idle is not None and idle != BROW_RAISE_POSE:
+            brows = spec.pose(idle)
+        else:
+            brows = spec.pose(plan.brow_pose)
+        raised = spec.pose(BROW_RAISE_POSE)
+        if idle == BROW_RAISE_POSE and fixed is None:
+            brows = _apply_raise(
+                brows,
+                "brow_right",
+                raised["brow_right"],
+                raise_strength(self._idle_raise_started, now),
+            )
+        if self._key_raise is not None:
+            side, started = self._key_raise
+            strength = raise_strength(started, now)
+            if strength == 0.0 and now - started >= 1.0:
+                self._key_raise = None
+            target = (
+                raised["brow_right"]
+                if side == "brow_right"
+                else mirrored(raised["brow_right"])
+            )
+            if side in brows:
+                brows = _apply_raise(brows, side, target, strength)
+        return brows
 
     def _override_keys(self) -> tuple[tuple[str, str] | None, str | None]:
         if self._scene is None:
@@ -275,6 +370,9 @@ class RigRenderer(LayeredSpriteRenderer):
             return
         plan = rig_plan
         self._note_mode(True, plan)
+        now = time.monotonic()
+        self._track_idle_raise(plan.idle_brows, now)
+        self._frame_brows = self._brows_for(plan, now)
         self._screen.fill(BG_COLOR)
         self._draw_rig(self._screen, plan)
         if plan.alpha < OPAQUE_ALPHA:
@@ -297,6 +395,17 @@ class RigRenderer(LayeredSpriteRenderer):
             return
         old_plan, new_plan = rig_old, rig_new
         self._note_mode(True, new_plan)
+        # Brauen gleiten mit dem Fortschritt (beide Pläne mit denselben Brauen),
+        # statt alte und neue Braue doppelt überblendet zu zeigen.
+        now = time.monotonic()
+        self._track_idle_raise(new_plan.idle_brows, now)
+        old_brows = self._brows_for(old_plan, now)
+        new_brows = self._brows_for(new_plan, now)
+        self._frame_brows = (
+            lerp_set(old_brows, new_brows, new_plan.alpha / OPAQUE_ALPHA)
+            if old_brows is not None and new_brows is not None
+            else None
+        )
         # Im Rig immer der volle Cross-Dissolve: MOUTH_ONLY würde einen
         # Bestands-Mund über das Rig legen.
         self._rig_blend_active = True
@@ -324,6 +433,7 @@ class RigRenderer(LayeredSpriteRenderer):
             self._head_angle,
             (plan.eye_left, plan.eye_right),
             plan.mouth,
+            brows=self._frame_brows,
         )
 
     def _note_mode(self, rig: bool, plan: RenderPlan) -> None:
@@ -352,3 +462,16 @@ def _next_index(current: int | None, count: int) -> int | None:
     if current is None:
         return 0
     return current + 1 if current + 1 < count else None
+
+
+def _apply_raise(
+    brows: BrowSet, side: str, target: BrowPose, strength: float
+) -> dict[str, BrowPose]:
+    """Zieht eine Braue mit ``strength`` zum Heber; ``max_dy`` bleibt der Basis."""
+    result = dict(brows)
+    if strength <= 0.0:
+        return result
+    base = brows[side]
+    lifted = base.lerp(target, strength)
+    result[side] = replace(lifted, max_dy=base.max_dy)
+    return result

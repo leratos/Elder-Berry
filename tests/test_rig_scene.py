@@ -1,11 +1,9 @@
 """Tests für RigScene/RigManifest – Saleria-V2-Kopf-Rig (M3, elder-berry#1657).
 
-Gegen die getrackten V2-Assets (Probe 14, Idle-Sprites 01 #1668,
-Emotionsgesichter 01 #1679) und ihre Sollbilder:
-- ``sollbilder/probe14/``: Ausschnitte 430x486 (Neutral, Blinzeln, Mund, Pony)
-- ``sollbilder/idle01/``: Vollfiguren 640x1280 (Seitenblick, Überraschung, Lächeln)
-- Manifest ``reference_frames``: Ausschnitte mit Augen-/Mund-Keys je Eintrag Ohne pygame (CI ohne
-``[avatar]``) werden die Bildtests übersprungen.
+Gegen die getrackten V2-Assets in ``assets_rig/saleria_v2`` (Stand
+Brauenprobe 03, #1694-#1696) und ihre 21 Sollbilder (Ausschnitte 430x486 auf
+Schwarz; je Eintrag Winkel, Augen, Mund und Brauen-Pose im Manifest). Ohne
+pygame (CI ohne ``[avatar]``) werden die Bildtests übersprungen.
 """
 
 from __future__ import annotations
@@ -16,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from elder_berry.avatar.rig_brows import BrowPose
 from elder_berry.avatar.rig_scene import (
     DEFAULT_RIG_DIR,
     RigAssetError,
@@ -28,23 +27,8 @@ CLOSED = ("eye_left_close", "eye_right_close")
 SIDE = ("eye_left_side_open", "eye_right_side_open")
 SURPRISE = ("eye_left_surprise_open", "eye_right_surprise_open")
 GLANCE_LEFT = ("eye_left_glance_left_open", "eye_right_glance_left_open")
+ANGRY = ("eye_left_angry_open", "eye_right_angry_open")
 NEUTRAL_MOUTH = "mouth_neutral_close"
-
-# Probe-14-Sollbilder (Ausschnitt 430x486): (Datei, Winkel, Augen, Mund, Pony).
-PROBE14_CASES = [
-    (f"{name}_{suffix}", angle, eyes, mouth, offset)
-    for angle, suffix in ((-10, "minus10"), (0, "null"), (10, "plus10"))
-    for name, eyes, mouth, offset in (
-        ("standard", OPEN, NEUTRAL_MOUTH, (0, 0)),
-        ("blinzeln_mund_pony", CLOSED, "mouth_open", (3, -1)),
-    )
-]
-# Idle-Zustände der Lieferung #1668 (Vollfiguren unter sollbilder/idle01/).
-IDLE_STATES = {
-    "side": (SIDE, NEUTRAL_MOUTH),
-    "surprise": (SURPRISE, "mouth_open"),
-    "smile": (OPEN, "mouth_friendly_open"),
-}
 
 # Die Sollbilder wurden mit diesem Build aufgenommen (START_HIER.md). Nur dort
 # wird Pixelgleichheit verlangt; andere Builds (z.B. pygame-ce auf dem RPi5)
@@ -65,7 +49,7 @@ def _manifest_json() -> dict:
 class TestManifest:
     def test_loads_contract_values(self) -> None:
         m = RigManifest.load(DEFAULT_RIG_DIR)
-        assert m.version == "saleria-v2-emotions-01"
+        assert m.version == "saleria-v2-brauenprobe-03"
         assert m.body_key == "relaxed"
         assert m.canvas == (887, 1774)
         assert m.view_rect == (228, 0, 430, 486)
@@ -84,7 +68,67 @@ class TestManifest:
             "mouth_friendly_open",
         )
         assert len(m.mouth_keys) == 12
-        assert len(m.layers) == 44
+        assert len(m.layers) == 45
+        assert m.brows is not None
+        assert m.brow_keys == ("brow_left", "brow_right")
+        assert m.brows.pivots == {"brow_left": (383, 164), "brow_right": (495, 164)}
+        assert set(m.brows.poses) >= {
+            "neutral",
+            "angry",
+            "sad",
+            "shy",
+            "surprise",
+            "brow_raise",
+        }
+        assert m.brows.poses["angry"]["brow_left"] == BrowPose(2, 8, 6, 11)
+
+    def test_every_configured_emotion_has_brow_pose(self) -> None:
+        from elder_berry.avatar.avatar_config_loader import (
+            DEFAULT_CONFIG_PATH,
+            load_avatar_config,
+        )
+
+        config = load_avatar_config(DEFAULT_CONFIG_PATH)
+        m = RigManifest.load(DEFAULT_RIG_DIR)
+        assert m.brows is not None
+        assert {e.value for e in config.emotions} <= set(m.brows.poses)
+        idle_brows = {a.brows for a in config.idle_actions if a.brows}
+        assert idle_brows == {"surprise", "brow_raise"}
+        assert idle_brows <= set(m.brows.poses)
+
+    def test_legacy_static_brows_without_brows_section(self, tmp_path: Path) -> None:
+        raw = _manifest_json()
+        del raw["brows"]
+        order = raw["head_back_to_front"]
+        order[order.index("brow_left")] = "brows_neutral"
+        order.remove("brow_right")
+        raw["layers"].append(
+            {
+                "key": "brows_neutral",
+                "path": "ebenen/brows_neutral.png",
+                "origin_xy": [365, 148],
+                "size_wh": [148, 36],
+                "sha256": "0" * 64,
+            }
+        )
+        (tmp_path / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
+        m = RigManifest.load(tmp_path)
+        assert m.brows is None
+        assert m.brow_keys == ("brows_neutral",)
+
+    def test_brows_without_neutral_pose_raises(self, tmp_path: Path) -> None:
+        raw = _manifest_json()
+        del raw["brows"]["poses"]["neutral"]
+        (tmp_path / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(RigAssetError, match="neutral"):
+            RigManifest.load(tmp_path)
+
+    def test_brow_layer_missing_raises(self, tmp_path: Path) -> None:
+        raw = _manifest_json()
+        raw["layers"] = [e for e in raw["layers"] if e["key"] != "brow_right"]
+        (tmp_path / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(RigAssetError, match="brow_right"):
+            RigManifest.load(tmp_path)
 
     def test_covers_every_configured_face_key(self) -> None:
         """Alle Augen-/Mund-Keys der getrackten Config (Emotionen, Idle,
@@ -120,7 +164,8 @@ class TestManifest:
             del raw[key]
         base = {k for pair in raw["eye_pairs_open_then_closed"] for k in pair}
         base |= set(raw["mouth_keys_in_preview_order"])
-        base |= {"hair_back", "bald_head_clean", "brows_neutral", "hair_front"}
+        base |= {"hair_back", "bald_head_clean", "brow_left", "brow_right"}
+        base.add("hair_front")
         raw["head_back_to_front"] = [k for k in raw["head_back_to_front"] if k in base]
         (tmp_path / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
         m = RigManifest.load(tmp_path)
@@ -230,65 +275,109 @@ def _assert_matches(pg, actual: bytes, expected: bytes) -> None:
         assert delta <= FOREIGN_BUILD_TOLERANCE
 
 
-IDLE01_CASES = [
-    (state, angle, f"sollbilder/idle01/{state}_{suffix}.png")
-    for state in IDLE_STATES
-    for angle, suffix in ((-10, "minus10"), (0, "null"), (10, "plus10"))
-]
-
-
 def _manifest_cases() -> list[dict]:
     return _manifest_json()["reference_frames"]
 
 
 class TestReferenceFrames:
-    @pytest.mark.parametrize("case", PROBE14_CASES, ids=lambda c: c[0])
-    def test_probe14_view(self, pg, native, case) -> None:
-        name, angle, eyes, mouth, offset = case
-        view = native.render_view(angle, eyes, mouth, offset)
-        expected = pg.image.load(
-            str(DEFAULT_RIG_DIR / "sollbilder/probe14" / f"{name}.png")
-        )
-        _assert_matches(pg, _rgb(pg, _flat(pg, view)), _rgb(pg, expected))
-
-    def test_thirty_manifest_reference_frames(self) -> None:
+    def test_twentyone_manifest_reference_frames(self) -> None:
         cases = _manifest_cases()
-        assert len(cases) == 30
+        assert len(cases) == 21
         assert all((DEFAULT_RIG_DIR / c["path"]).exists() for c in cases)
 
     @pytest.mark.parametrize(
         "case", _manifest_cases(), ids=lambda c: Path(c["path"]).stem
     )
     def test_manifest_view(self, pg, native, case) -> None:
-        """Ausschnitt 430x486 auf Schwarz mit Augen/Mund aus dem Manifest."""
-        view = native.render_view(case["angle_deg"], tuple(case["eyes"]), case["mouth"])
+        """Ausschnitt 430x486 auf Schwarz mit Augen/Mund/Brauen aus dem Manifest."""
+        brows = native.manifest.brows.pose(case["brow_pose"])
+        view = native.render_view(
+            case["angle_deg"], tuple(case["eyes"]), case["mouth"], brows=brows
+        )
         expected = pg.image.load(str(DEFAULT_RIG_DIR / case["path"]))
         _assert_matches(pg, _rgb(pg, _flat(pg, view)), _rgb(pg, expected))
 
-    @pytest.mark.parametrize("case", IDLE01_CASES, ids=lambda c: Path(c[2]).stem)
-    def test_idle01_full_figure(self, pg, native, case) -> None:
-        """Wie pruefen.py (#1668): native Vollfigur auf Schwarz, dann 640x1280."""
-        state, angle, path = case
-        eyes, mouth = IDLE_STATES[state]
-        frame = pg.Surface(native.size, depth=32)
-        frame.fill((0, 0, 0))
-        native.draw(frame, (0, 0), angle, eyes, mouth)
-        actual = pg.transform.smoothscale(frame, (640, 1280))
-        expected = pg.image.load(str(DEFAULT_RIG_DIR / path))
-        _assert_matches(pg, _rgb(pg, actual), _rgb(pg, expected))
 
-    @pytest.mark.parametrize("case", IDLE01_CASES, ids=lambda c: Path(c[2]).stem)
-    def test_idle01_scaled_path_close(self, pg, scaled, case) -> None:
-        """Der Displaypfad (Skalierung pro Ebene) bleibt nahe am Sollbild."""
-        state, angle, path = case
-        eyes, mouth = IDLE_STATES[state]
-        frame = pg.Surface((640, 1280), depth=32)
-        frame.fill((0, 0, 0))
-        scaled.draw(frame, (0, 0), angle, eyes, mouth)
-        expected = _rgb(pg, pg.image.load(str(DEFAULT_RIG_DIR / path)))
-        diffs = [abs(a - b) for a, b in zip(_rgb(pg, frame), expected, strict=True)]
-        assert sum(diffs) / len(diffs) < 0.25
-        assert sum(d > 20 for d in diffs) < 0.0005 * len(diffs)
+class TestBrows:
+    def _view(self, pg, native, pose, angle=0, eyes=OPEN):
+        brows = native.manifest.brows.pose(pose) if isinstance(pose, str) else pose
+        return _rgb(pg, native.render_view(angle, eyes, NEUTRAL_MOUTH, brows=brows))
+
+    def test_none_means_neutral_pose(self, pg, native) -> None:
+        assert _rgb(pg, native.render_view(5, OPEN, NEUTRAL_MOUTH)) == self._view(
+            pg, native, "neutral", angle=5
+        )
+
+    def test_every_pose_differs_from_neutral(self, pg, native) -> None:
+        neutral = self._view(pg, native, "neutral")
+        for name in native.manifest.brows.poses:
+            if name != "neutral":
+                assert self._view(pg, native, name) != neutral, name
+
+    def test_return_to_neutral_is_identical(self, pg, native) -> None:
+        start = self._view(pg, native, "neutral", angle=10)
+        for name in ("angry", "brow_raise", "sad"):
+            self._view(pg, native, name, angle=10)
+        assert self._view(pg, native, "neutral", angle=10) == start
+
+    def test_interpolation_lies_between(self, pg, native) -> None:
+        from elder_berry.avatar.rig_brows import lerp_set
+
+        spec = native.manifest.brows
+        half = lerp_set(spec.pose("neutral"), spec.pose("angry"), 0.5)
+        mid = self._view(pg, native, half, eyes=ANGRY)
+        assert mid != self._view(pg, native, "neutral", eyes=ANGRY)
+        assert mid != self._view(pg, native, "angry", eyes=ANGRY)
+
+    def test_max_dy_limits_downward_offset(self, pg, native) -> None:
+        spec = native.manifest.brows
+        capped = {
+            k: BrowPose(0, 50, 0, p.max_dy) for k, p in spec.pose("neutral").items()
+        }
+        at_limit = {
+            k: BrowPose(0, p.max_dy, 0, p.max_dy)
+            for k, p in spec.pose("neutral").items()
+        }
+        assert self._view(pg, native, capped) == self._view(pg, native, at_limit)
+
+    def test_brows_only_change_head_region(self, pg, native) -> None:
+        """Brauen bewegen sich in der Kopfgruppe; Körper/Kragen bleiben gleich."""
+        a = native.render_view(0, OPEN, NEUTRAL_MOUTH, brows=None)
+        b = native.render_view(
+            0, OPEN, NEUTRAL_MOUTH, brows=native.manifest.brows.pose("surprise")
+        )
+        hx, hy, hw, hh = native.manifest.head_rect
+        vx, vy, _, _ = native.view_rect
+        for surface in (a, b):
+            surface.fill((0, 0, 0, 0), (hx - vx, hy - vy, hw, hh))
+        assert _rgb(pg, a) == _rgb(pg, b)
+
+    def test_scaled_brows_close_to_downscaled_native(self, pg, native, scaled) -> None:
+        for name, angle in (("angry", -10), ("brow_raise", 10), ("sad", 0)):
+            big = pg.Surface(native.size, depth=32)
+            big.fill((0, 0, 0))
+            native.draw(
+                big,
+                (0, 0),
+                angle,
+                ANGRY,
+                NEUTRAL_MOUTH,
+                brows=native.manifest.brows.pose(name),
+            )
+            expected = _rgb(pg, pg.transform.smoothscale(big, (640, 1280)))
+            small = pg.Surface((640, 1280), depth=32)
+            small.fill((0, 0, 0))
+            scaled.draw(
+                small,
+                (0, 0),
+                angle,
+                ANGRY,
+                NEUTRAL_MOUTH,
+                brows=scaled.manifest.brows.pose(name),
+            )
+            diffs = [abs(a - b) for a, b in zip(_rgb(pg, small), expected, strict=True)]
+            assert sum(diffs) / len(diffs) < 0.25, name
+            assert sum(d > 20 for d in diffs) < 0.0005 * len(diffs), name
 
 
 class TestMotion:

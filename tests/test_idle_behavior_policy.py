@@ -317,3 +317,35 @@ class TestFrameOverrides:
         ov = policy.frame_overrides(3.0, m, is_speaking=True)
         assert ov.blink_eyes == BLINK_EYES
         assert ov.idle_eyes is None  # Idle beim Sprechen unterdrückt
+
+
+# ---------------------------------------------------------------------------
+# Brauen-Pose einer Idle-Aktion (V2-Rig, elder-berry#1696)
+# ---------------------------------------------------------------------------
+
+
+class TestIdleBrows:
+    def test_brow_only_action_passes_brows(self):
+        raise_action = IdleAction("brow_raise", None, None, None, brows="brow_raise")
+        policy = _policy(idle_actions=(raise_action,), can_blink={})
+        m = Emotion.NEUTRAL
+        policy.frame_overrides(0.0, m, is_speaking=False)  # plant Idle @5.0
+        ov = policy.frame_overrides(5.0, m, is_speaking=False)
+        assert ov.idle_brows == "brow_raise"
+        assert ov.idle_eyes is None
+        assert ov.idle_mouth is None
+
+    def test_brow_only_action_passes_component_guard(self):
+        """Ohne Augen/Mund prüft der Guard nichts – die Aktion bleibt wählbar."""
+        raise_action = IdleAction("brow_raise", None, None, None, brows="brow_raise")
+        policy = _policy(idle_actions=(raise_action,), can_blink={}, available=set())
+        policy.frame_overrides(0.0, Emotion.NEUTRAL, is_speaking=False)
+        ov = policy.frame_overrides(5.0, Emotion.NEUTRAL, is_speaking=False)
+        assert ov.idle_brows == "brow_raise"
+
+    def test_action_without_brows_and_speaking_have_none(self):
+        policy = _policy(idle_actions=(_GLANCE,), can_blink={})
+        m = Emotion.NEUTRAL
+        policy.frame_overrides(0.0, m, is_speaking=False)
+        assert policy.frame_overrides(5.0, m, is_speaking=False).idle_brows is None
+        assert policy.frame_overrides(5.5, m, is_speaking=True).idle_brows is None

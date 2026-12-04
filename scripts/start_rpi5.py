@@ -139,6 +139,7 @@ def parse_args() -> argparse.Namespace:
             "mit V2-Ebenen zeichnet der RigRenderer mit Kopfneigung "
             "(Sinus-Automatik; im Fenster Pfeiltasten links/rechts, 0, A), alles andere "
             "der bisherige Renderer. Testtasten: E Augenpaar, M Mund, "
+            "B Brauen-Pose, R/L Braue rechts/links kurz heben, "
             "X zurueck auf Automatik. Default aus."
         ),
     )

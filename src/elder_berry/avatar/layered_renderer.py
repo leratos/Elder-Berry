@@ -67,6 +67,8 @@ class _FrameOverrides:
     speaking_mouth: str | None
     idle_mouth: str | None
     breath_y: int
+    idle_brows: str | None = None
+
 
 DEFAULT_ASSETS_DIR = Path(__file__).parent / "assets"
 WINDOW_TITLE = "Elder-Berry – Saleria Berry"
@@ -269,6 +271,9 @@ class LayeredSpriteRenderer(AvatarRenderer):
             self._idle_actions_config = [
                 (a.name, a.eye_left, a.eye_right, a.mouth) for a in config.idle_actions
             ]
+            self._idle_brows_config: dict[str, str] = {
+                a.name: a.brows for a in config.idle_actions if a.brows
+            }
             logger.info(
                 "Avatar-Config aus YAML geladen (%d Emotionen)", len(self._emotion_map)
             )
@@ -282,6 +287,7 @@ class LayeredSpriteRenderer(AvatarRenderer):
             self._breathing_speed = BREATH_SPEED
             self._breathing_amplitude = BREATH_AMPLITUDE
             self._idle_actions_config = self._IDLE_ACTIONS
+            self._idle_brows_config = {}
             logger.info("Avatar-Config: hardcoded Defaults (YAML nicht verfügbar)")
 
     def _load_components(self) -> None:
@@ -408,6 +414,15 @@ class LayeredSpriteRenderer(AvatarRenderer):
         """
         return self._idle_actions_config
 
+    @property
+    def idle_action_brows(self) -> dict[str, str]:
+        """Brauen-Pose je Idle-Aktion (``brows`` in der YAML, #1696).
+
+        Nur der RigRenderer zeichnet Brauen; der Bestand reicht sie lediglich
+        an die IdleBehaviorPolicy weiter.
+        """
+        return dict(self._idle_brows_config)
+
     def update(
         self,
         transition: TransitionState | None = None,
@@ -508,6 +523,7 @@ class LayeredSpriteRenderer(AvatarRenderer):
             speaking_mouth=mouth_override,
             idle_mouth=ov.idle_mouth,
             breath_y=breath_y,
+            idle_brows=ov.idle_brows,
         )
 
     def _build_plan(
@@ -522,8 +538,10 @@ class LayeredSpriteRenderer(AvatarRenderer):
         blink>idle>Emotion, Mund speaking>idle>Emotion. Idle/Blink stammen aus
         ``idle_blink`` (IdleBehaviorPolicy, 83.6).
         """
-        layers = self._emotion_map.get(self._current_emotion)
+        emotion = self._current_emotion
+        layers = self._emotion_map.get(emotion)
         if layers is None:
+            emotion = Emotion.NEUTRAL
             layers = self._emotion_map[Emotion.NEUTRAL]
 
         ov = self._resolve_overrides(now, speaking_mouth, idle_blink)
@@ -534,6 +552,8 @@ class LayeredSpriteRenderer(AvatarRenderer):
             speaking_mouth=ov.speaking_mouth,
             idle_mouth=ov.idle_mouth,
             y_offset=ov.breath_y,
+            brow_pose=emotion.value,
+            idle_brows=ov.idle_brows,
         )
 
     def render(self, plan: RenderPlan) -> None:
@@ -632,6 +652,7 @@ class LayeredSpriteRenderer(AvatarRenderer):
             idle_mouth=ov.idle_mouth,
             alpha=alpha,
             y_offset=ov.breath_y,
+            idle_brows=ov.idle_brows,
         )
 
     def _blit_plan_to(self, target: "pygame.Surface", plan: RenderPlan) -> None:

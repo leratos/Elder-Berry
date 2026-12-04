@@ -1,6 +1,6 @@
 {
-  "version": "saleria-v2-emotions-01",
-  "ora_sha256": "4bd9f32ff4cee54115e8abe3fef24c34cc6d663738d06616944db76af3fbe8b6",
+  "version": "saleria-v2-brauenprobe-03",
+  "ora_sha256": "e8ee5f0903f774b5ec22bcc402f3242dad54944cf37a1868138d2972367dcfdc",
   "canvas_wh": [
     887,
     1774
@@ -15,7 +15,8 @@
     "eye_right_close",
     "eye_left_close",
     "mouth_neutral_close",
-    "brows_neutral",
+    "brow_left",
+    "brow_right",
     "eye_right_open",
     "eye_left_open",
     "eye_left_side_open",
@@ -209,27 +210,6 @@
       "head_origin_xy": [
         147,
         163
-      ]
-    },
-    {
-      "key": "brows_neutral",
-      "group": "head",
-      "name_in_ora": "Augenbrauen · neutral",
-      "ora_path": "data/brows_neutral.png",
-      "path": "ebenen/brows_neutral.png",
-      "origin_xy": [
-        365,
-        148
-      ],
-      "size_wh": [
-        148,
-        36
-      ],
-      "neutral_visible": true,
-      "sha256": "2cd4a92a9e7a8dbf0634bd9fe41288f951175bebba1cedf5981fedfe168c7efe",
-      "head_origin_xy": [
-        71,
-        148
       ]
     },
     {
@@ -945,6 +925,48 @@
       ],
       "neutral_visible": false,
       "sha256": "f07aaf1709258bfe1ab8f32419d300fc4ada13e919d2c8aa7fe3e7cd50f3ff61"
+    },
+    {
+      "key": "brow_left",
+      "group": "head",
+      "name_in_ora": "brow_left",
+      "ora_path": "data/brow_left.png",
+      "path": "ebenen/brow_left.png",
+      "origin_xy": [
+        374,
+        160
+      ],
+      "head_origin_xy": [
+        80,
+        160
+      ],
+      "size_wh": [
+        59,
+        23
+      ],
+      "neutral_visible": true,
+      "sha256": "6ba0562e2557e64c0cb6e6678b9886b66d6124f2e45cfae5d4ec281531dc6dd8"
+    },
+    {
+      "key": "brow_right",
+      "group": "head",
+      "name_in_ora": "brow_right",
+      "ora_path": "data/brow_right.png",
+      "path": "ebenen/brow_right.png",
+      "origin_xy": [
+        449,
+        160
+      ],
+      "head_origin_xy": [
+        155,
+        160
+      ],
+      "size_wh": [
+        55,
+        24
+      ],
+      "neutral_visible": true,
+      "sha256": "3088cfd2229e0fcb711ba7b0c68e4b962686aa282f514f5baa30685bfd4689a8"
     }
   ],
   "preview_rect_xywh": [
@@ -997,298 +1019,220 @@
   ],
   "reference_frames": [
     {
+      "path": "sollbilder/neutral_minus10.png",
       "angle_deg": -10,
       "eyes": [
-        "eye_left_glance_left_open",
-        "eye_right_glance_left_open"
+        "eye_left_open",
+        "eye_right_open"
       ],
       "mouth": "mouth_neutral_close",
-      "path": "sollbilder/glance_left_minus10.png"
+      "brow_pose": "neutral"
     },
     {
+      "path": "sollbilder/neutral_null.png",
       "angle_deg": 0,
       "eyes": [
-        "eye_left_glance_left_open",
-        "eye_right_glance_left_open"
+        "eye_left_open",
+        "eye_right_open"
       ],
       "mouth": "mouth_neutral_close",
-      "path": "sollbilder/glance_left_null.png"
+      "brow_pose": "neutral"
     },
     {
+      "path": "sollbilder/neutral_plus10.png",
       "angle_deg": 10,
       "eyes": [
-        "eye_left_glance_left_open",
-        "eye_right_glance_left_open"
+        "eye_left_open",
+        "eye_right_open"
       ],
       "mouth": "mouth_neutral_close",
-      "path": "sollbilder/glance_left_plus10.png"
+      "brow_pose": "neutral"
     },
     {
+      "path": "sollbilder/surprise_minus10.png",
       "angle_deg": -10,
       "eyes": [
-        "eye_left_cheerful_open",
-        "eye_right_cheerful_open"
+        "eye_left_surprise_open",
+        "eye_right_surprise_open"
       ],
-      "mouth": "mouth_friendly_open",
-      "path": "sollbilder/cheerful_minus10.png"
+      "mouth": "mouth_open",
+      "brow_pose": "surprise"
     },
     {
+      "path": "sollbilder/surprise_null.png",
       "angle_deg": 0,
       "eyes": [
-        "eye_left_cheerful_open",
-        "eye_right_cheerful_open"
+        "eye_left_surprise_open",
+        "eye_right_surprise_open"
       ],
-      "mouth": "mouth_friendly_open",
-      "path": "sollbilder/cheerful_null.png"
+      "mouth": "mouth_open",
+      "brow_pose": "surprise"
     },
     {
+      "path": "sollbilder/surprise_plus10.png",
       "angle_deg": 10,
       "eyes": [
-        "eye_left_cheerful_open",
-        "eye_right_cheerful_open"
+        "eye_left_surprise_open",
+        "eye_right_surprise_open"
       ],
-      "mouth": "mouth_friendly_open",
-      "path": "sollbilder/cheerful_plus10.png"
+      "mouth": "mouth_open",
+      "brow_pose": "surprise"
     },
     {
+      "path": "sollbilder/brow_raise_minus10.png",
+      "angle_deg": -10,
+      "eyes": [
+        "eye_left_open",
+        "eye_right_open"
+      ],
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "brow_raise"
+    },
+    {
+      "path": "sollbilder/brow_raise_null.png",
+      "angle_deg": 0,
+      "eyes": [
+        "eye_left_open",
+        "eye_right_open"
+      ],
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "brow_raise"
+    },
+    {
+      "path": "sollbilder/brow_raise_plus10.png",
+      "angle_deg": 10,
+      "eyes": [
+        "eye_left_open",
+        "eye_right_open"
+      ],
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "brow_raise"
+    },
+    {
+      "path": "sollbilder/angry_minus10.png",
       "angle_deg": -10,
       "eyes": [
         "eye_left_angry_open",
         "eye_right_angry_open"
       ],
       "mouth": "mouth_angry_open",
-      "path": "sollbilder/angry_minus10.png"
+      "brow_pose": "angry"
     },
     {
+      "path": "sollbilder/angry_null.png",
       "angle_deg": 0,
       "eyes": [
         "eye_left_angry_open",
         "eye_right_angry_open"
       ],
       "mouth": "mouth_angry_open",
-      "path": "sollbilder/angry_null.png"
+      "brow_pose": "angry"
     },
     {
+      "path": "sollbilder/angry_plus10.png",
       "angle_deg": 10,
       "eyes": [
         "eye_left_angry_open",
         "eye_right_angry_open"
       ],
       "mouth": "mouth_angry_open",
-      "path": "sollbilder/angry_plus10.png"
+      "brow_pose": "angry"
     },
     {
-      "angle_deg": -10,
-      "eyes": [
-        "eye_left_side_open",
-        "eye_right_side_open"
-      ],
-      "mouth": "mouth_smirk_open",
-      "path": "sollbilder/sarcastic_minus10.png"
-    },
-    {
-      "angle_deg": 0,
-      "eyes": [
-        "eye_left_side_open",
-        "eye_right_side_open"
-      ],
-      "mouth": "mouth_smirk_open",
-      "path": "sollbilder/sarcastic_null.png"
-    },
-    {
-      "angle_deg": 10,
-      "eyes": [
-        "eye_left_side_open",
-        "eye_right_side_open"
-      ],
-      "mouth": "mouth_smirk_open",
-      "path": "sollbilder/sarcastic_plus10.png"
-    },
-    {
-      "angle_deg": -10,
-      "eyes": [
-        "eye_left_confident_open",
-        "eye_right_confident_open"
-      ],
-      "mouth": "mouth_grin",
-      "path": "sollbilder/motivated_minus10.png"
-    },
-    {
-      "angle_deg": 0,
-      "eyes": [
-        "eye_left_confident_open",
-        "eye_right_confident_open"
-      ],
-      "mouth": "mouth_grin",
-      "path": "sollbilder/motivated_null.png"
-    },
-    {
-      "angle_deg": 10,
-      "eyes": [
-        "eye_left_confident_open",
-        "eye_right_confident_open"
-      ],
-      "mouth": "mouth_grin",
-      "path": "sollbilder/motivated_plus10.png"
-    },
-    {
-      "angle_deg": -10,
-      "eyes": [
-        "eye_left_side_open",
-        "eye_right_side_open"
-      ],
-      "mouth": "mouth_think_close",
-      "path": "sollbilder/thoughtful_minus10.png"
-    },
-    {
-      "angle_deg": 0,
-      "eyes": [
-        "eye_left_side_open",
-        "eye_right_side_open"
-      ],
-      "mouth": "mouth_think_close",
-      "path": "sollbilder/thoughtful_null.png"
-    },
-    {
-      "angle_deg": 10,
-      "eyes": [
-        "eye_left_side_open",
-        "eye_right_side_open"
-      ],
-      "mouth": "mouth_think_close",
-      "path": "sollbilder/thoughtful_plus10.png"
-    },
-    {
-      "angle_deg": -10,
-      "eyes": [
-        "eye_left_tired_open",
-        "eye_right_tired_open"
-      ],
-      "mouth": "mouth_halfopen",
-      "path": "sollbilder/whisper_minus10.png"
-    },
-    {
-      "angle_deg": 0,
-      "eyes": [
-        "eye_left_tired_open",
-        "eye_right_tired_open"
-      ],
-      "mouth": "mouth_halfopen",
-      "path": "sollbilder/whisper_null.png"
-    },
-    {
-      "angle_deg": 10,
-      "eyes": [
-        "eye_left_tired_open",
-        "eye_right_tired_open"
-      ],
-      "mouth": "mouth_halfopen",
-      "path": "sollbilder/whisper_plus10.png"
-    },
-    {
-      "angle_deg": -10,
-      "eyes": [
-        "eye_left_shy_open",
-        "eye_right_shy_open"
-      ],
-      "mouth": "mouth_shy_close",
-      "path": "sollbilder/shy_minus10.png"
-    },
-    {
-      "angle_deg": 0,
-      "eyes": [
-        "eye_left_shy_open",
-        "eye_right_shy_open"
-      ],
-      "mouth": "mouth_shy_close",
-      "path": "sollbilder/shy_null.png"
-    },
-    {
-      "angle_deg": 10,
-      "eyes": [
-        "eye_left_shy_open",
-        "eye_right_shy_open"
-      ],
-      "mouth": "mouth_shy_close",
-      "path": "sollbilder/shy_plus10.png"
-    },
-    {
-      "angle_deg": -10,
-      "eyes": [
-        "eye_left_tired_open",
-        "eye_right_tired_open"
-      ],
-      "mouth": "mouth_pout",
-      "path": "sollbilder/depressed_minus10.png"
-    },
-    {
-      "angle_deg": 0,
-      "eyes": [
-        "eye_left_tired_open",
-        "eye_right_tired_open"
-      ],
-      "mouth": "mouth_pout",
-      "path": "sollbilder/depressed_null.png"
-    },
-    {
-      "angle_deg": 10,
-      "eyes": [
-        "eye_left_tired_open",
-        "eye_right_tired_open"
-      ],
-      "mouth": "mouth_pout",
-      "path": "sollbilder/depressed_plus10.png"
-    },
-    {
+      "path": "sollbilder/sad_minus10.png",
       "angle_deg": -10,
       "eyes": [
         "eye_left_sad_open",
         "eye_right_sad_open"
       ],
       "mouth": "mouth_pout",
-      "path": "sollbilder/sad_minus10.png"
+      "brow_pose": "sad"
     },
     {
+      "path": "sollbilder/sad_null.png",
       "angle_deg": 0,
       "eyes": [
         "eye_left_sad_open",
         "eye_right_sad_open"
       ],
       "mouth": "mouth_pout",
-      "path": "sollbilder/sad_null.png"
+      "brow_pose": "sad"
     },
     {
+      "path": "sollbilder/sad_plus10.png",
       "angle_deg": 10,
       "eyes": [
         "eye_left_sad_open",
         "eye_right_sad_open"
       ],
       "mouth": "mouth_pout",
-      "path": "sollbilder/sad_plus10.png"
+      "brow_pose": "sad"
+    },
+    {
+      "path": "sollbilder/shy_minus10.png",
+      "angle_deg": -10,
+      "eyes": [
+        "eye_left_shy_open",
+        "eye_right_shy_open"
+      ],
+      "mouth": "mouth_shy_close",
+      "brow_pose": "shy"
+    },
+    {
+      "path": "sollbilder/shy_null.png",
+      "angle_deg": 0,
+      "eyes": [
+        "eye_left_shy_open",
+        "eye_right_shy_open"
+      ],
+      "mouth": "mouth_shy_close",
+      "brow_pose": "shy"
+    },
+    {
+      "path": "sollbilder/shy_plus10.png",
+      "angle_deg": 10,
+      "eyes": [
+        "eye_left_shy_open",
+        "eye_right_shy_open"
+      ],
+      "mouth": "mouth_shy_close",
+      "brow_pose": "shy"
+    },
+    {
+      "path": "sollbilder/depressed_minus10.png",
+      "angle_deg": -10,
+      "eyes": [
+        "eye_left_tired_open",
+        "eye_right_tired_open"
+      ],
+      "mouth": "mouth_pout",
+      "brow_pose": "depressed"
+    },
+    {
+      "path": "sollbilder/depressed_null.png",
+      "angle_deg": 0,
+      "eyes": [
+        "eye_left_tired_open",
+        "eye_right_tired_open"
+      ],
+      "mouth": "mouth_pout",
+      "brow_pose": "depressed"
+    },
+    {
+      "path": "sollbilder/depressed_plus10.png",
+      "angle_deg": 10,
+      "eyes": [
+        "eye_left_tired_open",
+        "eye_right_tired_open"
+      ],
+      "mouth": "mouth_pout",
+      "brow_pose": "depressed"
     }
   ],
   "body_key": "relaxed",
   "added_layer_keys": [
-    "eye_left_glance_left_open",
-    "eye_right_glance_left_open",
-    "eye_left_cheerful_open",
-    "eye_right_cheerful_open",
-    "eye_left_angry_open",
-    "eye_right_angry_open",
-    "eye_left_confident_open",
-    "eye_right_confident_open",
-    "eye_left_tired_open",
-    "eye_right_tired_open",
-    "eye_left_shy_open",
-    "eye_right_shy_open",
-    "eye_left_sad_open",
-    "eye_right_sad_open",
-    "mouth_angry_open",
-    "mouth_grin",
-    "mouth_shy_close",
-    "mouth_pout",
-    "mouth_smirk_open",
-    "mouth_think_close"
+    "brow_left",
+    "brow_right"
   ],
   "idle_eye_pairs": {
     "side": [
@@ -1365,7 +1309,8 @@
         "eye_left_open",
         "eye_right_open"
       ],
-      "mouth": "mouth_neutral_close"
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "neutral"
     },
     {
       "name": "glance_left",
@@ -1374,7 +1319,8 @@
         "eye_left_glance_left_open",
         "eye_right_glance_left_open"
       ],
-      "mouth": "mouth_neutral_close"
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "neutral"
     },
     {
       "name": "glance_right",
@@ -1383,7 +1329,8 @@
         "eye_left_side_open",
         "eye_right_side_open"
       ],
-      "mouth": "mouth_neutral_close"
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "neutral"
     },
     {
       "name": "surprise",
@@ -1392,7 +1339,8 @@
         "eye_left_surprise_open",
         "eye_right_surprise_open"
       ],
-      "mouth": "mouth_open"
+      "mouth": "mouth_open",
+      "brow_pose": "surprise"
     },
     {
       "name": "smile",
@@ -1401,7 +1349,8 @@
         "eye_left_open",
         "eye_right_open"
       ],
-      "mouth": "mouth_friendly_open"
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "neutral"
     },
     {
       "name": "cheerful",
@@ -1410,7 +1359,8 @@
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"
       ],
-      "mouth": "mouth_friendly_open"
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
     },
     {
       "name": "angry",
@@ -1419,7 +1369,8 @@
         "eye_left_angry_open",
         "eye_right_angry_open"
       ],
-      "mouth": "mouth_angry_open"
+      "mouth": "mouth_angry_open",
+      "brow_pose": "angry"
     },
     {
       "name": "sarcastic",
@@ -1428,7 +1379,8 @@
         "eye_left_side_open",
         "eye_right_side_open"
       ],
-      "mouth": "mouth_smirk_open"
+      "mouth": "mouth_smirk_open",
+      "brow_pose": "sarcastic"
     },
     {
       "name": "motivated",
@@ -1437,7 +1389,8 @@
         "eye_left_confident_open",
         "eye_right_confident_open"
       ],
-      "mouth": "mouth_grin"
+      "mouth": "mouth_grin",
+      "brow_pose": "motivated"
     },
     {
       "name": "thoughtful",
@@ -1446,7 +1399,8 @@
         "eye_left_side_open",
         "eye_right_side_open"
       ],
-      "mouth": "mouth_think_close"
+      "mouth": "mouth_think_close",
+      "brow_pose": "thoughtful"
     },
     {
       "name": "whisper",
@@ -1455,7 +1409,8 @@
         "eye_left_tired_open",
         "eye_right_tired_open"
       ],
-      "mouth": "mouth_halfopen"
+      "mouth": "mouth_halfopen",
+      "brow_pose": "whisper"
     },
     {
       "name": "shy",
@@ -1464,7 +1419,8 @@
         "eye_left_shy_open",
         "eye_right_shy_open"
       ],
-      "mouth": "mouth_shy_close"
+      "mouth": "mouth_shy_close",
+      "brow_pose": "shy"
     },
     {
       "name": "depressed",
@@ -1473,7 +1429,8 @@
         "eye_left_tired_open",
         "eye_right_tired_open"
       ],
-      "mouth": "mouth_pout"
+      "mouth": "mouth_pout",
+      "brow_pose": "depressed"
     },
     {
       "name": "sad",
@@ -1482,7 +1439,204 @@
         "eye_left_sad_open",
         "eye_right_sad_open"
       ],
-      "mouth": "mouth_pout"
+      "mouth": "mouth_pout",
+      "brow_pose": "sad"
+    },
+    {
+      "name": "brow_raise",
+      "label": "Rechte Braue hoch",
+      "eyes": [
+        "eye_left_open",
+        "eye_right_open"
+      ],
+      "mouth": "mouth_neutral_close",
+      "brow_pose": "brow_raise"
     }
-  ]
+  ],
+  "brows": {
+    "keys": [
+      "brow_left",
+      "brow_right"
+    ],
+    "pivots": {
+      "brow_left": [
+        383,
+        164
+      ],
+      "brow_right": [
+        495,
+        164
+      ]
+    },
+    "poses": {
+      "neutral": {
+        "brow_left": {
+          "dx": 0,
+          "dy": 0,
+          "angle": 0,
+          "max_dy": 4
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": 0,
+          "angle": 0,
+          "max_dy": 3
+        }
+      },
+      "cheerful": {
+        "brow_left": {
+          "dx": 0,
+          "dy": -3,
+          "angle": -2,
+          "max_dy": 6
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": -2,
+          "angle": 2,
+          "max_dy": 7
+        }
+      },
+      "angry": {
+        "brow_left": {
+          "dx": 2,
+          "dy": 8,
+          "angle": 6,
+          "max_dy": 11
+        },
+        "brow_right": {
+          "dx": -2,
+          "dy": 8,
+          "angle": -6,
+          "max_dy": 10
+        }
+      },
+      "sarcastic": {
+        "brow_left": {
+          "dx": 0,
+          "dy": -4,
+          "angle": -5,
+          "max_dy": 8
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": 0,
+          "angle": -1,
+          "max_dy": 5
+        }
+      },
+      "motivated": {
+        "brow_left": {
+          "dx": 0,
+          "dy": -2,
+          "angle": -3,
+          "max_dy": 9
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": -3,
+          "angle": 4,
+          "max_dy": 11
+        }
+      },
+      "thoughtful": {
+        "brow_left": {
+          "dx": 0,
+          "dy": -2,
+          "angle": -5,
+          "max_dy": 8
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": 0,
+          "angle": 2,
+          "max_dy": 7
+        }
+      },
+      "whisper": {
+        "brow_left": {
+          "dx": 0,
+          "dy": 0,
+          "angle": 0,
+          "max_dy": 8
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": -1,
+          "angle": 0,
+          "max_dy": 7
+        }
+      },
+      "shy": {
+        "brow_left": {
+          "dx": 0,
+          "dy": 3,
+          "angle": -4,
+          "max_dy": 10
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": 3,
+          "angle": 4,
+          "max_dy": 11
+        }
+      },
+      "depressed": {
+        "brow_left": {
+          "dx": 0,
+          "dy": 1,
+          "angle": -5,
+          "max_dy": 12
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": 1,
+          "angle": 5,
+          "max_dy": 11
+        }
+      },
+      "sad": {
+        "brow_left": {
+          "dx": 0,
+          "dy": 6,
+          "angle": -3,
+          "max_dy": 8
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": 6,
+          "angle": 3,
+          "max_dy": 8
+        }
+      },
+      "surprise": {
+        "brow_left": {
+          "dx": 0,
+          "dy": -6,
+          "angle": -4,
+          "max_dy": 4
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": -6,
+          "angle": 4,
+          "max_dy": 4
+        }
+      },
+      "brow_raise": {
+        "brow_left": {
+          "dx": 0,
+          "dy": 0,
+          "angle": 0,
+          "max_dy": 4
+        },
+        "brow_right": {
+          "dx": 0,
+          "dy": -8,
+          "angle": 6,
+          "max_dy": 6
+        }
+      }
+    }
+  }
 }
