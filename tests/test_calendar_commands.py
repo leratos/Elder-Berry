@@ -512,3 +512,20 @@ class TestUnknownCommand:
     def test_unknown(self, handler):
         result = handler.execute("unknown", "unknown")
         assert result.success is False
+
+
+# ---------------------------------------------------------------------------
+# #1644 R-E3: Ergebnisstatus statt Fehleralarm
+# ---------------------------------------------------------------------------
+
+
+def test_termin_search_missing_query_is_needs_input(handler):
+    result = handler.execute("termin_search", "suche termin")
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+def test_termin_search_no_hits_is_not_found(handler, calendar):
+    calendar.search_events.return_value = []
+    result = handler.execute("termin_search", "termin suche XYZ")
+    assert result.kind == "not_found"

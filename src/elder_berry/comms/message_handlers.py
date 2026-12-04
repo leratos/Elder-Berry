@@ -274,8 +274,18 @@ class BridgeMessageHandler(
                 self._chat_history.add(msg.sender, "assistant", history_content)
 
             # Fehlgeschlagene Commands loggen (nicht bei Fallthrough –
-            # das ist kein Fehler, sondern bewusste Delegation ans LLM)
-            if not result.success and not result.fallthrough:
+            # das ist kein Fehler, sondern bewusste Delegation ans LLM).
+            # #1644 R-E2: Nur echte Fehler (kind="error") auf ERROR und damit
+            # in den Matrix-Alarm. Rueckfragen, leere Suchen und Ablehnungen
+            # sind erwartbar -> INFO ohne Nutzertext.
+            if not result.success and not result.fallthrough and result.kind != "error":
+                logger.info(
+                    "Command '%s' ohne Ergebnis (%s)",
+                    command,
+                    result.kind,
+                    extra={"sender": msg.sender, "handler": f"command:{command}"},
+                )
+            elif not result.success and not result.fallthrough:
                 logger.error(
                     "Command '%s' fehlgeschlagen: %s",
                     command,

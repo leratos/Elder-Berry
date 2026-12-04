@@ -165,6 +165,8 @@ def test_lookup_empty_query_returns_hint(handler, cookbook):
     result = handler.execute("recipe_lookup", "rezept")
     assert result.success is False
     assert "Bitte ein Rezept" in (result.text or "")
+    # #1644 R-E3: Rueckfrage, kein Fehler -> kein Matrix-Alarm
+    assert result.kind == "needs_input"
 
 
 def test_lookup_search_error_degrades_to_draft_flow(

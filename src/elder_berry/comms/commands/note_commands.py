@@ -410,6 +410,7 @@ class NoteCommandHandler(CommandHandler):
                     "Text fehlt. Beispiel: notiz: Vermieter heißt Müller "
                     "oder notiz Einkauf: Milch kaufen"
                 ),
+                kind="needs_input",
             )
 
         content = match.group("content").strip()
@@ -446,6 +447,7 @@ class NoteCommandHandler(CommandHandler):
                 command="note_search",
                 success=False,
                 text="Suchbegriff fehlt. Beispiel: notizen suche Vermieter",
+                kind="needs_input",
             )
 
         query = match.group(1).strip()
@@ -459,6 +461,7 @@ class NoteCommandHandler(CommandHandler):
                 command="note_search",
                 success=True,
                 text=f"Keine Notizen gefunden für: '{query}'",
+                kind="not_found",
             )
 
         lines = [f"🔍 **{len(results)} Treffer** für '{query}':"]

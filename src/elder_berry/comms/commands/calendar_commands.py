@@ -440,6 +440,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_search",
                 success=False,
                 text="Suchbegriff fehlt. Beispiel: termin suche Zahnarzt",
+                kind="needs_input",
             )
 
         # Zwei alternative Gruppen im Pattern
@@ -451,6 +452,7 @@ class CalendarCommandHandler(CommandHandler):
                     command="termin_search",
                     success=True,
                     text=f"Keine Termine gefunden für '{query}'.",
+                    kind="not_found",
                 )
 
             self._last_events = events

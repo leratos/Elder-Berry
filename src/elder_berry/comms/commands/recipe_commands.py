@@ -360,6 +360,7 @@ class RecipeCommandHandler(CommandHandler):
                 command="recipe_lookup",
                 success=False,
                 text="Bitte ein Rezept nennen, z.B. 'rezept carbonara'.",
+                kind="needs_input",
             )
 
         try:

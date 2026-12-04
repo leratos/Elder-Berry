@@ -405,6 +405,7 @@ class MailCommandHandler(CommandHandler):
                 command="mail_search",
                 success=False,
                 text="Suchbegriff fehlt. Beispiel: mail suche Rechnung",
+                kind="needs_input",
             )
 
         # Drei alternative Gruppen im Pattern
@@ -416,6 +417,7 @@ class MailCommandHandler(CommandHandler):
                     command="mail_search",
                     success=True,
                     text=f"Keine Mails gefunden für '{query}'.",
+                    kind="not_found",
                 )
 
             self._last_mails = mails

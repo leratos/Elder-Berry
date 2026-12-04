@@ -328,6 +328,66 @@ class TestHandleRemoteCommand:
 
         run_async(_test())
 
+    @pytest.mark.parametrize("kind", ["needs_input", "not_found", "denied"])
+    def test_expected_failure_kinds_log_info_not_error(
+        self, handler, channel, remote_commands, caplog, kind
+    ):
+        """#1644 R-E2: Rueckfragen/leere Suchen/Ablehnungen sind keine
+        Fehler -> kein ERROR-Record (kein Matrix-Alarm), INFO ohne
+        Nutzertext."""
+        import logging
+
+        async def _test():
+            from elder_berry.comms.commands.base import CommandResult
+
+            remote_commands.execute.return_value = CommandResult(
+                command="recipe_lookup",
+                success=False,
+                text="Bitte ein Rezept nennen (Geheimtext)",
+                kind=kind,
+            )
+            msg = _make_msg("such mal Rezept")
+            with caplog.at_level(
+                logging.DEBUG, logger="elder_berry.comms.message_handlers"
+            ):
+                await handler.handle_remote_command(msg, "recipe_lookup")
+
+            # Nutzer bekommt die Rueckfrage wie bisher
+            channel.send_text.assert_called_once()
+            assert "Bitte ein Rezept nennen" in channel.send_text.call_args[0][1]
+            assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+            infos = [
+                r.getMessage() for r in caplog.records if r.levelno == logging.INFO
+            ]
+            assert any("recipe_lookup" in m and kind in m for m in infos)
+            assert not any("Geheimtext" in m for m in infos)
+
+        run_async(_test())
+
+    def test_error_kind_still_logs_error(
+        self, handler, channel, remote_commands, caplog
+    ):
+        """#1644 R-E2: Default kind='error' -> ERROR wie bisher."""
+        import logging
+
+        async def _test():
+            from elder_berry.comms.commands.base import CommandResult
+
+            result = CommandResult(command="harmony", success=False, text="Hub weg")
+            assert result.kind == "error"
+            remote_commands.execute.return_value = result
+            with caplog.at_level(
+                logging.DEBUG, logger="elder_berry.comms.message_handlers"
+            ):
+                await handler.handle_remote_command(_make_msg("tv an"), "harmony")
+
+            errors = [
+                r.getMessage() for r in caplog.records if r.levelno == logging.ERROR
+            ]
+            assert errors == ["Command 'harmony' fehlgeschlagen: Hub weg"]
+
+        run_async(_test())
+
     def test_command_error_logged(self, handler, channel, remote_commands):
         async def _test():
             from elder_berry.comms.commands.base import CommandResult

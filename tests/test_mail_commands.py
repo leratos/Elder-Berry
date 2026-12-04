@@ -445,3 +445,14 @@ class TestUnknownCommand:
     def test_unknown(self, handler):
         result = handler.execute("unknown", "unknown")
         assert result.success is False
+
+
+# ---------------------------------------------------------------------------
+# #1644 R-E3: Ergebnisstatus statt Fehleralarm
+# ---------------------------------------------------------------------------
+
+
+def test_mail_search_missing_query_is_needs_input(handler):
+    result = handler.execute("mail_search", "suche")
+    assert result.success is False
+    assert result.kind == "needs_input"
