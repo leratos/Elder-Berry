@@ -57,6 +57,21 @@ class TestSharedLogic:
         c = _contact("2000-02-29")
         assert next_birthday(c, date(2027, 2, 1)) == date(2027, 3, 1)
 
+    def test_feb_29_next_year_is_leap_year(self):
+        """PR #426 Codex P2: nach dem 01.03. eines Nicht-Schaltjahres ist
+        der naechste Geburtstag der 29.02. des Schaltjahres."""
+        c = _contact("2000-02-29")
+        assert next_birthday(c, date(2027, 12, 31)) == date(2028, 2, 29)
+        assert days_until_birthday(c, date(2027, 12, 31)) == 60
+
+    def test_feb_29_on_leap_year_and_after(self):
+        c = _contact("2000-02-29")
+        assert next_birthday(c, date(2028, 2, 29)) == date(2028, 2, 29)
+        assert next_birthday(c, date(2028, 3, 1)) == date(2029, 3, 1)
+
+    def test_invalid_birthday_returns_none(self):
+        assert next_birthday(_contact("1990-13-40"), date(2026, 1, 1)) is None
+
     @pytest.mark.parametrize(
         ("days", "text"), [(0, "heute"), (1, "morgen"), (5, "in 5 Tagen")]
     )

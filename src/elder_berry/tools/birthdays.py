@@ -14,23 +14,27 @@ if TYPE_CHECKING:
     from elder_berry.tools.contact_store import Contact, ContactStore
 
 
+def _birthday_in_year(mm_dd: str, year: int) -> date | None:
+    """Geburtstag ``MM-DD`` im Jahr ``year``; 29.02. in Nicht-Schaltjahren -> 01.03."""
+    try:
+        return date.fromisoformat(f"{year}-{mm_dd}")
+    except ValueError:
+        return date(year, 3, 1) if mm_dd == "02-29" else None
+
+
 def next_birthday(contact: Contact, today: date) -> date | None:
-    """Naechstes Geburtstagsdatum ab ``today`` (heute eingeschlossen)."""
+    """Naechstes Geburtstagsdatum ab ``today`` (heute eingeschlossen).
+
+    Das Folgejahr wird aus dem ORIGINAL-Monat/Tag neu gebildet, nicht aus
+    dem schon verschobenen Datum: ein 29.02. ist im Schaltjahr wieder der
+    29.02., nicht der 01.03. des Vorjahres (PR #426, Codex P2).
+    """
     if not contact.birthday:
         return None
     mm_dd = contact.birthday[-5:]
-    try:
-        upcoming = date.fromisoformat(f"{today.year}-{mm_dd}")
-    except ValueError:
-        # 29.02. ausserhalb eines Schaltjahres -> 01.03.
-        if mm_dd != "02-29":
-            return None
-        upcoming = date(today.year, 3, 1)
-    if upcoming < today:
-        try:
-            upcoming = upcoming.replace(year=today.year + 1)
-        except ValueError:
-            upcoming = date(today.year + 1, 3, 1)
+    upcoming = _birthday_in_year(mm_dd, today.year)
+    if upcoming is not None and upcoming < today:
+        upcoming = _birthday_in_year(mm_dd, today.year + 1)
     return upcoming
 
 

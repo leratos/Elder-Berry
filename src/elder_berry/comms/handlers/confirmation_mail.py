@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 from elder_berry.comms.handlers._confirmation_base import ConfirmationMixinBase
 
 if TYPE_CHECKING:
-    from elder_berry.comms.commands.mail_commands import MailCommandHandler
     from elder_berry.comms.message_channel import IncomingMessage
     from elder_berry.comms.pending_confirmation import PendingAction
 
@@ -32,10 +31,13 @@ class ConfirmationMailMixin(ConfirmationMixinBase):
         """#1644 M-E3: Nach "ja" auf die Rueckfrage einer leeren
         Absendersuche im ganzen Text suchen (ohne Praepositions-Bindung)."""
         self._p._pending.clear(msg.sender)
+        from elder_berry.comms.commands.mail_commands import MailCommandHandler
+
+        # Oeffentlicher Lookup statt des Backwards-Compat-Attributs ``_mail``
+        # (PR #426, Codex P1).
         rc = self._p._remote_commands
-        mail_handler: MailCommandHandler | None = (
-            getattr(rc, "_mail", None) if rc else None
-        )
+        handler = rc.get_handler("mail") if rc else None
+        mail_handler = handler if isinstance(handler, MailCommandHandler) else None
         if mail_handler is None:
             await self._p._channel.send_text(msg.room_id, "Mail-Suche nicht verfügbar.")
             return
