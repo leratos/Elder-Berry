@@ -44,7 +44,6 @@ from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
     FILLER_SUFFIX_RE,
-    FILLER_SUFFIXES,
     CommandHandler,
     CommandMatchCandidate,
     CommandResult,
@@ -151,11 +150,9 @@ _FILLER_PREFIXES: tuple[str, ...] = (
     "mal",
 )
 
-# Trailing Füllwörter (neutrale Hilfsverben, die nach einem Command folgen
-# können, ohne seine Bedeutung zu verändern). Konservativ gehalten.
-# Seit PR #426 in base.py (FILLER_SUFFIXES), damit lesende Handler wie die
-# Terminliste dieselbe Liste nutzen koennen (strip_filler_suffix).
-_FILLER_SUFFIXES: tuple[str, ...] = FILLER_SUFFIXES
+# Trailing Füllwörter: seit PR #426 als FILLER_SUFFIXES/FILLER_SUFFIX_RE in
+# commands/base.py, damit lesende Handler wie die Terminliste dieselbe Liste
+# nutzen koennen (strip_filler_suffix).
 
 # Vorkompilierter Regex: entfernt einen Füllwort-Prefix inkl. optionalem Komma.
 _FILLER_PREFIX_RE = re.compile(
