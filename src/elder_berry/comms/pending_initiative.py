@@ -102,6 +102,9 @@ SAFE_PROPOSABLE_COMMANDS = frozenset(
         "recurring_reminder",
         "contact_add",
         "contact_add_natural",
+        # #1661: rein lesend; Vorschlag "im ganzen Text suchen?" nach einer
+        # leeren Absendersuche (CommandResult.proposed_command).
+        "mail_search",
     }
 )
 

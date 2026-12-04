@@ -507,44 +507,45 @@ class TestHandlePendingConfirm:
 
         run_async(_test())
 
-    def test_mail_fulltext_confirm_runs_fulltext_search(
+    def test_proposed_command_becomes_initiative_not_confirmation(
         self, handler, channel, pending, remote_commands
     ):
-        """#1644 M-E3: "ja" auf "im ganzen Text suchen?" -> Volltextsuche
-        ohne Praepositions-Bindung, Treffer werden gesendet."""
+        """#1661: CommandResult.proposed_command -> PendingInitiative
+        (nicht blockierend), KEINE pending_confirmation."""
         from elder_berry.comms.commands.base import CommandResult
-        from elder_berry.comms.commands.mail_commands import (
-            MAIL_FULLTEXT_ACTION,
-            MailCommandHandler,
-        )
 
         async def _test():
-            mail_handler = MagicMock(spec=MailCommandHandler)
-            remote_commands.get_handler.side_effect = lambda name: (
-                mail_handler if name == "mail" else None
-            )
-            mail_handler.fulltext_search.return_value = CommandResult(
+            remote_commands.execute.return_value = CommandResult(
                 command="mail_search",
                 success=True,
-                text="Suche 'Amazon' (Betreff/Absender/Text) – ...: 6 Treffer:",
-                list_items=[{"id": "1"}],
-                list_type="mail_inbox",
+                text="Keine Mail von 'Amazon' ... Soll ich im ganzen Text suchen?",
+                proposed_command="mail suche Amazon",
+                kind="not_found",
             )
-            handler._maybe_register_command_list = MagicMock()
-            action = PendingAction(
-                action_type=MAIL_FULLTEXT_ACTION,
-                description="?",
-                data={"query": "Amazon"},
+            msg = _make_msg("such mal die Mail von Amazon")
+            await handler.handle_remote_command(msg, "mail_search")
+
+            channel.send_text.assert_called_once()
+            pending.set.assert_not_called()
+            initiative = handler._pending_initiative.get(msg.sender)
+            assert initiative is not None
+            assert initiative.proposed_command == "mail suche Amazon"
+            assert "im ganzen Text" in initiative.question
+
+        run_async(_test())
+
+    def test_without_proposed_command_no_initiative(
+        self, handler, channel, remote_commands
+    ):
+        from elder_berry.comms.commands.base import CommandResult
+
+        async def _test():
+            remote_commands.execute.return_value = CommandResult(
+                command="mail_search", success=True, text="3 Treffer"
             )
-            msg = _make_msg("ja")
-
-            await handler.handle_pending_confirm(msg, action)
-
-            pending.clear.assert_called_once()
-            mail_handler.fulltext_search.assert_called_once_with("Amazon")
-            handler._maybe_register_command_list.assert_called_once()
-            sent = channel.send_text.call_args[0][1]
-            assert sent.startswith("Suche 'Amazon'")
+            msg = _make_msg("suche mails von Lisa")
+            await handler.handle_remote_command(msg, "mail_search")
+            assert handler._pending_initiative.get(msg.sender) is None
 
         run_async(_test())
 
