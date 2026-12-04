@@ -27,7 +27,8 @@ Augenpaar, ``M`` einen festen Mund, ``B`` eine feste Brauen-Pose aus dem
 Manifest durch, ``X`` gibt alles wieder an Emotion/Blink/Idle/Lip-Sync zurück.
 ``R``/``L`` heben kurz die rechte/linke Braue. Der feste Ausdruck gilt nur für
 Zustände, die das Rig zeichnet; andere Emotionen zeigt weiter der Bestand.
-``render_to_file`` (Selfie) bleibt beim Bestandspfad.
+``render_to_file`` bleibt der Bestandspfad; das Selfie über V2 läuft über
+:func:`elder_berry.avatar.selfie.render_selfie` (#1704).
 """
 
 from __future__ import annotations

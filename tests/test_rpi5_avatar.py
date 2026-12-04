@@ -722,6 +722,10 @@ class TestRigOptIn:
         with (
             patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
             patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+            patch(
+                "elder_berry.avatar.avatar_config_loader.configured_renderer",
+                return_value="legacy",
+            ),
         ):
             avatar = RPi5AvatarDisplay(fullscreen=False, assets_dir=layered_assets)
             assert avatar._create_renderer() is MockR.return_value
@@ -782,3 +786,56 @@ class TestIdleBrowsWiring:
             ("brow_raise", "brow_raise"),
             ("soft_close", None),
         ]
+
+
+class TestRendererFromConfig:
+    """``renderer: v2`` in der Avatar-Config aktiviert das Rig (#1704)."""
+
+    @pytest.mark.parametrize(
+        ("flag", "configured", "expect_rig"),
+        [
+            (False, "legacy", False),
+            (False, "v2", True),
+            (True, "legacy", True),
+            (True, "v2", True),
+        ],
+    )
+    def test_selection(self, layered_assets, flag, configured, expect_rig):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+            patch(
+                "elder_berry.avatar.avatar_config_loader.configured_renderer",
+                return_value=configured,
+            ),
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False, assets_dir=layered_assets, rig_v2=flag
+            )
+            renderer = avatar._create_renderer()
+        if expect_rig:
+            assert renderer is MockRig.return_value
+            MockR.assert_not_called()
+        else:
+            assert renderer is MockR.return_value
+            MockRig.assert_not_called()
+
+
+def test_renderer_selection_uses_assets_dir(layered_assets):
+    """Die Auswahl liest die Config des Asset-Packs (#1704, Codex P2)."""
+    from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+    with (
+        patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer"),
+        patch("elder_berry.avatar.rig_renderer.RigRenderer"),
+        patch(
+            "elder_berry.avatar.avatar_config_loader.configured_renderer",
+            return_value="legacy",
+        ) as configured,
+    ):
+        RPi5AvatarDisplay(
+            fullscreen=False, assets_dir=layered_assets
+        )._create_renderer()
+    configured.assert_called_once_with(layered_assets)

@@ -745,7 +745,10 @@ class SystemCommandHandler(CommandHandler):
             tmp_path = Path(tmp.name)
             tmp.close()
 
-            self._avatar_renderer.render_to_file(tmp_path, emotion)
+            # #1704: V2-Rig oder Bestand je nach ``renderer`` der Avatar-Config.
+            from elder_berry.avatar.selfie import render_selfie
+
+            render_selfie(tmp_path, emotion, self._avatar_renderer)
 
             return CommandResult(
                 command="avatar",

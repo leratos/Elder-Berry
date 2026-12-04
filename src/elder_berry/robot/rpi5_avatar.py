@@ -216,15 +216,30 @@ class RPi5AvatarDisplay(AvatarDisplay):
     # -- Render-Loop (läuft im Thread) ----------------------------------------
 
     def _create_renderer(self) -> LayeredSpriteRenderer:
-        """Bestandsrenderer oder (Opt-in) RigRenderer mit V2-Kopf-Rig."""
+        """Bestandsrenderer oder RigRenderer mit V2-Kopf-Rig.
+
+        V2, wenn ``--rig-v2`` gesetzt ist (erzwingt) oder die wirksame
+        Avatar-Config ``renderer: v2`` enthält (#1704). Sonst Bestand.
+        """
+        from elder_berry.avatar.avatar_config_loader import (
+            RENDERER_V2,
+            configured_renderer,
+        )
+
+        reason = None
         if self._rig_v2:
+            reason = "--rig-v2"
+        elif configured_renderer(self._assets_dir) == RENDERER_V2:
+            reason = "avatar_config renderer: v2"
+        if reason is not None:
             from elder_berry.avatar.rig_renderer import RigRenderer
 
-            logger.info("Avatar: RigRenderer (V2-Kopf-Rig, Opt-in)")
+            logger.info("Avatar: RigRenderer (V2-Kopf-Rig, %s)", reason)
             return RigRenderer(
                 assets_dir=self._assets_dir,
                 crossfade_scope=self._crossfade_scope,
             )
+        logger.info("Avatar: LayeredSpriteRenderer (Bestand, renderer: legacy)")
         return LayeredSpriteRenderer(
             assets_dir=self._assets_dir,
             crossfade_scope=self._crossfade_scope,

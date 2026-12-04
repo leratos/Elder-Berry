@@ -22,7 +22,7 @@ except ImportError:
     # ueberfluessig; mit pygame installiert (lokal/Prod) ist sie noetig.
     pygame = None  # type: ignore[assignment, unused-ignore]
 
-from elder_berry.avatar.avatar_config_loader import EmotionLayers
+from elder_berry.avatar.avatar_config_loader import RENDERER_LEGACY, EmotionLayers
 from elder_berry.avatar.base import AvatarRenderer
 from elder_berry.avatar.idle_policy import IdleBlinkOverrides
 from elder_berry.avatar.render_plan import (
@@ -242,21 +242,11 @@ class LayeredSpriteRenderer(AvatarRenderer):
            ohne expliziten Pfad. So sehen wir Editor-Aenderungen am
            Default-Pack ohne den getrackten Pfad anzufassen.
         """
-        from elder_berry.avatar.avatar_config_loader import (
-            DEFAULT_CONFIG_PATH,
-            load_avatar_config,
-        )
+        from elder_berry.avatar.avatar_config_loader import load_effective_config
 
-        local_config = self._assets_dir / "avatar_config.yaml"
-        if (
-            local_config.exists()
-            and local_config.resolve() != DEFAULT_CONFIG_PATH.resolve()
-        ):
-            # Custom asset pack: pack-eigene Config ist authoritativ.
-            config = load_avatar_config(local_config)
-        else:
-            # Default-Pack: USER-Override → DEFAULT-Chain.
-            config = load_avatar_config()
+        # Vorrangregel (Pack-Config vor USER → DEFAULT) liegt im Loader, damit
+        # die Renderer-Auswahl am Pi dieselbe Datei liest (#1704).
+        config = load_effective_config(self._assets_dir)
         if config and config.emotions:
             self._emotion_map = config.emotions
             self._lip_sync_keys = list(config.lip_sync_weights.keys()) or _LIP_SYNC_KEYS
@@ -274,6 +264,7 @@ class LayeredSpriteRenderer(AvatarRenderer):
             self._idle_brows_config: dict[str, str] = {
                 a.name: a.brows for a in config.idle_actions if a.brows
             }
+            self._renderer_mode = config.renderer
             logger.info(
                 "Avatar-Config aus YAML geladen (%d Emotionen)", len(self._emotion_map)
             )
@@ -288,6 +279,7 @@ class LayeredSpriteRenderer(AvatarRenderer):
             self._breathing_amplitude = BREATH_AMPLITUDE
             self._idle_actions_config = self._IDLE_ACTIONS
             self._idle_brows_config = {}
+            self._renderer_mode = RENDERER_LEGACY
             logger.info("Avatar-Config: hardcoded Defaults (YAML nicht verfügbar)")
 
     def _load_components(self) -> None:
@@ -413,6 +405,21 @@ class LayeredSpriteRenderer(AvatarRenderer):
         Renderer nicht auseinanderlaufen (§2.3 #2).
         """
         return self._idle_actions_config
+
+    @property
+    def output_size(self) -> tuple[int, int]:
+        """Ausgabegröße (Fenster bzw. ``render_to_file``) in Pixeln."""
+        return self._width, self._height
+
+    @property
+    def renderer_mode(self) -> str:
+        """``renderer`` aus der geladenen Avatar-Config (``legacy``/``v2``, #1704).
+
+        Der Selfie-Pfad (:func:`elder_berry.avatar.selfie.render_selfie`) wählt
+        damit zwischen Bestand und V2-Rig. Hot-Reload (:meth:`reload_config`)
+        aktualisiert den Wert.
+        """
+        return self._renderer_mode
 
     @property
     def idle_action_brows(self) -> dict[str, str]:
