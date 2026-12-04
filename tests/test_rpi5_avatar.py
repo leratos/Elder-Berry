@@ -821,3 +821,21 @@ class TestRendererFromConfig:
         else:
             assert renderer is MockR.return_value
             MockRig.assert_not_called()
+
+
+def test_renderer_selection_uses_assets_dir(layered_assets):
+    """Die Auswahl liest die Config des Asset-Packs (#1704, Codex P2)."""
+    from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+    with (
+        patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer"),
+        patch("elder_berry.avatar.rig_renderer.RigRenderer"),
+        patch(
+            "elder_berry.avatar.avatar_config_loader.configured_renderer",
+            return_value="legacy",
+        ) as configured,
+    ):
+        RPi5AvatarDisplay(
+            fullscreen=False, assets_dir=layered_assets
+        )._create_renderer()
+    configured.assert_called_once_with(layered_assets)

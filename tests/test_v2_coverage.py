@@ -6,8 +6,8 @@ import dataclasses
 import json
 from pathlib import Path
 
+from elder_berry.avatar import avatar_config_loader as acl
 from elder_berry.avatar.avatar_config_loader import (
-    DEFAULT_CONFIG_PATH,
     EmotionLayers,
     IdleAction,
     load_avatar_config,
@@ -24,7 +24,7 @@ from elder_berry.character.base import Emotion
 
 
 def _config():
-    config = load_avatar_config(DEFAULT_CONFIG_PATH)
+    config = load_avatar_config(acl.DEFAULT_CONFIG_PATH)
     assert config is not None
     return config
 

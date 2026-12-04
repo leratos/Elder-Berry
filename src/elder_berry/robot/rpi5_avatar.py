@@ -229,7 +229,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
         reason = None
         if self._rig_v2:
             reason = "--rig-v2"
-        elif configured_renderer() == RENDERER_V2:
+        elif configured_renderer(self._assets_dir) == RENDERER_V2:
             reason = "avatar_config renderer: v2"
         if reason is not None:
             from elder_berry.avatar.rig_renderer import RigRenderer

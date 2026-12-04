@@ -50,8 +50,7 @@ def _legacy(mode: str, emotion_map=None) -> MagicMock:
         if emotion_map is not None
         else {Emotion.NEUTRAL: NEUTRAL, Emotion.ANGRY: ANGRY}
     )
-    legacy._width = 512
-    legacy._height = 1024
+    legacy.output_size = (512, 1024)
     return legacy
 
 
@@ -191,3 +190,22 @@ def test_local_selfie_command_uses_render_selfie(tmp_path: Path) -> None:
     assert selfie_call.call_args.args[1] is Emotion.ANGRY
     assert result.text == "Saleria (angry)"
     Path(result.image_path).unlink(missing_ok=True)
+
+
+def test_uses_public_output_size(tmp_path: Path) -> None:
+    """Größe über die öffentliche Schnittstelle, nicht über Interna (Codex P1)."""
+    pytest.importorskip("pygame")
+    import pygame
+
+    legacy = _legacy("v2")
+    legacy.output_size = (256, 512)
+    target = tmp_path / "small.png"
+    assert render_selfie(target, Emotion.NEUTRAL, legacy).render_path == PATH_V2
+    assert pygame.image.load(str(target)).get_size() == (256, 512)
+
+
+def test_layered_renderer_output_size() -> None:
+    pytest.importorskip("pygame")
+    from elder_berry.avatar.layered_renderer import LayeredSpriteRenderer
+
+    assert LayeredSpriteRenderer().output_size == (512, 1024)

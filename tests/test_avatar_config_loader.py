@@ -225,3 +225,35 @@ class TestRendererSwitch:
         monkeypatch.setattr(acl, "USER_CONFIG_PATH", tmp_path / "none_user.yaml")
         monkeypatch.setattr(acl, "DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         assert acl.configured_renderer() == "legacy"
+
+
+class TestEffectiveConfigPrecedence:
+    """Pack-Config vor USER → DEFAULT, wie im Bestandsrenderer (#1704, Codex P2)."""
+
+    def _write(self, path, renderer):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump({**_MINIMAL_CONFIG, "renderer": renderer}), encoding="utf-8"
+        )
+
+    def test_pack_config_wins_over_user(self, tmp_path, monkeypatch) -> None:
+        user = tmp_path / "user.yaml"
+        self._write(user, "legacy")
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        pack = tmp_path / "pack"
+        self._write(pack / "avatar_config.yaml", "v2")
+        assert acl.configured_renderer(pack) == "v2"
+        assert acl.configured_renderer() == "legacy"
+
+    def test_pack_without_config_uses_chain(self, tmp_path, monkeypatch) -> None:
+        user = tmp_path / "user.yaml"
+        self._write(user, "v2")
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        assert acl.configured_renderer(tmp_path / "empty_pack") == "v2"
+
+    def test_default_pack_dir_uses_chain(self, tmp_path, monkeypatch) -> None:
+        """Der getrackte Ordner selbst zählt nicht als Pack (USER gilt)."""
+        user = tmp_path / "user.yaml"
+        self._write(user, "v2")
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        assert acl.configured_renderer(acl.DEFAULT_CONFIG_PATH.parent) == "v2"

@@ -224,7 +224,25 @@ def _parse_renderer(value: object) -> str:
     return RENDERER_LEGACY
 
 
-def configured_renderer() -> str:
-    """Wirksame Renderer-Auswahl der USER → DEFAULT-Chain (ohne Config: legacy)."""
-    config = load_avatar_config()
+def load_effective_config(assets_dir: Path | None = None) -> AvatarConfig | None:
+    """Lädt die Config mit derselben Vorrangregel wie der Bestandsrenderer.
+
+    1. ``assets_dir/avatar_config.yaml``, wenn sie existiert und nicht die
+       getrackte Default-Datei ist: Ein Custom-Asset-Pack bringt seine eigene,
+       authoritative Config mit (USER-Overrides gelten dort bewusst nicht).
+    2. Sonst die ``USER → DEFAULT``-Chain (:func:`load_avatar_config`).
+
+    Args:
+        assets_dir: Asset-Ordner des Renderers; ``None`` = Default-Pack.
+    """
+    if assets_dir is not None:
+        local = assets_dir / "avatar_config.yaml"
+        if local.exists() and local.resolve() != DEFAULT_CONFIG_PATH.resolve():
+            return load_avatar_config(local)
+    return load_avatar_config()
+
+
+def configured_renderer(assets_dir: Path | None = None) -> str:
+    """Wirksame Renderer-Auswahl für ``assets_dir`` (ohne Config: legacy)."""
+    config = load_effective_config(assets_dir)
     return config.renderer if config is not None else RENDERER_LEGACY

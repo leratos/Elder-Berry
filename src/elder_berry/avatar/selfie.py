@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 PATH_V2 = "v2"
 PATH_LEGACY = "legacy"
 PATH_LEGACY_FALLBACK = "legacy-fallback"
+# Größe, falls der Bestandsrenderer keine ``output_size`` anbietet
+# (Default von ``LayeredSpriteRenderer``).
+DEFAULT_SELFIE_SIZE = (512, 1024)
 
 # Geladene Szenen je (Rig-Ordner, Größe). Laden prüft 45 SHA-256 und skaliert
 # jede Ebene; im langlebigen Server-Prozess nur einmal.
@@ -122,10 +125,7 @@ def _render_v2(
     if layers.effect:
         raise SelfieError(f"Effekt '{layers.effect}' hat keine V2-Ebene")
 
-    size = (
-        getattr(legacy, "_width", 512),
-        getattr(legacy, "_height", 1024),
-    )
+    size = getattr(legacy, "output_size", DEFAULT_SELFIE_SIZE)
     directory = rig_dir or DEFAULT_RIG_DIR
     with _LOCK:
         try:
