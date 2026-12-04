@@ -1358,6 +1358,15 @@ class TestCmdHilfe:
         # Andere Kategorien sollen nicht enthalten sein
         assert "pdf ocr" not in result.text.lower()
 
+    def test_hilfe_kalender_lists_new_forms(self):
+        """PR #429 Codex P1: neue Formen (#1676/#1684/#1689) in der Hilfe."""
+        handler = RemoteCommandHandler()
+        text = handler.execute("hilfe:kalender", "hilfe kalender").text or ""
+        assert "termin eintragen:" in text
+        assert "termine nächste woche" in text
+        assert "termine mit <Name>" in text
+        assert "am wochenende" in text
+
     def test_hilfe_unknown_category(self):
         handler = RemoteCommandHandler()
         result = handler.execute("hilfe:?quatsch", "hilfe quatsch")
@@ -1603,7 +1612,7 @@ class TestCalendarCommands:
 
     def test_execute_termine_today(self):
         mock_cal = MagicMock()
-        mock_cal.get_today.return_value = []
+        mock_cal.get_events_range.return_value = []
         mock_cal.format_events.return_value = "Keine Termine."
 
         handler = RemoteCommandHandler(calendar=mock_cal)
@@ -1611,7 +1620,7 @@ class TestCalendarCommands:
 
         assert result.success is True
         assert "heute" in result.text.lower()
-        mock_cal.get_today.assert_called_once()
+        mock_cal.get_events_range.assert_called_once()
 
     def test_execute_termine_morgen(self):
         mock_cal = MagicMock()
@@ -1868,7 +1877,7 @@ class TestTerminDeleteCommand:
 
         mock_cal = MagicMock()
         events = self._make_events(2)
-        mock_cal.get_today.return_value = events
+        mock_cal.get_events_range.return_value = events
         mock_cal.format_events.return_value = "2 Termine"
 
         handler = RemoteCommandHandler(calendar=mock_cal)

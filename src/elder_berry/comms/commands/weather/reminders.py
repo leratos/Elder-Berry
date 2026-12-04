@@ -232,55 +232,27 @@ class ReminderMixin(WeatherMixinBase):
         +7 Tage gesprungen. Aufrufer setzt das, wenn der User explizit
         "nächsten/kommenden" geschrieben hat.
         """
-        from datetime import date as date_cls
-
-        from elder_berry.tools.recurrence import _WEEKDAY_MAP
+        from elder_berry.tools.date_resolution import resolve_day
 
         hour, minute = map(int, time_str.split(":"))
         if now is None:
             now = datetime.now(tz)
 
-        if rel_day:
-            normalized = rel_day.lower()
-            is_ueber = normalized.startswith("über") or normalized.startswith("ueber")
-            offset_days = 2 if is_ueber else 1
-            target_date = (now + timedelta(days=offset_days)).date()
-
-        elif weekday:
-            target_iso = _WEEKDAY_MAP[weekday.lower()]
-            today_iso = now.isoweekday()  # Mo=1 .. So=7
-            days_ahead = target_iso - today_iso
-            if days_ahead < 0:
-                days_ahead += 7
-            elif days_ahead == 0:
-                if force_next_week:
-                    # Explizit "naechsten/kommenden Montag" am Montag
-                    # -> immer in 7 Tagen, nicht heute.
-                    days_ahead = 7
-                else:
-                    # heute -- nur wenn Uhrzeit noch in der Zukunft liegt
-                    candidate = now.replace(
-                        hour=hour, minute=minute, second=0, microsecond=0
-                    )
-                    if candidate <= now:
-                        days_ahead = 7
-            target_date = (now + timedelta(days=days_ahead)).date()
-
-        elif date_str:
-            parts = date_str.split(".")
-            day = int(parts[0])
-            month = int(parts[1])
-            if len(parts) >= 3 and parts[2]:
-                year_part = int(parts[2])
-                year = year_part + 2000 if year_part < 100 else year_part
-            else:
-                # Jahr bestimmen: dieses Jahr wenn noch zukünftig, sonst nächstes
-                this_year = date_cls(now.year, month, day)
-                year = now.year if this_year >= now.date() else now.year + 1
-            target_date = date_cls(year, month, day)
-
-        else:
-            raise ValueError("Kein Zieldatum angegeben")
+        # #1678 P1: Die Tageslogik liegt gemeinsam mit der Terminsuche in
+        # tools.date_resolution. "naechsten/kommenden Montag" am Montag ->
+        # immer in 7 Tagen (include_today=False).
+        target_date = resolve_day(
+            today=now.date(),
+            weekday=weekday,
+            date_str=date_str,
+            rel_day=rel_day,
+            include_today=not force_next_week,
+        )
+        if weekday and target_date == now.date():
+            # Wochentag = heute -- nur wenn die Uhrzeit noch in der Zukunft liegt
+            candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if candidate <= now:
+                target_date += timedelta(days=7)
 
         candidate = datetime(
             target_date.year,

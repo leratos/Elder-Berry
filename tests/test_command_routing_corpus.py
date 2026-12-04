@@ -386,6 +386,43 @@ CORPUS: list[tuple[str, str | None, str, str]] = [
     ('suche terminplaner app', 'web_search', 'smoke', '#1644 T: Gegenprobe Wortgrenze'),
     ('suche terminvereinbarung zahnarzt', 'web_search', 'smoke', '#1644 T: Gegenprobe Wortgrenze'),
     ('suche termin beim arzt online', 'web_search', 'smoke', '#1644 T: Gegenprobe Marker online'),
+    # #1676 F3 E4: Datumsangaben routen unveraendert auf termin_search (P4 #1678)
+    ('suche termine morgen', 'termin_search', 'smoke', '#1676 F3: Datum als Zeitraum'),
+    ('suche termine für morgen', 'termin_search', 'smoke', '#1676 F3'),
+    ('suche termin übermorgen', 'termin_search', 'smoke', '#1676 F3'),
+    ('suche termin am 24.12.', 'termin_search', 'smoke', '#1676 F3'),
+    ('suche termine nächste woche', 'termin_search', 'smoke', '#1676 F3: vor Keyword termine_woche'),
+    ('suche termine diese woche', 'termin_search', 'smoke', '#1676 F3: vor Keyword termine_woche'),
+    ('suche termine am wochenende', 'termin_search', 'smoke', '#1676 F3'),
+    ('suche termin mit Lisa am Freitag', 'termin_search', 'smoke', '#1676 F3: Text plus Zeitraum'),
+    # #1684 E5: Terminliste fuer Kalendertage wie die Suche
+    ('termine übermorgen', 'termine', 'smoke', '#1684 E5'),
+    ('termine freitag', 'termine', 'smoke', '#1684 E5: Wochentag'),
+    ('termine am freitag', 'termine', 'smoke', '#1684 E5: Wochentag'),
+    ('termine nächsten freitag', 'termine', 'smoke', '#1684 E5'),
+    ('termine heute', 'termine', 'smoke', '#1684 E5: jetzt Pattern statt Keyword'),
+    ('termine naechste woche', 'termine', 'smoke', '#1684 E5'),
+    # #1689 E7: "in der nächsten woche" (Kalenderwoche)
+    ('termine in der nächsten woche', 'termine', 'smoke', '#1689 E7'),
+    ('zeig mir termine in der nächsten woche', 'termine', 'smoke', '#1689 E7'),
+    # #1684 E6: "termine mit X [Datum]" ohne Suchverb -> Terminsuche
+    ('termine mit Lisa morgen', 'termin_search', 'smoke', '#1684 E6'),
+    ('termine mit Lisa', 'termin_search', 'smoke', '#1684 E6'),
+    ('termin mit Lisa', 'termin_search', 'smoke', '#1684 E6: Singular ohne Datum'),
+    ('termine von Mutter am Freitag', 'termin_search', 'smoke', '#1684 E6'),
+    ('termine beim Zahnarzt', 'termin_search', 'smoke', '#1684 E6'),
+    ('termine zum Zahnarzt', 'termin_search', 'smoke', '#1684 E6'),
+    ('termine über Steuer', 'termin_search', 'smoke', '#1684 E6'),
+    ('termin mit Lisa morgen', 'termin_create', 'smoke', '#1684 E6: Singular+Datum bleibt Erstellen'),
+    # #1689 E8: eindeutige Anlege-Form des bestaetigten Vorschlags
+    ('termin eintragen: mit Lisa 2026-12-05', 'termin_create', 'smoke', '#1689 E8'),
+    ('termin eintragen: Zahnarzt 2026-12-05 14:00', 'termin_create', 'smoke', '#1689 E8'),
+    # #1684 E6 Gegenproben: bleiben Terminliste
+    ('termine morgen', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
+    ('termine der nächsten tage', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
+    ('termine nächste woche', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
+    ('zeig meine termine', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
+    ('lösche termin mit Lisa', 'termin_delete', 'smoke', '#1684 E6 Gegenprobe Delete'),
     ('google termin buergeramt', 'web_search', 'smoke', '#1644 T: Gegenprobe Verb google'),
     ('suche nach termin buergeramt im internet', 'web_search', 'smoke', '#1644 T: Gegenprobe Marker im internet'),
     ('zeig meine termine', 'termine', 'smoke', '#1644 T-E6: Terminliste statt contact_lookup'),
@@ -488,6 +525,19 @@ EXPECTED_CANDIDATE_CONFLICTS: dict[str, dict[str, object]] = {
         "losers": {"route_plan"},
         "sources": {"pattern_search"},
         "reason": "Multi-Stop-Hint: Multi-Stop (95) vor Single-Route (70).",
+    },
+    # #1684 E6: "termin mit X <Datum>" (Singular) bleibt Termin-Erstellen
+    "termin mit Lisa morgen": {
+        "winner": "termin_create",
+        "losers": {"termin_search"},
+        "sources": {"pattern_match", "pattern_search"},
+        "reason": "Create (90) vor E6-Suche (70); Verhalten wie vor E6.",
+    },
+    "termin zum Zahnarzt morgen 14:00": {
+        "winner": "termin_create",
+        "losers": {"termin_search"},
+        "sources": {"pattern_match", "pattern_search"},
+        "reason": "Mit Uhrzeit eindeutig Erstellen; E6-Suche verliert.",
     },
 }
 

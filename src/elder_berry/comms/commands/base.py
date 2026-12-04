@@ -175,6 +175,13 @@ class CommandResult:
     ``SAFE_PROPOSABLE_COMMANDS``), jede andere Nachricht verwirft ihn.
     Anders als ``pending_confirmation`` blockiert er nichts."""
 
+    action_deferred: bool = False
+    """#1689 E8: Der Command hat NICHTS ausgefuehrt, ``proposed_command`` IST
+    die eigentliche Aktion (in einer eindeutigen Form, die nie erneut
+    zurueckgestellt wird). Nur eine direkt getippte Nutzernachricht macht
+    daraus einen Vorschlag; LLM-, Sequenz- und Ketten-Pfade fuehren die
+    Aktion sofort aus (``RemoteCommandHandler.complete_deferred``)."""
+
     kind: ResultKind = RESULT_KIND_ERROR
     """#1644 R-E1: Art des Ergebnisses bei ``success=False``. Default
     ``error`` (wie bisher: ERROR-Log + Matrix-Alarm). Rueckfragen,
