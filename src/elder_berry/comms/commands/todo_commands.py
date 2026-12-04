@@ -187,6 +187,7 @@ class TodoCommandHandler(CommandHandler):
                 command="todo_add",
                 success=False,
                 text="Text fehlt. Beispiel: todo: Einkaufen gehen",
+                kind="needs_input",
             )
         fields = self._parse_todo_fields(match.group(1))
         if not fields or not fields.get("text"):
@@ -194,6 +195,7 @@ class TodoCommandHandler(CommandHandler):
                 command="todo_add",
                 success=False,
                 text="Text fehlt. Beispiel: todo: Einkaufen gehen, hoch, Haushalt",
+                kind="needs_input",
             )
         item = self._client.add(
             text=fields["text"],

@@ -31,6 +31,7 @@ from elder_berry.comms.handlers.confirmation_attachment import (
 from elder_berry.comms.handlers.confirmation_filing import ConfirmationFilingMixin
 from elder_berry.comms.handlers.confirmation_mail import ConfirmationMailMixin
 from elder_berry.comms.handlers.confirmation_restart import ConfirmationRestartMixin
+from elder_berry.comms.commands.mail_commands import MAIL_FULLTEXT_ACTION
 from elder_berry.comms.pending_confirmation import PendingAction
 
 if TYPE_CHECKING:
@@ -121,6 +122,8 @@ class ConfirmationHandler(
             await self._execute_bulk_delete(msg, action)
         elif action.action_type == "recipe_save":
             await self._execute_recipe_save(msg, action)
+        elif action.action_type == MAIL_FULLTEXT_ACTION:
+            await self._execute_mail_fulltext_search(msg, action)
         else:
             logger.warning("Unbekannter PendingAction-Typ: %s", action.action_type)
             await self._p._channel.send_text(

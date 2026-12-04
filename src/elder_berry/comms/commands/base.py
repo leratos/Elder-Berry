@@ -63,6 +63,57 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+ResultKind = Literal["error", "needs_input", "not_found", "denied"]
+"""Art eines Command-Ergebnisses (#1644 R-E1).
+
+Nur fuer ``success=False`` relevant: ``error`` ist ein echter Fehler und
+loest wie bisher ein ERROR-Log (und damit den Matrix-Alarm) aus. Die
+uebrigen Werte sind erwartbare Nutzerfaelle und werden nur auf INFO
+geloggt:
+
+- ``needs_input``: Rueckfrage bzw. fehlender Parameter
+- ``not_found``: Suche ohne Treffer
+- ``denied``: bewusst abgelehnt (Policy)
+"""
+
+#: Fuellwoerter am Satzende, die der Router fuer die Erkennung entfernt
+#: ("termine woche bitte" -> "termine woche"). Lesende Handler duerfen sie
+#: per :func:`strip_filler_suffix` ebenfalls ignorieren; schreibende
+#: Handler (clip:, notiz:, ...) NICHT, sonst wird User-Content verstuemmelt
+#: (siehe remote_commands._strip_filler_prefix).
+FILLER_SUFFIXES: tuple[str, ...] = (
+    "bitte",
+    "mal",
+    "zeigen",
+    "anzeigen",
+    "ausgeben",
+    "checken",
+)
+
+FILLER_SUFFIX_RE = re.compile(
+    r"[,\s]*\b(?:" + "|".join(re.escape(s) for s in FILLER_SUFFIXES) + r")$",
+    re.IGNORECASE,
+)
+
+
+def strip_filler_suffix(text: str) -> str:
+    """Entfernt Satzzeichen und Suffix-Fuellwoerter am Ende (iterativ).
+
+    Nur fuer lesende Commands (z.B. Terminliste), siehe FILLER_SUFFIXES.
+    """
+    prev = None
+    current = text.strip().rstrip("?!.").strip()
+    while prev != current:
+        prev = current
+        current = FILLER_SUFFIX_RE.sub("", current).strip().rstrip("?!.").strip()
+    return current or text.strip()
+
+
+RESULT_KIND_ERROR: ResultKind = "error"
+RESULT_KIND_NEEDS_INPUT: ResultKind = "needs_input"
+RESULT_KIND_NOT_FOUND: ResultKind = "not_found"
+RESULT_KIND_DENIED: ResultKind = "denied"
+
 
 @dataclass
 class CommandResult:
@@ -115,6 +166,12 @@ class CommandResult:
     """Phase 80: Listen-Typ fuer den ConversationListStore-Key
     (z.B. ``"search"``, ``"mail_inbox"``, ``"note_search"``). None wenn
     ``list_items`` ungesetzt ist."""
+
+    kind: ResultKind = RESULT_KIND_ERROR
+    """#1644 R-E1: Art des Ergebnisses bei ``success=False``. Default
+    ``error`` (wie bisher: ERROR-Log + Matrix-Alarm). Rueckfragen,
+    leere Suchen und Policy-Ablehnungen setzen einen der anderen Werte
+    und werden dann nur auf INFO geloggt (siehe :data:`ResultKind`)."""
 
 
 @dataclass

@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
+    FILLER_SUFFIX_RE,
     CommandHandler,
     CommandMatchCandidate,
     CommandResult,
@@ -149,16 +150,9 @@ _FILLER_PREFIXES: tuple[str, ...] = (
     "mal",
 )
 
-# Trailing Füllwörter (neutrale Hilfsverben, die nach einem Command folgen
-# können, ohne seine Bedeutung zu verändern). Konservativ gehalten.
-_FILLER_SUFFIXES: tuple[str, ...] = (
-    "bitte",
-    "mal",
-    "zeigen",
-    "anzeigen",
-    "ausgeben",
-    "checken",
-)
+# Trailing Füllwörter: seit PR #426 als FILLER_SUFFIXES/FILLER_SUFFIX_RE in
+# commands/base.py, damit lesende Handler wie die Terminliste dieselbe Liste
+# nutzen koennen (strip_filler_suffix).
 
 # Vorkompilierter Regex: entfernt einen Füllwort-Prefix inkl. optionalem Komma.
 _FILLER_PREFIX_RE = re.compile(
@@ -166,10 +160,7 @@ _FILLER_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_FILLER_SUFFIX_RE = re.compile(
-    r"[,\s]*\b(?:" + "|".join(re.escape(s) for s in _FILLER_SUFFIXES) + r")$",
-    re.IGNORECASE,
-)
+_FILLER_SUFFIX_RE = FILLER_SUFFIX_RE
 
 
 def _strip_fillers(text: str) -> str:
@@ -256,12 +247,14 @@ def _strip_filler_prefix(text: str) -> str:
 #: nach dem Objekt erforderlich). Rezept (R1 in #1589) braucht keine
 #: Praeposition ("suche rezept lasagne", "such mal Rezept"); "cocktail"
 #: bewusst MIT Praeposition, damit "suche cocktail bars leipzig" Websuche
-#: bleibt.
+#: bleibt. Termin (#1644 T-E4, Entscheidung cd #1636) ebenfalls ohne
+#: Praeposition ("suche termin mutter"); "terminplaner"/"terminvereinbarung"
+#: bleiben wegen der Wortgrenze Websuche, explizit per google/"im internet".
 _WEB_SEARCH_YIELD_OBJECTS: tuple[tuple[str, str, bool], ...] = (
     (r"mails?|e-?mails?", "mail_search", True),
     (r"rezepte?|kochbuch", "recipe_lookup", False),
     (r"cocktails?", "recipe_lookup", True),
-    (r"termine?", "termin_search", True),
+    (r"termine?", "termin_search", False),
     (r"notiz(?:en)?", "note_search", True),
     (r"kontakte?", "contact_search", True),
 )

@@ -25,6 +25,7 @@ from elder_berry.comms.commands.base import (
     privacy_refusal,
     user_friendly_error,
 )
+from elder_berry.tools.email_client import search_words, strip_sender
 
 if TYPE_CHECKING:
     from elder_berry.core.privacy_state import PrivacyState
@@ -119,6 +120,83 @@ MAIL_ID_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# ---------------------------------------------------------------------------
+# #1644 M-E1: Such-Semantik der Mailsuche
+# ---------------------------------------------------------------------------
+
+#: Mail-Objekt (optional mit nachgestelltem Such-Verb bei "mail suche X").
+#: Alles nach dem LETZTEN Treffer vor dem Suchbegriff ist der Suchtext MIT
+#: Praeposition -- das Pattern oben verwirft "von"/"mit" sonst.
+_MAIL_OBJECT_RE = re.compile(
+    r"\b(?:e-?mails?|mails?)\b(?:\s+(?:suche?|finde?|such)\b)?",
+    re.IGNORECASE,
+)
+#: "von X" -> Absender (FROM).
+_MAIL_SENDER_PREPOSITIONS = frozenset({"von", "vom"})
+#: "mit/zu/ueber/nach X" -> Betreff oder Text (SUBJECT/BODY).
+_MAIL_CONTENT_PREPOSITIONS = frozenset(
+    {"mit", "zu", "zum", "zur", "ueber", "über", "nach"}
+)
+
+MAIL_SEARCH_DAYS = 90
+MAIL_SEARCH_MAX_RESULTS = 10
+#: Action-Typ der Rueckfrage "im ganzen Text suchen?" (#1644 M-E3).
+MAIL_FULLTEXT_ACTION = "mail_fulltext_search"
+
+
+def parse_mail_search(raw_text: str) -> tuple[str, str, str] | None:
+    """Zerlegt eine Mail-Suchanfrage in (frei, absender, inhalt).
+
+    - "von X" -> absender X
+    - "mit/zu/ueber/nach X" -> inhalt X
+    - Woerter ohne Praeposition -> frei (Betreff/Absender/Text wie bisher)
+
+    Mischform: "mail mit Rechnung von Alux" -> ("", "Alux", "Rechnung").
+    Ein weiteres "von" innerhalb des Absendernamens bleibt Namensteil
+    ("von Ursula von der Leyen"). ``None``, wenn das Mail-Such-Pattern
+    nicht greift.
+    """
+    text = raw_text.strip().rstrip("?!.").strip()
+    match = MAIL_SEARCH_PATTERN.search(text)
+    if not match:
+        return None
+    group = next(i for i in (1, 2, 3) if match.group(i))
+    start = match.start(group)
+    objects = list(_MAIL_OBJECT_RE.finditer(text, 0, start))
+    rest = text[objects[-1].end() :] if objects else text[start:]
+
+    buckets: dict[str, list[str]] = {"plain": [], "sender": [], "content": []}
+    mode = "plain"
+    for word in rest.split():
+        low = word.lower()
+        if low in _MAIL_SENDER_PREPOSITIONS and not (
+            mode == "sender" and buckets["sender"]
+        ):
+            mode = "sender"
+            continue
+        if low in _MAIL_CONTENT_PREPOSITIONS:
+            mode = "content"
+            continue
+        buckets[mode].append(word)
+    return (
+        " ".join(search_words(" ".join(buckets["plain"]))),
+        strip_sender(" ".join(buckets["sender"])),
+        " ".join(search_words(" ".join(buckets["content"]))),
+    )
+
+
+def _mail_search_label(plain: str, sender: str, content: str) -> str:
+    """Beschreibung des Suchraums fuer die Trefferzeile (#1644 M-E4)."""
+    terms = []
+    if plain:
+        terms.append(f"'{plain}' (Betreff/Absender/Text)")
+    if content:
+        terms.append(f"'{content}' (Betreff/Text)")
+    if sender:
+        terms.append(f"'{sender}' (Absender)")
+    return " und ".join(terms) + f" – Posteingang, {MAIL_SEARCH_DAYS} Tage"
+
+
 # Regex fuer Mail-Triage (Phase 101-T): "mails priorität"/"mails prioritaet"
 # (ASCII, wie in der Hilfe dokumentiert), "mails priorisieren", "mails wichtig",
 # "mails wichtigkeit"
@@ -176,7 +254,7 @@ class MailCommandHandler(CommandHandler):
         return [
             "mails: Ungelesene E-Mails anzeigen",
             "mails <N>: E-Mails der letzten N Tage",
-            "mail suche <begriff>: E-Mails nach Betreff/Absender durchsuchen (auch 'suche mail von <name>', 'suche die mail mit <begriff>')",
+            "mail suche <begriff>: E-Mails in Betreff/Absender/Text durchsuchen; 'suche mail von <name>' sucht nur den Absender, 'suche die mail mit <begriff>' Betreff/Text",
             "mail <ID>: Einzelne Mail anzeigen (z.B. mail 99)",
             "mail anhang <ID>: Anhänge einer Mail senden",
             "mail zusammenfassung: LLM-Zusammenfassung ungelesener Mails",
@@ -399,31 +477,83 @@ class MailCommandHandler(CommandHandler):
         if not self._email_client:
             return self.not_configured("mail_search", "E-Mail", setup_step=5)
 
-        match = MAIL_SEARCH_PATTERN.search(raw_text.strip())
-        if not match:
+        # #1644 M-E1: "von X" = Absender, "mit/zu/ueber/nach X" = Betreff/Text
+        parsed = parse_mail_search(raw_text)
+        if parsed is None or not any(parsed):
             return CommandResult(
                 command="mail_search",
                 success=False,
                 text="Suchbegriff fehlt. Beispiel: mail suche Rechnung",
+                kind="needs_input",
             )
+        plain, sender, content = parsed
+        return self._run_mail_search(plain, sender, content)
 
-        # Drei alternative Gruppen im Pattern
-        query = (match.group(1) or match.group(2) or match.group(3) or "").strip()
+    def fulltext_search(self, query: str) -> CommandResult:
+        """Volltextsuche ohne Praepositions-Bindung (#1644 M-E3, "ja").
+
+        Wird nach der Rueckfrage "im ganzen Text suchen?" aufgerufen:
+        der Begriff gilt in Betreff, Absender und Text (wie vor #1644).
+        """
+        if not self._email_client:
+            return self.not_configured("mail_search", "E-Mail", setup_step=5)
+        plain = " ".join(search_words(query))
+        if not plain:
+            return CommandResult(
+                command="mail_search",
+                success=False,
+                text="Suchbegriff fehlt. Beispiel: mail suche Rechnung",
+                kind="needs_input",
+            )
+        return self._run_mail_search(plain, "", "")
+
+    def _run_mail_search(self, plain: str, sender: str, content: str) -> CommandResult:
+        """Fuehrt die Mailsuche aus und baut Treffer- bzw. Rueckfrage-Antwort."""
+        assert self._email_client is not None  # von den Aufrufern geprueft
+        label = _mail_search_label(plain, sender, content)
         try:
-            mails = self._email_client.search(query, max_results=10)
+            mails = self._email_client.search(
+                plain,
+                max_results=MAIL_SEARCH_MAX_RESULTS,
+                days=MAIL_SEARCH_DAYS,
+                sender=sender or None,
+                content=content or None,
+            )
+            if not mails and sender and not plain and not content:
+                # #1644 M-E3 (L2): reine Absendersuche ohne Treffer -> kein
+                # stiller Volltext-Fallback, sondern Rueckfrage.
+                return CommandResult(
+                    command="mail_search",
+                    success=True,
+                    text=(
+                        f"Keine Mail von '{sender}' im Posteingang der letzten "
+                        f"{MAIL_SEARCH_DAYS} Tage. Soll ich im ganzen Text "
+                        "suchen? (ja/nein)"
+                    ),
+                    pending_confirmation=True,
+                    pending_data={
+                        "action_type": MAIL_FULLTEXT_ACTION,
+                        "query": sender,
+                    },
+                    kind="not_found",
+                )
             if not mails:
                 return CommandResult(
                     command="mail_search",
                     success=True,
-                    text=f"Keine Mails gefunden für '{query}'.",
+                    text=f"Keine Mails gefunden: Suche {label}.",
+                    kind="not_found",
                 )
 
             self._last_mails = mails
+            header = f"Suche {label}: {len(mails)} Treffer"
+            if len(mails) >= MAIL_SEARCH_MAX_RESULTS:
+                header += f" (zeige die {MAIL_SEARCH_MAX_RESULTS} neuesten)"
             # Kurzliste für den User
-            text = f"Suche '{query}' ({len(mails)} Treffer):\n"
+            text = f"{header}:\n"
             text += self._email_client.format_mails(mails)
             # Detailliert für die Chat-History (LLM kann Body zusammenfassen)
-            history = f"Suche '{query}' ({len(mails)} Treffer):\n"
+            history = f"{header}:\n"
             history += self._email_client.format_mails_detailed(mails)
             return CommandResult(
                 command="mail_search",
@@ -951,7 +1081,8 @@ def _mails_to_list_items(mails: list[EmailMessage]) -> list[dict[str, Any]]:
 HELP_SECTION_MAIL = """E-Mail:
   mails / mails 5 -- Ungelesene E-Mails (mit Tage-Filter)
   mail suche <Begriff> -- Mails durchsuchen
-  suche mail von <Name> / suche die mail mit <Begriff> -- ebenso
+  suche mail von <Name> -- nur nach Absender (0 Treffer: Rueckfrage Volltext)
+  suche die mail mit/zu/ueber <Begriff> -- in Betreff und Text
   mail <ID> / mail #<ID> -- Mail anzeigen
   mail anhang <ID> -- Anhaenge senden
   mail zusammenfassung -- LLM-Zusammenfassung

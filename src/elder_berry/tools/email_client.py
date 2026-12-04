@@ -50,6 +50,33 @@ def _uid(
     return conn.uid(command, *args)  # type: ignore[arg-type]
 
 
+#: #1644 M-E2: Fuellwoerter, die in der Mailsuche keine UND-Pflichtwoerter
+#: sind ("Lisa mit dem Foto" sucht Lisa + Foto, nicht "mit"/"dem").
+SEARCH_STOPWORDS = frozenset(
+    {
+        "von", "vom", "mit", "zu", "zum", "zur", "ueber", "über", "nach",
+        "der", "die", "das", "dem", "den", "des",
+        "ein", "eine", "einer", "einem", "einen",
+    }
+)  # fmt: skip
+
+#: Fuehrende Artikel vor einem Absendernamen ("von der Sparkasse").
+_SENDER_LEADING_WORDS = frozenset({"der", "die", "das", "dem", "den"})
+
+
+def search_words(text: str) -> list[str]:
+    """Zerlegt einen Suchtext in Pflichtwoerter ohne Fuellwoerter."""
+    return [w for w in text.split() if w.lower() not in SEARCH_STOPWORDS]
+
+
+def strip_sender(text: str) -> str:
+    """Absender-Phrase ohne fuehrende Artikel ("der Sparkasse" -> "Sparkasse")."""
+    words = text.split()
+    while words and words[0].lower() in _SENDER_LEADING_WORDS:
+        words.pop(0)
+    return " ".join(words)
+
+
 # Maximale Textlaenge pro Mail fuer Zusammenfassung.
 #
 # Phase 85.3 (2026-05-12): Hochgezogen von 2000 auf 8020.
@@ -192,41 +219,56 @@ class IMAPEmailClient:
 
     def search(
         self,
-        query: str,
+        query: str = "",
         max_results: int = 10,
         days: int = 90,
+        *,
+        sender: str | None = None,
+        content: str | None = None,
     ) -> list[EmailMessage]:
-        """Sucht E-Mails nach Betreff, Absender oder Body-Inhalt.
+        """Sucht E-Mails serverseitig per IMAP SEARCH.
 
-        Nutzt IMAP serverseitige Suche (SUBJECT + FROM + BODY als OR).
-        BODY durchsucht den gesamten Mail-Text inkl. Signatur.
+        Drei Teilkriterien, UND-verknuepft (#1644 M-E1):
+
+        - ``query``: jedes Wort in SUBJECT, FROM oder BODY (wie bisher).
+        - ``sender``: Absender (FROM, als zusammenhaengender Teilstring;
+          laut RFC 3501 Name + Adresse des From-Feldes).
+        - ``content``: jedes Wort in SUBJECT oder BODY. Bewusst NICHT
+          ``TEXT``, weil TEXT die Header einschliesst und damit FROM
+          wieder hereinholt (#1639 M5a).
+
+        Fuellwoerter (von, mit, dem, ...) sind keine Pflichtwoerter
+        (#1644 M-E2). Bleibt kein Kriterium uebrig, wird nicht gesucht
+        (leere Liste statt "alle Mails des Zeitraums").
 
         Args:
-            query: Suchbegriff (wird in SUBJECT, FROM und BODY gesucht).
+            query: Freie Suchbegriffe (SUBJECT/FROM/BODY je Wort).
             max_results: Maximale Anzahl Ergebnisse.
             days: Zeitraum in Tagen (default 90).
+            sender: Absender-Teilstring (FROM).
+            content: Begriffe fuer Betreff/Text (SUBJECT/BODY je Wort).
 
         Returns:
             Liste von EmailMessage, neueste zuerst.
         """
         since = (datetime.now() - timedelta(days=days)).strftime("%d-%b-%Y")
 
-        # Einzelne Wörter extrahieren für breitere Suche
-        words = query.split()
-
-        if len(words) == 1:
-            # Ein Wort: einfache OR-Suche über alle Felder
-            q = self._escape_imap_quoted(query)
-            criteria = f'(OR OR SUBJECT "{q}" FROM "{q}" BODY "{q}") SINCE {since}'
-        else:
-            # Mehrere Wörter: jedes Wort muss irgendwo vorkommen (OR über Felder)
+        parts: list[str] = []
+        for w in search_words(query):
+            ew = self._escape_imap_quoted(w)
             # "RK Bedachung" → Mails die "RK" UND "Bedachung" irgendwo enthalten
-            word_criteria = []
-            for w in words:
-                ew = self._escape_imap_quoted(w)
-                word_criteria.append(f'(OR OR SUBJECT "{ew}" FROM "{ew}" BODY "{ew}")')
-            criteria = " ".join(word_criteria) + f" SINCE {since}"
+            parts.append(f'(OR OR SUBJECT "{ew}" FROM "{ew}" BODY "{ew}")')
+        sender_phrase = strip_sender(sender or "")
+        if sender_phrase:
+            parts.append(f'FROM "{self._escape_imap_quoted(sender_phrase)}"')
+        for w in search_words(content or ""):
+            ew = self._escape_imap_quoted(w)
+            parts.append(f'(OR SUBJECT "{ew}" BODY "{ew}")')
 
+        if not parts:
+            return []
+
+        criteria = " ".join(parts) + f" SINCE {since}"
         return self._fetch_mails(criteria, max_results=max_results, is_unread=False)
 
     def get_unread_count(self) -> int:

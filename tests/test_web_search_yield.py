@@ -61,6 +61,13 @@ def handler() -> RemoteCommandHandler:
         ("suche emails von Lisa", "mail_search"),
         # Termin
         ("suche termin am Freitag", "termin_search"),
+        # #1644 T-E1/T-E4: Plural und Objekt ohne Praeposition
+        ("suche termine mit mutter", "termin_search"),
+        ("suche termin mutter", "termin_search"),
+        ("suche termine mutter", "termin_search"),
+        ("such mal den termin mit mutter", "termin_search"),
+        ("suche meine termine mit mutter", "termin_search"),
+        ("suche termine für morgen", "termin_search"),
         # Rezept (R1: Fachobjekt genuegt, auch ohne Praeposition)
         ("suche ein Rezept für Kürbissuppe", "recipe_lookup"),
         ("such mir ein rezept mit hähnchen", "recipe_lookup"),
@@ -90,6 +97,12 @@ def test_web_search_yields_to_domain(
         "suche mail Rechnung",
         # cocktail braucht eine Praeposition
         "suche cocktail bars leipzig",
+        # #1644 T: Termin-Gegenproben (Wortgrenze bzw. expliziter Marker)
+        "suche terminplaner app",
+        "suche terminvereinbarung zahnarzt",
+        "suche termin beim arzt online",
+        "google termin buergeramt",
+        "suche nach termin buergeramt im internet",
         # Explizite Websuche: Verb bzw. Marker
         "google Lasagne Rezept",
         "google mal rezept fuer lasagne",
@@ -114,8 +127,9 @@ def test_web_search_stays(handler: RemoteCommandHandler, text: str) -> None:
         # einem Listen-Command ignoriert).
         "suche notizen",
         "suche mails",
-        # termin_search versteht "termine fuer ..." nicht -> kein Such-Kandidat
-        "suche termine für morgen",
+        # "suche termine für morgen" stand hier (#1596: termin_search kannte
+        # den Plural nicht). Seit #1644 T-E1/T-E4 ist es eine Terminsuche,
+        # siehe test_web_search_yields_to_domain.
     ],
 )
 def test_non_search_domain_candidate_does_not_suppress_web_search(

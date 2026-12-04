@@ -58,6 +58,13 @@ class ConfirmationParent(Protocol):
     ) -> None:
         pass
 
+    def _maybe_register_command_list(
+        self,
+        msg: IncomingMessage,
+        result: CommandResult,
+    ) -> None:
+        pass
+
 
 class ConfirmationMixinBase:
     """Gemeinsame Basis: Parent-Ref + handler-übergreifende Lookups."""

@@ -570,3 +570,27 @@ class TestFormatNoteShort:
         result = _format_note_short(note)
         assert result.endswith("...")
         assert result.startswith("#3 ")
+
+
+# ---------------------------------------------------------------------------
+# #1644 R-E3: Ergebnisstatus statt Fehleralarm
+# ---------------------------------------------------------------------------
+
+
+def test_note_add_missing_text_is_needs_input(handler):
+    result = handler.execute("note_add", "notiz")
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+def test_note_search_missing_query_is_needs_input(handler):
+    result = handler.execute("note_search", "notizen")
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+def test_note_search_no_hits_is_not_found(handler, notes):
+    notes.search.return_value = []
+    result = handler.execute("note_search", "notizen suche Vermieter")
+    assert result.success is True
+    assert result.kind == "not_found"

@@ -13,7 +13,7 @@ from __future__ import annotations
 import calendar
 import logging
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
@@ -21,10 +21,13 @@ from elder_berry.comms.commands.base import (
     CommandPlugin,
     CommandResult,
     HandlerContext,
+    strip_filler_suffix,
     user_friendly_error,
 )
+from elder_berry.tools.birthdays import birthday_lines
 
 if TYPE_CHECKING:
+    from elder_berry.tools.contact_store import ContactStore
     from elder_berry.tools.google_calendar import (
         CalendarEvent,
         GoogleCalendarClient,
@@ -40,6 +43,21 @@ TERMINE_PATTERN = re.compile(
     r"^termine?\s+(morgen|woche|nächste\s+woche|diese\s+woche"
     r"|monat|dieser\s+monat|diesen\s+monat|restlicher\s+monat"
     r"|(\d{1,2}))$",
+    re.IGNORECASE,
+)
+
+# #1644 T-E6: Natuerlichsprachige Terminliste -- "zeig (mir) (meine)
+# termine", "zeig mir termine der nächsten tage", "termine der nächsten
+# woche", "zeig mir termine in den nächsten 3 tagen". Ohne Zeitangabe
+# heute (wie "termine"), "nächste(n) tage"/"woche" = 7 Tage, mit Zahl N Tage.
+# Ohne diesen Eintrag griff CONTACT_LOOKUP ("zeig <name>") bzw. gar nichts.
+TERMINE_LIST_NL_PATTERN = re.compile(
+    r"^(?:(?:zeig(?:e)?|liste?|nenn(?:e)?)\s+(?:mir\s+)?(?:(?:meine|die|alle)\s+)?termine"
+    # "zeig mir" ist ein Router-Fuellwort und wird vorher entfernt
+    r"|(?:(?:meine|die|alle)\s+)?termine)"
+    r"(?:\s+(?:der|in\s+den|f(?:ü|ue)r\s+die|f(?:ü|ue)r|in)?\s*"
+    r"(?:n(?:ä|ae)chsten|kommenden)\s+(?:(\d{1,2})\s+)?(tagen?|woche))?"
+    r"\s*\??$",
     re.IGNORECASE,
 )
 
@@ -92,11 +110,33 @@ TERMIN_DELETE_PATTERN = re.compile(
 )
 
 # Regex für Termin-Suche: "termin suche Zahnarzt", "suche den termin Zahnarzt"
+# #1644 T-E1: Plural "termine" und Fuellwoerter (mal/mir/bitte, den/die/
+# meine) -- "suche termine mit mutter", "such mal den termin mit mutter".
 TERMIN_SEARCH_PATTERN = re.compile(
     r"(?:termine?\s+(?:suche?|finde?|such)\s+(.+)"
-    r"|(?:suche?|finde?)\s+(?:mir\s+)?(?:bitte\s+)?(?:den\s+)?termin\s+(.+))",
+    r"|(?:suche?|finde?)\s+(?:(?:mal|mir|bitte)\s+)*"
+    r"(?:(?:den|die|meine?n?)\s+)?termine?\s+(.+))",
     re.IGNORECASE,
 )
+
+#: #1644 T-E2: Fuehrende Praepositionen/Fuellwoerter der Termin-Query
+#: ("mit mutter" -> "mutter"). Datumsangaben ("am Freitag", "morgen")
+#: bleiben bewusst Volltext; ein Datumsfilter ist ein eigener Punkt.
+_TERMIN_QUERY_LEADING_WORDS = frozenset(
+    {
+        "mit", "von", "bei", "beim", "zu", "zum", "zur",
+        "fuer", "für", "ueber", "über", "im",
+        "mal", "bitte", "den", "die", "meine",
+    }
+)  # fmt: skip
+
+
+def clean_termin_query(query: str) -> str:
+    """Entfernt fuehrende Praepositionen/Fuellwoerter aus der Termin-Query."""
+    words = query.split()
+    while words and words[0].lower() in _TERMIN_QUERY_LEADING_WORDS:
+        words.pop(0)
+    return " ".join(words)
 
 
 # ------------------------------------------------------------------
@@ -178,8 +218,13 @@ class CalendarCommandHandler(CommandHandler):
     def __init__(
         self,
         calendar: GoogleCalendarClient | None = None,
+        contact_store: ContactStore | None = None,
+        default_user_id: str = "",
     ) -> None:
         self._calendar = calendar
+        # #1644 G-E1: Geburtstage in der Terminliste (Quelle wie Briefing)
+        self._contact_store = contact_store
+        self._default_user_id = default_user_id
         self._last_events: list[CalendarEvent] = []
 
     # -- CommandHandler interface ------------------------------------
@@ -197,6 +242,7 @@ class CalendarCommandHandler(CommandHandler):
             (TERMIN_DELETE_PATTERN, "termin_delete", False, False),
             (TERMIN_SEARCH_PATTERN, "termin_search", False, True),
             (TERMINE_PATTERN, "termine", False, False),
+            (TERMINE_LIST_NL_PATTERN, "termine", False, False),
         ]
 
     @property
@@ -206,7 +252,8 @@ class CalendarCommandHandler(CommandHandler):
             "termine morgen: Termine morgen",
             "termine woche: Termine der nächsten 7 Tage",
             "termine monat: Termine bis Monatsende",
-            "termin suche <begriff>: Termine durchsuchen",
+            "termin suche <begriff>: Termine durchsuchen (auch 'suche termine mit <name>')",
+            "zeig mir termine der nächsten tage: Termine der nächsten 7 Tage",
             "termin: <Titel> <Datum> <Uhrzeit>: Termin erstellen (morgen, übermorgen, DD.MM, YYYY-MM-DD)",
             "lösche termin <Titel/ID>: Termin löschen",
             "lösche den 2. termin / lösche alle termine: Aus letztem Ergebnis",
@@ -296,29 +343,39 @@ class CalendarCommandHandler(CommandHandler):
         if not self._calendar:
             return self.not_configured("termine", "Kalender", setup_step=4)
 
-        normalized = raw_text.strip().lower()
+        # Lesender Command: auch Suffix-Fuellwoerter ignorieren, sonst faellt
+        # "termine der nächsten 3 tage bitte" auf heute zurueck (PR #426,
+        # Codex P2). execute() strippt bewusst nur Prefix-Fuellwoerter.
+        normalized = strip_filler_suffix(raw_text.strip().lower())
         match = TERMINE_PATTERN.match(normalized)
 
+        # #1644 G-E1: Geburtstagsfenster = Zeitraum der Liste
+        bday_offset, bday_days = 0, 1
         try:
             # Keyword-Variante hat Vorrang (z.B. "nächste woche" → termine_woche)
             if variant == "termine_monat":
                 days = self._days_remaining_in_month()
                 events = self._calendar.get_events(days=days)
                 label = f"Termine (restlicher Monat, {days} Tage)"
+                bday_days = days
             elif variant == "termine_woche":
                 events = self._calendar.get_events(days=7)
                 label = "Termine (nächste 7 Tage)"
+                bday_days = 7
             elif variant == "termine_morgen":
                 events = self._calendar.get_tomorrow()
                 label = "Termine morgen"
+                bday_offset = 1
             elif match:
                 param = match.group(1).lower()
                 if param == "morgen":
                     events = self._calendar.get_tomorrow()
                     label = "Termine morgen"
+                    bday_offset = 1
                 elif param in ("woche", "nächste woche", "diese woche"):
                     events = self._calendar.get_events(days=7)
                     label = "Termine (nächste 7 Tage)"
+                    bday_days = 7
                 elif param in (
                     "monat",
                     "dieser monat",
@@ -328,10 +385,22 @@ class CalendarCommandHandler(CommandHandler):
                     days = self._days_remaining_in_month()
                     events = self._calendar.get_events(days=days)
                     label = f"Termine (restlicher Monat, {days} Tage)"
+                    bday_days = days
                 elif match.group(2):
                     days = int(match.group(2))
                     events = self._calendar.get_events(days=days)
                     label = f"Termine (nächste {days} Tage)"
+                    bday_days = days
+                else:
+                    events = self._calendar.get_today()
+                    label = "Termine heute"
+            elif nl_match := TERMINE_LIST_NL_PATTERN.match(normalized):
+                # #1644 T-E6: "zeig mir termine der nächsten (3) tage/woche"
+                if nl_match.group(2):
+                    days = int(nl_match.group(1) or 7)
+                    events = self._calendar.get_events(days=days)
+                    label = f"Termine (nächste {days} Tage)"
+                    bday_days = days
                 else:
                     events = self._calendar.get_today()
                     label = "Termine heute"
@@ -343,6 +412,9 @@ class CalendarCommandHandler(CommandHandler):
             self._last_events = events
 
             text = f"{label}:\n{self._calendar.format_events(events)}"
+            birthdays = self._birthday_block(bday_offset, bday_days)
+            if birthdays:
+                text += f"\n\n{birthdays}"
             return CommandResult(command="termine", success=True, text=text)
 
         except Exception as e:
@@ -352,6 +424,31 @@ class CalendarCommandHandler(CommandHandler):
                 success=False,
                 text=user_friendly_error(e, "Kalender"),
             )
+
+    def _birthday_block(self, offset: int, days: int) -> str:
+        """#1644 G-E1: Block "Geburtstage:" fuer den Zeitraum der Liste.
+
+        Quelle wie im Morgen-Briefing (ContactStore, G3(1) aus #1639). Leer,
+        wenn kein Store verdrahtet ist, keine Geburtstage anstehen oder der
+        Store-Zugriff scheitert (die Terminliste selbst bleibt dann intakt).
+        """
+        if self._contact_store is None or not self._default_user_id:
+            return ""
+        today = date.today()
+        try:
+            lines = birthday_lines(
+                self._contact_store,
+                self._default_user_id,
+                start=today + timedelta(days=offset),
+                days=days,
+                today=today,
+            )
+        except Exception as e:
+            logger.warning("Geburtstage fuer Terminliste nicht lesbar: %s", e)
+            return ""
+        if not lines:
+            return ""
+        return "Geburtstage:\n" + "\n".join(f"  {line}" for line in lines)
 
     @staticmethod
     def _days_remaining_in_month() -> int:
@@ -440,17 +537,30 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_search",
                 success=False,
                 text="Suchbegriff fehlt. Beispiel: termin suche Zahnarzt",
+                kind="needs_input",
             )
 
-        # Zwei alternative Gruppen im Pattern
-        query = (match.group(1) or match.group(2) or "").strip()
+        # Zwei alternative Gruppen im Pattern; #1644 T-E2: "mit mutter" -> "mutter"
+        query = clean_termin_query((match.group(1) or match.group(2) or "").strip())
+        if not query:
+            return CommandResult(
+                command="termin_search",
+                success=False,
+                text="Suchbegriff fehlt. Beispiel: termin suche Zahnarzt",
+                kind="needs_input",
+            )
         try:
             events = self._calendar.search_events(query, days=90)
             if not events:
+                # #1644 T-E5: Websuche bleibt per "google" erreichbar
                 return CommandResult(
                     command="termin_search",
                     success=True,
-                    text=f"Keine Termine gefunden für '{query}'.",
+                    text=(
+                        f"Keine Termine gefunden für '{query}'. "
+                        f"Im Internet suchen? Sag 'google {query}'."
+                    ),
+                    kind="not_found",
                 )
 
             self._last_events = events
@@ -739,12 +849,18 @@ class CalendarCommandHandler(CommandHandler):
 HELP_SECTION_CALENDAR = """Kalender:
   termine / termine morgen / termine woche / termine monat
   termin suche <Begriff> -- Termin suchen (naechste 90 Tage)
+  suche termine mit <Name> -- ebenso, jedes Wort muss vorkommen
+  zeig mir termine der naechsten (N) tage -- Terminliste
   termin: Titel morgen 14:00 -- Termin erstellen
   loesche termin <Titel/ID> / loesche alle termine"""
 
 
 def _factory(ctx: HandlerContext) -> CommandHandler | None:
-    return CalendarCommandHandler(calendar=ctx.calendar)
+    return CalendarCommandHandler(
+        calendar=ctx.calendar,
+        contact_store=ctx.contact_store,
+        default_user_id=ctx.default_user_id,
+    )
 
 
 PLUGIN = CommandPlugin(
