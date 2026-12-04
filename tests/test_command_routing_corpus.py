@@ -402,6 +402,9 @@ CORPUS: list[tuple[str, str | None, str, str]] = [
     ('termine nächsten freitag', 'termine', 'smoke', '#1684 E5'),
     ('termine heute', 'termine', 'smoke', '#1684 E5: jetzt Pattern statt Keyword'),
     ('termine naechste woche', 'termine', 'smoke', '#1684 E5'),
+    # #1689 E7: "in der nächsten woche" (Kalenderwoche)
+    ('termine in der nächsten woche', 'termine', 'smoke', '#1689 E7'),
+    ('zeig mir termine in der nächsten woche', 'termine', 'smoke', '#1689 E7'),
     # #1684 E6: "termine mit X [Datum]" ohne Suchverb -> Terminsuche
     ('termine mit Lisa morgen', 'termin_search', 'smoke', '#1684 E6'),
     ('termine mit Lisa', 'termin_search', 'smoke', '#1684 E6'),

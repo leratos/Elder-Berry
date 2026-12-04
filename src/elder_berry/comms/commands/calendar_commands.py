@@ -60,13 +60,14 @@ TERMINE_PATTERN = re.compile(
 # #1644 T-E6: Natuerlichsprachige Terminliste -- "zeig (mir) (meine)
 # termine", "zeig mir termine der nächsten tage", "termine der nächsten
 # woche", "zeig mir termine in den nächsten 3 tagen". Ohne Zeitangabe
-# heute (wie "termine"), "nächste(n) tage"/"woche" = 7 Tage, mit Zahl N Tage.
+# heute (wie "termine"), "nächste(n) tage" = 7 Tage, mit Zahl N Tage.
+# "der/in der nächsten woche" ist seit #1689 E7 die Kalenderwoche Mo-So.
 # Ohne diesen Eintrag griff CONTACT_LOOKUP ("zeig <name>") bzw. gar nichts.
 TERMINE_LIST_NL_PATTERN = re.compile(
     r"^(?:(?:zeig(?:e)?|liste?|nenn(?:e)?)\s+(?:mir\s+)?(?:(?:meine|die|alle)\s+)?termine"
     # "zeig mir" ist ein Router-Fuellwort und wird vorher entfernt
     r"|(?:(?:meine|die|alle)\s+)?termine)"
-    r"(?:\s+(?:der|in\s+den|f(?:ü|ue)r\s+die|f(?:ü|ue)r|in)?\s*"
+    r"(?:\s+(?:der|in\s+der|in\s+den|f(?:ü|ue)r\s+die|f(?:ü|ue)r|in)?\s*"
     r"(?:n(?:ä|ae)chsten|kommenden)\s+(?:(\d{1,2})\s+)?(tagen?|woche))?"
     r"\s*\??$",
     re.IGNORECASE,
@@ -475,7 +476,13 @@ class CalendarCommandHandler(CommandHandler):
             return _day_or_week(param)
         nl_match = TERMINE_LIST_NL_PATTERN.match(normalized)
         if nl_match and nl_match.group(2):
-            # #1644 T-E6: "zeig mir termine der nächsten (3) tage/woche"
+            if nl_match.group(2).lower() == "woche" and not nl_match.group(1):
+                # #1689 E7: "der/in der nächsten woche" = Kalenderwoche Mo-So
+                # wie "termine nächste woche" (aendert #1644 T-E6 bewusst).
+                _, rng = extract_date_range(normalized, now)
+                if rng is not None:
+                    return f"Termine {rng.label}", rng
+            # #1644 T-E6: "zeig mir termine der nächsten (3) tage"
             days = int(nl_match.group(1) or 7)
             return f"Termine (nächste {days} Tage)", days
         return _day_or_week("heute")

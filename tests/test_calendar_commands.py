@@ -598,7 +598,8 @@ def test_termin_search_not_found_hint(handler, calendar):
         ("zeig mir termine der nächsten tage", 7),
         ("zeig mir termine in den nächsten tage", 7),
         ("zeig mir termine in den nächsten 3 tagen", 3),
-        ("termine der nächsten woche", 7),
+        # "termine der nächsten woche" ist seit #1689 E7 die Kalenderwoche,
+        # siehe test_e7_week_phrasings_are_calendar_week
         ("zeige meine termine für die nächsten 5 tage", 5),
     ],
 )
@@ -616,7 +617,7 @@ def test_termine_nl_list_days(handler, calendar, text, days):
         # kippen (execute() strippt nur Prefix-Fuellwoerter).
         ("termine der nächsten 3 tage bitte", 3),
         ("zeig mir termine der nächsten tage mal", 7),
-        ("termine der nächsten woche bitte?", 7),
+        ("termine der nächsten tage bitte?", 7),
         ("termine woche bitte", 7),
     ],
 )
@@ -1065,3 +1066,55 @@ def test_termine_mit_x_without_date_searches_90_days(calendar, text, query):
 )
 def test_e6_counter_examples_do_not_match_search(text):
     assert TERMIN_SEARCH_PATTERN.search(text) is None
+
+
+# ---------------------------------------------------------------------------
+# #1689 E7: "Woche" mit diese/naechste einheitlich als Kalenderwoche Mo-So
+# ---------------------------------------------------------------------------
+
+_NEXT_WEEK = _berlin_day(2026, 12, 7, days=7)  # von Mittwoch 02.12. aus
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        ("termine", "termine nächste woche"),
+        ("termine", "termine der nächsten woche"),
+        ("termine", "termine in der nächsten woche"),
+        ("termine", "zeig mir termine der nächsten woche"),
+        ("termine", "termine der kommenden woche"),
+        ("termine", "termine der nächsten woche bitte?"),
+        ("termine_woche", "was hab ich nächste woche"),
+    ],
+)
+def test_e7_week_phrasings_are_calendar_week(calendar, command, text):
+    """DL8: alle Formulierungen -> dieselbe Kalenderwoche (aendert #1644 T-E6)."""
+    handler = _dated_handler(calendar, _WED)
+    result = handler.execute(command, text)
+    calendar.get_events_range.assert_called_once_with(**_NEXT_WEEK)
+    calendar.get_events.assert_not_called()
+    assert (result.text or "").startswith("Termine nächste Woche (07.12.-13.12.):")
+
+
+def test_e7_diese_woche_calendar_week(calendar):
+    handler = _dated_handler(calendar, _WED)
+    handler.execute("termine", "termine diese woche")
+    calendar.get_events_range.assert_called_once_with(
+        **_berlin_day(2026, 11, 30, days=7)
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "text", "days"),
+    [
+        ("termine", "termine woche", 7),
+        ("termine_woche", "wochenplan", 7),
+        ("termine", "termine der nächsten tage", 7),
+        ("termine", "zeig mir termine in den nächsten 3 tagen", 3),
+    ],
+)
+def test_e7_rolling_windows_remain(calendar, command, text, days):
+    handler = _dated_handler(calendar, _WED)
+    handler.execute(command, text)
+    calendar.get_events.assert_called_once_with(days=days)
+    calendar.get_events_range.assert_not_called()
