@@ -414,6 +414,9 @@ CORPUS: list[tuple[str, str | None, str, str]] = [
     ('termine zum Zahnarzt', 'termin_search', 'smoke', '#1684 E6'),
     ('termine über Steuer', 'termin_search', 'smoke', '#1684 E6'),
     ('termin mit Lisa morgen', 'termin_create', 'smoke', '#1684 E6: Singular+Datum bleibt Erstellen'),
+    # #1689 E8: eindeutige Anlege-Form des bestaetigten Vorschlags
+    ('termin eintragen: mit Lisa 2026-12-05', 'termin_create', 'smoke', '#1689 E8'),
+    ('termin eintragen: Zahnarzt 2026-12-05 14:00', 'termin_create', 'smoke', '#1689 E8'),
     # #1684 E6 Gegenproben: bleiben Terminliste
     ('termine morgen', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
     ('termine der nächsten tage', 'termine', 'smoke', '#1684 E6 Gegenprobe'),

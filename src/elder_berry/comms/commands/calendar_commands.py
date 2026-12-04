@@ -82,9 +82,12 @@ TERMINE_LIST_NL_PATTERN = re.compile(
 # "termin: Urlaub 15.07"  (Ganztags ohne Uhrzeit)
 # Auch ohne Doppelpunkt: "termin Zahnarzt morgen 14:00"
 # Auch mit "erstelle": "erstelle termin Zahnarzt morgen 14:00"
+# #1689 E8: "termin eintragen: <Titel> <YYYY-MM-DD> [HH:MM]" ist die
+# eindeutige Form (bestaetigter Vorschlag) und legt immer sofort an.
 TERMIN_CREATE_PATTERN = re.compile(
     r"^(?:bitte\s+)?"
-    r"(?:erstelle?\s+(?:(?:einen?\s+)?termin\s*[:\s]?\s*)"  # "erstelle termin ..."
+    r"(?:termin\s+eintragen\s*:\s*"  # eindeutige Form (#1689 E8)
+    r"|erstelle?\s+(?:(?:einen?\s+)?termin\s*[:\s]?\s*)"  # "erstelle termin ..."
     r"|(?:neuer?)\s+termin[:\s]\s*"  # "neuer termin: ..."
     r"|termin[:\s]\s*)"  # oder "termin: ..."
     r"(.+?)\s+"  # Titel (non-greedy)
@@ -97,6 +100,39 @@ TERMIN_CREATE_PATTERN = re.compile(
     r"(?:\s+wiederhol(?:en|end))?)?$",
     re.IGNORECASE,
 )
+
+#: #1689 E8: Praefix der eindeutigen Anlege-Form (siehe TERMIN_CREATE_PATTERN).
+_TERMIN_EXPLICIT_PREFIX = re.compile(
+    r"^(?:bitte\s+)?termin\s+eintragen\s*:", re.IGNORECASE
+)
+
+#: #1689 E8: Beginnt der Titel hiermit, war vermutlich Suchen gemeint.
+_CREATE_AMBIGUOUS_TITLE_PREPOSITIONS = frozenset(
+    {"mit", "bei", "beim", "zu", "zum", "zur", "von", "ueber", "über"}
+)
+
+
+def _title_starts_with_preposition(title: str) -> bool:
+    words = title.split()
+    return bool(words) and words[0].lower() in _CREATE_AMBIGUOUS_TITLE_PREPOSITIONS
+
+
+def termin_create_explicit_command(
+    title: str, day: date, time_str: str | None, recurrence_str: str | None
+) -> str:
+    """Eindeutige Anlege-Form fuer den bestaetigten Vorschlag (#1689 E8).
+
+    Mit ISO-Datum, damit ein "ja" nach Mitternacht nicht "morgen" neu
+    aufloest, und mit dem Praefix "termin eintragen:", der nie erneut
+    einen Vorschlag ausloest (keine Endlosschleife).
+    """
+    parts = [f"termin eintragen: {title}", day.isoformat()]
+    if time_str:
+        parts.append(time_str)
+    if recurrence_str:
+        parts.append(recurrence_str)
+    return " ".join(parts)
+
 
 # Regex für Termin löschen:
 # "termin löschen abc123", "lösche termin abc123", "lösche den termin abc123"
@@ -510,6 +546,33 @@ class CalendarCommandHandler(CommandHandler):
         last_day = calendar.monthrange(today.year, today.month)[1]
         return last_day - today.day + 1  # +1: heute mitzählen
 
+    def _termin_create_proposal(
+        self,
+        title: str,
+        day: date,
+        time_str: str | None,
+        recurrence_str: str | None,
+    ) -> CommandResult:
+        """#1689 E8: Rueckfrage statt sofortigem Anlegen (PendingInitiative).
+
+        "ja" fuehrt die eindeutige Form aus, jede andere Nachricht verwirft
+        den Vorschlag (Bridge, #1661/#1669). LLM- und Sequenz-Pfade legen
+        sofort an (``action_deferred``, siehe CommandResult).
+        """
+        today = self._clock().astimezone(BERLIN).date()
+        when = f"um {time_str}" if time_str else "ganztägig"
+        recurrence = f" ({recurrence_str})" if recurrence_str else ""
+        label = day_range(day, today).label
+        return CommandResult(
+            command="termin_create",
+            success=True,
+            text=f"Soll ich '{title}' {label} {when}{recurrence} eintragen?",
+            proposed_command=termin_create_explicit_command(
+                title, day, time_str, recurrence_str
+            ),
+            action_deferred=True,
+        )
+
     def _cmd_termin_create(self, raw_text: str) -> CommandResult:
         """Neuen Termin erstellen."""
         if not self._calendar:
@@ -553,6 +616,14 @@ class CalendarCommandHandler(CommandHandler):
                 )
         else:
             start = date_parsed
+
+        # #1689 E8: Mehrdeutiges Anlegen (ganztaegig oder Titel mit
+        # Praeposition, z.B. "termin mit Lisa morgen") nur als Vorschlag.
+        explicit = bool(_TERMIN_EXPLICIT_PREFIX.match(raw_text.strip()))
+        if not explicit and (all_day or _title_starts_with_preposition(title)):
+            return self._termin_create_proposal(
+                title, date_parsed.date(), time_str, recurrence_str
+            )
 
         recurrence = _parse_recurrence(recurrence_str) if recurrence_str else None
 

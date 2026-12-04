@@ -190,6 +190,20 @@ class BridgeMessageHandler(
                 timeout=timeout,
             )
 
+            # #1689 E8: Zurueckgestellte Aktion (z.B. mehrdeutiges Termin-
+            # Anlegen) ist nur fuer direkt getippte Nachrichten ein Vorschlag.
+            # LLM-initiiert bzw. bestaetigte Initiative: sofort ausfuehren.
+            if result.action_deferred is True and msg.sender in self._in_llm_command:
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        self._remote_commands.complete_deferred,
+                        command,
+                        result,
+                    ),
+                    timeout=timeout,
+                )
+
             # Fallthrough: Command erkannt aber nichts gefunden → LLM
             # ABER: nicht wenn wir bereits aus einem LLM-initiierten Command
             # kommen (verhindert Endlosrekursion LLM→Command→fallthrough→LLM)

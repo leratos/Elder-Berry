@@ -511,3 +511,124 @@ def test_mail_proposal_expired_ja_is_normal_message() -> None:
         bridge._handler.handle_assistant_message.assert_called_once()
 
     run_async(_test())
+
+
+# --- #1689 E8: mehrdeutiges termin_create als Vorschlag ----------------------
+
+
+def _termin_bridge(
+    assistant: MagicMock | None = None,
+) -> tuple[MockChannel, MatrixBridge, PendingInitiativeStore, MagicMock]:
+    """Bridge mit ECHTEM Router + Kalender-Handler (Client gemockt)."""
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    cal = MagicMock()
+    created = MagicMock()
+    created.format_short.return_value = "Sa 05.12. mit Lisa"
+    cal.create_event.return_value = created
+    cal.get_events_range.return_value = []
+    cal.format_events.return_value = "Keine Termine."
+    rc = RemoteCommandHandler(ctx=HandlerContext(calendar=cal))
+    ch, bridge, store = _make_bridge(
+        remote_commands=rc, assistant=assistant or MagicMock()
+    )
+    return ch, bridge, store, cal
+
+
+_AMBIGUOUS = "termin mit Lisa 05.12.2026"
+
+
+def test_e8_ambiguous_create_stores_proposal_not_event() -> None:
+    async def _test() -> None:
+        ch, bridge, store, cal = _termin_bridge()
+        await bridge._handle_message(_make_msg(_AMBIGUOUS))
+
+        cal.create_event.assert_not_called()
+        assert _texts(ch)[-1].startswith("Soll ich 'mit Lisa' am Sa 05.12.")
+        initiative = store.get(USER)
+        assert initiative is not None
+        assert initiative.proposed_command == "termin eintragen: mit Lisa 2026-12-05"
+
+    run_async(_test())
+
+
+def test_e8_ja_creates_exactly_once_without_new_proposal() -> None:
+    async def _test() -> None:
+        ch, bridge, store, cal = _termin_bridge()
+        await bridge._handle_message(_make_msg(_AMBIGUOUS))
+
+        await bridge._handle_message(_make_msg("ja"))
+
+        cal.create_event.assert_called_once()
+        assert cal.create_event.call_args.kwargs["summary"] == "mit Lisa"
+        assert store.get(USER) is None  # kein neuer Vorschlag -> keine Schleife
+        assert _texts(ch)[-1] == "Termin erstellt: Sa 05.12. mit Lisa"
+
+        # ein zweites "ja" legt nichts mehr an
+        bridge._handler.handle_assistant_message = AsyncMock()
+        await bridge._handle_message(_make_msg("ja"))
+        cal.create_event.assert_called_once()
+
+    run_async(_test())
+
+
+def test_e8_other_message_discards_proposal() -> None:
+    async def _test() -> None:
+        ch, bridge, store, cal = _termin_bridge()
+        await bridge._handle_message(_make_msg(_AMBIGUOUS))
+
+        await bridge._handle_message(_make_msg("zeig meine termine"))
+
+        assert store.get(USER) is None
+        cal.create_event.assert_not_called()
+        assert _texts(ch)[-1].startswith("Termine heute:")
+
+    run_async(_test())
+
+
+def test_e8_nein_cancels() -> None:
+    async def _test() -> None:
+        ch, bridge, store, cal = _termin_bridge()
+        await bridge._handle_message(_make_msg(_AMBIGUOUS))
+
+        await bridge._handle_message(_make_msg("nein"))
+
+        assert store.get(USER) is None
+        cal.create_event.assert_not_called()
+        assert _texts(ch)[-1] == "Ok, dann lasse ich das."
+
+    run_async(_test())
+
+
+def test_e8_unambiguous_create_is_immediate() -> None:
+    async def _test() -> None:
+        ch, bridge, store, cal = _termin_bridge()
+        await bridge._handle_message(_make_msg("termin: Zahnarzt 05.12.2026 14:00"))
+
+        cal.create_event.assert_called_once()
+        assert store.get(USER) is None
+
+    run_async(_test())
+
+
+def test_e8_llm_remote_command_creates_immediately() -> None:
+    """LLM-Pfad ist nicht Teil von E8: remote_command legt sofort an."""
+
+    async def _test() -> None:
+        assistant = _assistant(
+            AssistantResult(
+                response="Ich trage es ein.",
+                action_executed="remote_command",
+                action_success=True,
+                action_params={"command": _AMBIGUOUS},
+            )
+        )
+        ch, bridge, store, cal = _termin_bridge(assistant=assistant)
+        await bridge._handle_message(_make_msg("trag mir lisa am samstag ein"))
+
+        cal.create_event.assert_called_once()
+        assert store.get(USER) is None
+        assert not any(t.startswith("Soll ich") for t in _texts(ch))
+
+    run_async(_test())

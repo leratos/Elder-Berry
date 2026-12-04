@@ -470,8 +470,11 @@ class TestTerminCreateAllDay:
     def test_create_all_day(self, handler, calendar):
         evt = _make_event("Urlaub", "new_ad")
         calendar.create_event.return_value = evt
-        result = handler.execute("termin_create", "termin: Urlaub 15.07")
+        # #1689 E8: ganztaegig ohne eindeutige Form ist ein Vorschlag, daher
+        # hier die eindeutige Form (Anlege-Logik selbst unveraendert).
+        result = handler.execute("termin_create", "termin eintragen: Urlaub 2027-07-15")
         assert result.success is True
+        assert result.action_deferred is False
         calendar.create_event.assert_called_once()
         call_kwargs = calendar.create_event.call_args.kwargs
         assert call_kwargs["all_day"] is True
@@ -482,7 +485,7 @@ class TestTerminCreateAllDay:
         calendar.create_event.return_value = evt
         result = handler.execute(
             "termin_create",
-            "termin: Geburtstag Lisa 28.09 jährlich",
+            "termin eintragen: Geburtstag Lisa 2027-09-28 jährlich",  # #1689 E8
         )
         assert result.success is True
         call_kwargs = calendar.create_event.call_args.kwargs
@@ -1118,3 +1121,103 @@ def test_e7_rolling_windows_remain(calendar, command, text, days):
     handler.execute(command, text)
     calendar.get_events.assert_called_once_with(days=days)
     calendar.get_events_range.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# #1689 E8: Mehrdeutiges termin_create als Vorschlag statt sofort
+# ---------------------------------------------------------------------------
+
+from elder_berry.comms.commands.calendar_commands import (  # noqa: E402
+    TERMIN_CREATE_PATTERN as _CREATE,
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "question", "proposed"),
+    [
+        # (a) ganztaegig
+        (
+            "termin: Urlaub 15.07.2027",
+            "Soll ich 'Urlaub' am Do 15.07.2027 ganztägig eintragen?",
+            "termin eintragen: Urlaub 2027-07-15",
+        ),
+        # (b) Praeposition, auch mit Uhrzeit
+        (
+            "termin mit Lisa 05.12.2026 14:00",
+            "Soll ich 'mit Lisa' am Sa 05.12. um 14:00 eintragen?",
+            "termin eintragen: mit Lisa 2026-12-05 14:00",
+        ),
+        (
+            "termin zum Zahnarzt 05.12.2026",
+            "Soll ich 'zum Zahnarzt' am Sa 05.12. ganztägig eintragen?",
+            "termin eintragen: zum Zahnarzt 2026-12-05",
+        ),
+        # mit Wiederholung
+        (
+            "termin: Geburtstag Lisa 28.09.2027 jährlich",
+            "Soll ich 'Geburtstag Lisa' am Di 28.09.2027 ganztägig (jährlich) eintragen?",
+            "termin eintragen: Geburtstag Lisa 2027-09-28 jährlich",
+        ),
+    ],
+)
+def test_e8_ambiguous_create_is_proposal(calendar, text, question, proposed):
+    handler = _dated_handler(calendar, _FRI)
+    result = handler.execute("termin_create", text)
+    calendar.create_event.assert_not_called()
+    assert result.success is True
+    assert result.action_deferred is True
+    assert result.text == question
+    assert result.proposed_command == proposed
+    # eindeutige Form parst wieder als Anlegen
+    assert _CREATE.match(proposed)
+
+
+def test_e8_unambiguous_create_is_immediate(calendar):
+    calendar.create_event.return_value = _make_event("Zahnarzt", "z1")
+    handler = _dated_handler(calendar, _FRI)
+    result = handler.execute("termin_create", "termin: Zahnarzt 05.12.2026 14:00")
+    calendar.create_event.assert_called_once()
+    assert result.action_deferred is False
+    assert result.proposed_command is None
+
+
+def test_e8_explicit_form_creates_without_new_proposal(calendar):
+    """Die eindeutige Form loest nie erneut einen Vorschlag aus (keine Schleife)."""
+    calendar.create_event.return_value = _make_event("mit Lisa", "l1")
+    handler = _dated_handler(calendar, _FRI)
+    result = handler.execute("termin_create", "termin eintragen: mit Lisa 2026-12-05")
+    assert result.action_deferred is False
+    assert result.proposed_command is None
+    kwargs = calendar.create_event.call_args.kwargs
+    assert kwargs["summary"] == "mit Lisa"
+    assert kwargs["all_day"] is True
+    assert kwargs["start"] == datetime(2026, 12, 5)
+
+
+def test_e8_complete_deferred_creates_once():
+    """LLM-/Sequenz-Pfade: complete_deferred legt genau einmal an."""
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    cal = MagicMock()
+    cal.create_event.return_value = _make_event("mit Lisa", "l1")
+    rc = RemoteCommandHandler(ctx=HandlerContext(calendar=cal))
+    text = "termin mit Lisa 05.12.2026"
+    assert rc.parse_command(text) == "termin_create"
+    deferred = rc.execute("termin_create", text)
+    assert deferred.action_deferred is True
+    cal.create_event.assert_not_called()
+
+    final = rc.complete_deferred("termin_create", deferred)
+    cal.create_event.assert_called_once()
+    assert final.success is True
+    assert final.action_deferred is False
+
+
+def test_e8_complete_deferred_passes_through_normal_results():
+    from elder_berry.comms.commands.base import CommandResult
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    rc = RemoteCommandHandler()
+    normal = CommandResult(command="x", success=True, text="t")
+    assert rc.complete_deferred("x", normal) is normal
