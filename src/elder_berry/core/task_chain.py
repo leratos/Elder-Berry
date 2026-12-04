@@ -221,6 +221,9 @@ class TaskChainRunner:
         # Command ausführen
         try:
             result = self._remote_commands.execute(parsed_cmd, command)
+            if result.action_deferred is True:
+                # #1689 E8: in der Kette keine Rueckfrage, sofort ausfuehren
+                result = self._remote_commands.complete_deferred(parsed_cmd, result)
             result_text = result.history_text or result.text or ""
 
             # Ergebnis kürzen wenn nötig

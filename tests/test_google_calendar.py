@@ -248,6 +248,26 @@ class TestSearchEvents:
 
         assert events == []
 
+    @patch("elder_berry.tools.google_calendar.GoogleCalendarClient._get_service")
+    def test_search_events_uses_given_range(self, mock_get_service):
+        """#1676 E2: optionaler Zeitraum statt jetzt+days."""
+        from datetime import timezone
+
+        mock_service = MagicMock()
+        mock_get_service.return_value = mock_service
+        mock_service.events.return_value.list.return_value.execute.return_value = {
+            "items": []
+        }
+        client = GoogleCalendarClient(secret_store=_make_store_mock())
+        start = datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 5, 23, 0, tzinfo=timezone.utc)
+        client.search_events("Lisa", start=start, end=end)
+
+        kwargs = mock_service.events.return_value.list.call_args.kwargs
+        assert kwargs["timeMin"] == start.isoformat()
+        assert kwargs["timeMax"] == end.isoformat()
+        assert kwargs["q"] == "Lisa"
+
 
 class TestCreateEvent:
     @patch("elder_berry.tools.google_calendar.GoogleCalendarClient._get_service")
