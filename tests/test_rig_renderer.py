@@ -29,6 +29,9 @@ CLOSED = ("eye_left_close", "eye_right_close")
 SIDE = ("eye_left_side_open", "eye_right_side_open")
 SURPRISE = ("eye_left_surprise_open", "eye_right_surprise_open")
 CHEERFUL = ("eye_left_cheerful_open", "eye_right_cheerful_open")
+GLANCE_LEFT = ("eye_left_glance_left_open", "eye_right_glance_left_open")
+# Gibt es nur im Bestand, nicht in V2.
+WELCOME_EYES = ("eye_left_welcome_open", "eye_right_welcome_open")
 NEUTRAL = RenderPlan("relaxed", *OPEN, "mouth_neutral_close")
 OLD_BLUE = (0, 0, 255)
 WIDTH, HEIGHT = 720, 1280
@@ -106,18 +109,80 @@ class TestPlanSelection:
     @pytest.mark.parametrize(
         "plan",
         [
-            RenderPlan("welcome", *OPEN, "mouth_neutral_close"),
             RenderPlan("relaxed", "eye_left_open", "eye_right_close", "mouth_tiny"),
-            RenderPlan("relaxed", *CHEERFUL, "mouth_tiny"),
-            RenderPlan("relaxed", *OPEN, "mouth_grin"),
+            RenderPlan("relaxed", *WELCOME_EYES, "mouth_tiny"),
+            RenderPlan("relaxed", *OPEN, "mouth_confident_halfopen"),
             RenderPlan("relaxed", *OPEN, "mouth_neutral_close", effect="sparkle"),
         ],
-        ids=["body", "mixed_eyes", "cheerful_eyes", "mouth", "effect"],
+        ids=["mixed_eyes", "old_only_eyes", "old_only_mouth", "effect"],
     )
     def test_unsupported_plan_falls_back_completely(self, renderer, plan) -> None:
         assert not renderer.supports(plan)
         renderer.render(plan)
         assert _has_old_blue(renderer)
+
+    def test_emotion_body_uses_shared_v2_body(self, renderer) -> None:
+        """#1666/#1679: V2-Emotionen zeichnen den gemeinsamen relaxed-Körper."""
+        plan = RenderPlan("welcome", *CHEERFUL, "mouth_friendly_open")
+        assert renderer.supports(plan)
+        renderer.render(plan)
+        assert _screen(renderer) == _expected(
+            renderer, 0, CHEERFUL, "mouth_friendly_open"
+        )
+
+    @pytest.mark.parametrize(
+        ("body", "eyes", "mouth"),
+        [
+            (
+                "angry",
+                ("eye_left_angry_open", "eye_right_angry_open"),
+                "mouth_angry_open",
+            ),
+            ("idle", ("eye_left_side_open", "eye_right_side_open"), "mouth_smirk_open"),
+            (
+                "confident",
+                ("eye_left_confident_open", "eye_right_confident_open"),
+                "mouth_grin",
+            ),
+            (
+                "thinking",
+                ("eye_left_side_open", "eye_right_side_open"),
+                "mouth_think_close",
+            ),
+            (
+                "relaxed",
+                ("eye_left_tired_open", "eye_right_tired_open"),
+                "mouth_halfopen",
+            ),
+            ("shy", ("eye_left_shy_open", "eye_right_shy_open"), "mouth_shy_close"),
+            ("tired", ("eye_left_tired_open", "eye_right_tired_open"), "mouth_pout"),
+            ("shy", ("eye_left_sad_open", "eye_right_sad_open"), "mouth_pout"),
+        ],
+        ids=[
+            "angry",
+            "sarcastic",
+            "motivated",
+            "thoughtful",
+            "whisper",
+            "shy",
+            "depressed",
+            "sad",
+        ],
+    )
+    def test_all_configured_emotions_render_in_rig(
+        self, renderer, body, eyes, mouth
+    ) -> None:
+        plan = RenderPlan(body, *eyes, mouth)
+        assert renderer.supports(plan)
+        renderer.render(plan)
+        assert _screen(renderer) == _expected(renderer, 0, eyes, mouth)
+
+    def test_component_keys_include_v2_faces(self, renderer) -> None:
+        """Sonst filtert die IdleBehaviorPolicy glance_left (nur V2) heraus."""
+        keys = renderer.component_keys
+        assert "eye_left_glance_left_open" in keys
+        assert "mouth_grin" in keys
+        assert "relaxed" in keys  # Bestand bleibt enthalten
 
     def test_custom_body_keys(self, make_renderer) -> None:
         r = make_renderer(rig_body_keys=("idle",))
@@ -179,6 +244,11 @@ class TestFrame:
         [
             (IdleBlinkOverrides(idle_eyes=SIDE), SIDE, "mouth_neutral_close"),
             (
+                IdleBlinkOverrides(idle_eyes=GLANCE_LEFT),
+                GLANCE_LEFT,
+                "mouth_neutral_close",
+            ),
+            (
                 IdleBlinkOverrides(idle_eyes=SURPRISE, idle_mouth="mouth_open"),
                 SURPRISE,
                 "mouth_open",
@@ -189,7 +259,7 @@ class TestFrame:
                 "mouth_friendly_open",
             ),
         ],
-        ids=["glance", "surprise", "smile"],
+        ids=["glance_right", "glance_left", "surprise", "smile"],
     )
     def test_idle_actions_stay_in_rig(self, renderer, idle, eyes, mouth) -> None:
         """Seit #1668 laufen alle Neutral-Idle-Aktionen ohne Figurwechsel."""
@@ -209,7 +279,7 @@ class TestFrame:
     ) -> None:
         renderer.update()
         rig_frame = _screen(renderer)
-        renderer.update(idle_blink=IdleBlinkOverrides(idle_eyes=CHEERFUL))
+        renderer.update(idle_blink=IdleBlinkOverrides(idle_eyes=WELCOME_EYES))
         assert _has_old_blue(renderer)
         renderer.update()
         assert _screen(renderer) == rig_frame
@@ -238,9 +308,9 @@ class TestCrossfade:
         assert not _has_old_blue(r)
 
     def test_one_unsupported_plan_falls_back(self, renderer) -> None:
-        new = RenderPlan("welcome", *OPEN, "mouth_neutral_close", alpha=128)
+        new = RenderPlan("welcome", *WELCOME_EYES, "mouth_neutral_close", alpha=128)
         renderer._composite_crossfade_to_screen(NEUTRAL, new)
-        # Alt (relaxed) und neu (welcome) zeichnet der Bestand: nur Blau.
+        # Neu hat Bestands-Augen → beide Pläne zeichnet der Bestand: nur Blau.
         assert _has_old_blue(renderer)
 
 
@@ -311,7 +381,9 @@ class TestFaceOverride:
 
     def test_override_does_not_affect_other_emotions(self, renderer) -> None:
         self._press(renderer, pg.K_e)
-        renderer.render(RenderPlan("welcome", *OPEN, "mouth_neutral_close"))
+        renderer.render(
+            RenderPlan("relaxed", *OPEN, "mouth_neutral_close", effect="sparkle")
+        )
         assert _has_old_blue(renderer)
 
     def test_override_applies_to_rig_crossfade(self, renderer) -> None:

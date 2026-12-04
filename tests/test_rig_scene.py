@@ -1,8 +1,10 @@
 """Tests für RigScene/RigManifest – Saleria-V2-Kopf-Rig (M3, elder-berry#1657).
 
-Gegen die getrackten V2-Assets (Probe 14 + Idle-Sprites 01, #1668) und ihre
-Sollbilder: die Ausschnitt-Sollbilder aus Probe 14 (``sollbilder/probe14/``)
-und die Vollfiguren 640x1280 der Idle-Lieferung (Manifest ``reference_frames``). Ohne pygame (CI ohne
+Gegen die getrackten V2-Assets (Probe 14, Idle-Sprites 01 #1668,
+Emotionsgesichter 01 #1679) und ihre Sollbilder:
+- ``sollbilder/probe14/``: Ausschnitte 430x486 (Neutral, Blinzeln, Mund, Pony)
+- ``sollbilder/idle01/``: Vollfiguren 640x1280 (Seitenblick, Überraschung, Lächeln)
+- Manifest ``reference_frames``: Ausschnitte mit Augen-/Mund-Keys je Eintrag Ohne pygame (CI ohne
 ``[avatar]``) werden die Bildtests übersprungen.
 """
 
@@ -25,6 +27,7 @@ OPEN = ("eye_left_open", "eye_right_open")
 CLOSED = ("eye_left_close", "eye_right_close")
 SIDE = ("eye_left_side_open", "eye_right_side_open")
 SURPRISE = ("eye_left_surprise_open", "eye_right_surprise_open")
+GLANCE_LEFT = ("eye_left_glance_left_open", "eye_right_glance_left_open")
 NEUTRAL_MOUTH = "mouth_neutral_close"
 
 # Probe-14-Sollbilder (Ausschnitt 430x486): (Datei, Winkel, Augen, Mund, Pony).
@@ -36,7 +39,7 @@ PROBE14_CASES = [
         ("blinzeln_mund_pony", CLOSED, "mouth_open", (3, -1)),
     )
 ]
-# Idle-Zustände der Lieferung #1668 (vorschau.py: IDLE_EYES / IDLE_MOUTH).
+# Idle-Zustände der Lieferung #1668 (Vollfiguren unter sollbilder/idle01/).
 IDLE_STATES = {
     "side": (SIDE, NEUTRAL_MOUTH),
     "surprise": (SURPRISE, "mouth_open"),
@@ -62,7 +65,7 @@ def _manifest_json() -> dict:
 class TestManifest:
     def test_loads_contract_values(self) -> None:
         m = RigManifest.load(DEFAULT_RIG_DIR)
-        assert m.version == "saleria-v2-idle-01"
+        assert m.version == "saleria-v2-emotions-01"
         assert m.body_key == "relaxed"
         assert m.canvas == (887, 1774)
         assert m.view_rect == (228, 0, 430, 486)
@@ -70,8 +73,9 @@ class TestManifest:
         assert m.pivot == (444, 292)
         assert m.max_head_angle == 10.0
         assert m.nape_angle_factor == 0.5
-        assert m.eye_pairs == (OPEN, CLOSED, SIDE, SURPRISE)
-        assert m.mouth_keys == (
+        assert m.eye_pairs[:5] == (OPEN, CLOSED, SIDE, SURPRISE, GLANCE_LEFT)
+        assert len(m.eye_pairs) == 11
+        assert m.mouth_keys[:6] == (
             NEUTRAL_MOUTH,
             "mouth_tiny",
             "mouth_halfopen",
@@ -79,16 +83,45 @@ class TestManifest:
             "mouth_wide",
             "mouth_friendly_open",
         )
-        assert len(m.layers) == 24
+        assert len(m.mouth_keys) == 12
+        assert len(m.layers) == 44
+
+    def test_covers_every_configured_face_key(self) -> None:
+        """Alle Augen-/Mund-Keys der getrackten Config (Emotionen, Idle,
+        Lip-Sync) sind V2-Ebenen."""
+        from elder_berry.avatar.avatar_config_loader import (
+            DEFAULT_CONFIG_PATH,
+            load_avatar_config,
+        )
+
+        config = load_avatar_config(DEFAULT_CONFIG_PATH)
+        m = RigManifest.load(DEFAULT_RIG_DIR)
+        pairs = set(m.eye_pairs)
+        mouths = set(m.mouth_keys)
+        for layers in config.emotions.values():
+            assert (layers.eye_left, layers.eye_right) in pairs
+            assert layers.mouth in mouths
+        for action in config.idle_actions:
+            if action.eye_left is not None:
+                assert (action.eye_left, action.eye_right) in pairs
+            if action.mouth is not None:
+                assert action.mouth in mouths
+        assert set(config.lip_sync_weights) <= mouths
 
     def test_without_idle_sections_only_base_face(self, tmp_path: Path) -> None:
         raw = _manifest_json()
-        for key in ("idle_eye_pairs", "idle_mouth_keys", "body_key"):
+        for key in (
+            "idle_eye_pairs",
+            "idle_mouth_keys",
+            "emotion_eye_pairs",
+            "emotion_mouth_keys",
+            "body_key",
+        ):
             del raw[key]
-        added = set(raw["added_layer_keys"])
-        raw["head_back_to_front"] = [
-            k for k in raw["head_back_to_front"] if k not in added
-        ]
+        base = {k for pair in raw["eye_pairs_open_then_closed"] for k in pair}
+        base |= set(raw["mouth_keys_in_preview_order"])
+        base |= {"hair_back", "bald_head_clean", "brows_neutral", "hair_front"}
+        raw["head_back_to_front"] = [k for k in raw["head_back_to_front"] if k in base]
         (tmp_path / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
         m = RigManifest.load(tmp_path)
         assert m.eye_pairs == (OPEN, CLOSED)
@@ -100,7 +133,7 @@ class TestManifest:
         raw = _manifest_json()
         del raw["idle_eye_pairs"]
         (tmp_path / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
-        with pytest.raises(RigAssetError, match="eye_left_side_open"):
+        with pytest.raises(RigAssetError, match="eye_left_glance_left_open"):
             RigManifest.load(tmp_path)
 
     def test_tracked_files_match_checksums(self) -> None:
@@ -197,7 +230,14 @@ def _assert_matches(pg, actual: bytes, expected: bytes) -> None:
         assert delta <= FOREIGN_BUILD_TOLERANCE
 
 
-def _idle_cases() -> list[dict]:
+IDLE01_CASES = [
+    (state, angle, f"sollbilder/idle01/{state}_{suffix}.png")
+    for state in IDLE_STATES
+    for angle, suffix in ((-10, "minus10"), (0, "null"), (10, "plus10"))
+]
+
+
+def _manifest_cases() -> list[dict]:
     return _manifest_json()["reference_frames"]
 
 
@@ -211,30 +251,41 @@ class TestReferenceFrames:
         )
         _assert_matches(pg, _rgb(pg, _flat(pg, view)), _rgb(pg, expected))
 
-    def test_nine_idle_reference_frames(self) -> None:
-        cases = _idle_cases()
-        assert len(cases) == 9
+    def test_thirty_manifest_reference_frames(self) -> None:
+        cases = _manifest_cases()
+        assert len(cases) == 30
         assert all((DEFAULT_RIG_DIR / c["path"]).exists() for c in cases)
 
-    @pytest.mark.parametrize("case", _idle_cases(), ids=lambda c: Path(c["path"]).stem)
-    def test_idle_full_figure(self, pg, native, case) -> None:
-        """Wie pruefen.py: native Vollfigur auf Schwarz, dann auf 640x1280."""
-        eyes, mouth = IDLE_STATES[case["idle"]]
+    @pytest.mark.parametrize(
+        "case", _manifest_cases(), ids=lambda c: Path(c["path"]).stem
+    )
+    def test_manifest_view(self, pg, native, case) -> None:
+        """Ausschnitt 430x486 auf Schwarz mit Augen/Mund aus dem Manifest."""
+        view = native.render_view(case["angle_deg"], tuple(case["eyes"]), case["mouth"])
+        expected = pg.image.load(str(DEFAULT_RIG_DIR / case["path"]))
+        _assert_matches(pg, _rgb(pg, _flat(pg, view)), _rgb(pg, expected))
+
+    @pytest.mark.parametrize("case", IDLE01_CASES, ids=lambda c: Path(c[2]).stem)
+    def test_idle01_full_figure(self, pg, native, case) -> None:
+        """Wie pruefen.py (#1668): native Vollfigur auf Schwarz, dann 640x1280."""
+        state, angle, path = case
+        eyes, mouth = IDLE_STATES[state]
         frame = pg.Surface(native.size, depth=32)
         frame.fill((0, 0, 0))
-        native.draw(frame, (0, 0), case["angle_deg"], eyes, mouth)
+        native.draw(frame, (0, 0), angle, eyes, mouth)
         actual = pg.transform.smoothscale(frame, (640, 1280))
-        expected = pg.image.load(str(DEFAULT_RIG_DIR / case["path"]))
+        expected = pg.image.load(str(DEFAULT_RIG_DIR / path))
         _assert_matches(pg, _rgb(pg, actual), _rgb(pg, expected))
 
-    @pytest.mark.parametrize("case", _idle_cases(), ids=lambda c: Path(c["path"]).stem)
-    def test_idle_scaled_path_close(self, pg, scaled, case) -> None:
+    @pytest.mark.parametrize("case", IDLE01_CASES, ids=lambda c: Path(c[2]).stem)
+    def test_idle01_scaled_path_close(self, pg, scaled, case) -> None:
         """Der Displaypfad (Skalierung pro Ebene) bleibt nahe am Sollbild."""
-        eyes, mouth = IDLE_STATES[case["idle"]]
+        state, angle, path = case
+        eyes, mouth = IDLE_STATES[state]
         frame = pg.Surface((640, 1280), depth=32)
         frame.fill((0, 0, 0))
-        scaled.draw(frame, (0, 0), case["angle_deg"], eyes, mouth)
-        expected = _rgb(pg, pg.image.load(str(DEFAULT_RIG_DIR / case["path"])))
+        scaled.draw(frame, (0, 0), angle, eyes, mouth)
+        expected = _rgb(pg, pg.image.load(str(DEFAULT_RIG_DIR / path)))
         diffs = [abs(a - b) for a, b in zip(_rgb(pg, frame), expected, strict=True)]
         assert sum(diffs) / len(diffs) < 0.25
         assert sum(d > 20 for d in diffs) < 0.0005 * len(diffs)
@@ -260,13 +311,13 @@ class TestMotion:
             for eyes in native.manifest.eye_pairs
             for mouth in native.manifest.mouth_keys
         }
-        assert len(frames) == 24
+        assert len(frames) == 11 * 12
 
     def test_unsupported_face_raises(self, native) -> None:
         with pytest.raises(KeyError):
             native.render_view(0, ("eye_left_open", "eye_right_close"), NEUTRAL_MOUTH)
         with pytest.raises(KeyError):
-            native.render_view(0, OPEN, "mouth_grin")
+            native.render_view(0, OPEN, "mouth_confident_halfopen")
 
     def test_supports(self, native) -> None:
         assert native.supports(OPEN, NEUTRAL_MOUTH)
@@ -274,10 +325,14 @@ class TestMotion:
         assert native.supports(SIDE, NEUTRAL_MOUTH)
         assert native.supports(SURPRISE, "mouth_open")
         assert native.supports(OPEN, "mouth_friendly_open")
-        assert not native.supports(
-            ("eye_left_cheerful_open", "eye_right_cheerful_open"), NEUTRAL_MOUTH
+        assert native.supports(GLANCE_LEFT, NEUTRAL_MOUTH)
+        assert native.supports(
+            ("eye_left_cheerful_open", "eye_right_cheerful_open"), "mouth_grin"
         )
-        assert not native.supports(OPEN, "mouth_grin")
+        assert not native.supports(
+            ("eye_left_welcome_open", "eye_right_welcome_open"), NEUTRAL_MOUTH
+        )
+        assert not native.supports(OPEN, "mouth_confident_halfopen")
 
 
 class TestScaled:

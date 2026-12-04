@@ -5,9 +5,11 @@ Lip-Sync-Auswahl (Driver oder Inline-Random), Idle/Blink-Overrides und Atmung
 laufen unverändert über den Bestand und kommen als :class:`RenderPlan` an.
 Dieser Renderer entscheidet pro Frame nur, **wie** ein Plan gezeichnet wird:
 
-- Hat der Plan einen passenden V2-Layersatz (Body-Key = ``body_key`` des Manifests,
-  Augenpaar und Mund als V2-Ebene, kein Effekt), zeichnet die
-  :class:`~elder_berry.avatar.rig_scene.RigScene` die Figur mit geneigtem Kopf.
+- Hat der Plan einen passenden V2-Layersatz (Augenpaar und Mund als V2-Ebene,
+  kein Effekt), zeichnet die :class:`~elder_berry.avatar.rig_scene.RigScene` die
+  Figur mit geneigtem Kopf. V2 hat einen gemeinsamen Körper für alle Emotionen
+  (``body_key`` des Manifests, Entscheidung #1666): ``plan.body`` wird im Rig
+  ignoriert, solange ``rig_body_keys`` nicht ausdrücklich gesetzt ist.
   ``plan.y_offset`` (Atmung) verschiebt den kompletten Verbund.
 - Sonst geht der **gesamte** Zustand an den bisherigen Renderer. Alte und neue
   Ebenen werden nie in einem Frame gemischt; ein Crossfade läuft nur dann im
@@ -70,11 +72,10 @@ class RigRenderer(LayeredSpriteRenderer):
     ) -> None:
         super().__init__(assets_dir=assets_dir, crossfade_scope=crossfade_scope)
         self._rig_dir = rig_dir
-        # None → der body_key aus dem Manifest (V2 hat bisher eine Körperbasis).
-        self._rig_body_keys_override = (
+        # None → jeder Body-Key; V2 zeichnet den gemeinsamen Körper (#1666).
+        self._rig_body_keys = (
             frozenset(rig_body_keys) if rig_body_keys is not None else None
         )
-        self._rig_body_keys: frozenset[str] = frozenset()
         self._scene: RigScene | None = None
         self._head_tilt = head_tilt or HeadTiltDriver()
         self._head_angle = 0.0
@@ -114,11 +115,6 @@ class RigRenderer(LayeredSpriteRenderer):
             manifest = RigManifest.load(self._rig_dir)
             output = fit_size(manifest.canvas, (self._width, self._height))
             self._scene = RigScene(manifest, output)
-            self._rig_body_keys = (
-                self._rig_body_keys_override
-                if self._rig_body_keys_override is not None
-                else frozenset({manifest.body_key})
-            )
         except (RigAssetError, RuntimeError) as exc:
             self._scene = None
             logger.error("V2-Rig nicht geladen, nur Bestandsrenderer: %s", exc)
@@ -129,6 +125,21 @@ class RigRenderer(LayeredSpriteRenderer):
             *self._scene.size,
         )
         return True
+
+    @property
+    def component_keys(self) -> Collection[str]:
+        """Bestands-Komponenten plus V2-Gesichtsebenen.
+
+        Die IdleBehaviorPolicy und der Lip-Sync-Guard filtern Keys, die der
+        Renderer nicht kennt. Ohne die V2-Keys würde eine nur in V2 vorhandene
+        Ebene (z.B. ``eye_*_glance_left_open``) nie ausgewählt.
+        """
+        keys = set(super().component_keys)
+        if self._scene is not None:
+            manifest = self._scene.manifest
+            keys.update(key for pair in manifest.eye_pairs for key in pair)
+            keys.update(manifest.mouth_keys)
+        return keys
 
     @property
     def head_angle(self) -> float:
@@ -144,7 +155,7 @@ class RigRenderer(LayeredSpriteRenderer):
         return (
             self._scene is not None
             and plan.effect is None
-            and plan.body in self._rig_body_keys
+            and (self._rig_body_keys is None or plan.body in self._rig_body_keys)
             and self._scene.supports((plan.eye_left, plan.eye_right), plan.mouth)
         )
 

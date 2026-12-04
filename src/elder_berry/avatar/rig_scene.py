@@ -1,7 +1,8 @@
 """Saleria-V2-Kopf-Rig: Assetvertrag laden und Frames komponieren (M3).
 
 Setzt den Assetvertrag aus dem Übergabepaket Probe 14 um (elder-berry#1657),
-erweitert um die Idle-Gesichtsebenen (#1668, ``assets_rig/saleria_v2/manifest.json``). Die Komposition folgt exakt
+erweitert um Idle- (#1668) und Emotionsgesichter (#1679,
+``assets_rig/saleria_v2/manifest.json``). Die Komposition folgt exakt
 der freigegebenen Laptop-Vorschau (``referenz/vorschau.py`` im Paket):
 
 1. ``body`` und ``rear_collar`` stehen fest.
@@ -134,13 +135,15 @@ class RigManifest:
                 nape_angle_factor=float(raw["nape_angle_factor"]),
                 shadow_rgb=_rgb(raw["shadow_rgb"]),
                 head_back_to_front=tuple(raw["head_back_to_front"]),
-                # Grundpaare/-münder plus die Idle-Varianten (ab saleria-v2-idle-01).
+                # Grundpaare/-münder plus Idle- (ab idle-01) und Emotions-
+                # Varianten (ab emotions-01); Duplikate nur einmal.
                 eye_pairs=tuple(
                     dict.fromkeys(
                         _str_pair(p)
                         for p in (
                             *raw["eye_pairs_open_then_closed"],
                             *raw.get("idle_eye_pairs", {}).values(),
+                            *raw.get("emotion_eye_pairs", {}).values(),
                         )
                     )
                 ),
@@ -150,6 +153,7 @@ class RigManifest:
                         for k in (
                             *raw["mouth_keys_in_preview_order"],
                             *raw.get("idle_mouth_keys", {}).values(),
+                            *raw.get("emotion_mouth_keys", {}).values(),
                         )
                     )
                 ),
