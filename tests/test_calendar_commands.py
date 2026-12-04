@@ -799,6 +799,35 @@ def test_termin_search_text_and_date_no_hits(calendar):
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "bounds"),
+    [
+        ("suche termine morgen?", _berlin_day(2026, 12, 5)),
+        ("suche termine morgen ?!", _berlin_day(2026, 12, 5)),
+        ("suche termine morgen.", _berlin_day(2026, 12, 5)),
+        ("suche termin am 24.12.?", _berlin_day(2026, 12, 24)),
+    ],
+)
+def test_termin_search_date_trailing_punctuation(calendar, text, bounds):
+    """PR #429 Codex P2: Satzzeichen am Ende sind kein Suchtext."""
+    handler = _dated_handler(calendar, _FRI)
+    handler.execute("termin_search", text)
+    calendar.get_events_range.assert_called_once_with(**bounds)
+    calendar.search_events.assert_not_called()
+
+
+def test_termin_search_text_date_trailing_question_mark(calendar):
+    handler = _dated_handler(calendar, _FRI)
+    handler.execute("termin_search", "termine mit Lisa morgen?")
+    calendar.search_events.assert_called_once_with("Lisa", **_berlin_day(2026, 12, 5))
+
+
+def test_termin_search_text_trailing_question_mark(calendar):
+    handler = _dated_handler(calendar, _FRI)
+    handler.execute("termin_search", "suche termin mutter?")
+    calendar.search_events.assert_called_once_with("mutter", days=90)
+
+
 def test_termin_search_date_error_is_reported(calendar):
     handler = _dated_handler(calendar, _FRI)
     calendar.get_events_range.side_effect = RuntimeError("caldav weg")
@@ -866,6 +895,18 @@ class TestTerminSearchDateBirthdays:
         )
         handler.execute("termin_search", "suche termin am 01.12.2026")
         store.get_upcoming_birthdays.assert_not_called()
+
+    def test_birthday_age_for_selected_occurrence(self, calendar):
+        """PR #429 Codex P2: Geburtstag im uebernaechsten Jahr -> Alter und
+        Abstand fuer dieses Vorkommen, nicht fuer das naechste ab heute."""
+        store = self._store("2000-12-24")
+        handler = _dated_handler(
+            calendar, _FRI, contact_store=store, default_user_id="@u:m"
+        )
+        result = handler.execute("termin_search", "suche termine am 24.12.2027")
+        assert (result.text or "").endswith(
+            "\n\nGeburtstage:\n  Mutter (wird 27) – in 385 Tagen"
+        )
 
     def test_text_search_has_no_birthday_block(self, calendar):
         store = self._store("1956-12-04")

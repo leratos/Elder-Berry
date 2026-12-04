@@ -182,6 +182,22 @@ _TERMIN_QUERY_LEADING_WORDS = frozenset(
 )  # fmt: skip
 
 
+_TRAILING_SENTENCE_PUNCT = re.compile(r"(?:[?!]+|(?<=[^\d\s.])\.)\s*$")
+
+
+def strip_sentence_punct(query: str) -> str:
+    """Satzzeichen am Ende entfernen ("morgen?" -> "morgen", PR #429).
+
+    Ein Punkt nach einer Ziffer bleibt (Datum "am 24.12.").
+    """
+    previous = None
+    query = query.strip()
+    while previous != query:
+        previous = query
+        query = _TRAILING_SENTENCE_PUNCT.sub("", query).rstrip()
+    return query
+
+
 def clean_termin_query(query: str) -> str:
     """Entfernt fuehrende Praepositionen/Fuellwoerter aus der Termin-Query."""
     words = query.split()
@@ -667,7 +683,7 @@ class CalendarCommandHandler(CommandHandler):
         # Drei alternative Gruppen im Pattern (#1684 E6: "termine mit X");
         # #1644 T-E2: "mit mutter" -> "mutter"
         raw_query = match.group(1) or match.group(2) or match.group(3) or ""
-        query = clean_termin_query(raw_query.strip())
+        query = clean_termin_query(strip_sentence_punct(raw_query))
         # #1676 E1: Datumsangabe als Zeitraum heraus, Rest bleibt Textfilter
         rest, date_range = extract_date_range(query, self._clock())
         if date_range is not None:
@@ -1047,7 +1063,9 @@ HELP_SECTION_CALENDAR = """Kalender:
   suche termin (mit <Name>) am Freitag / morgen / am 24.12. / naechste woche
     / am wochenende -- Suche bzw. Liste fuer diesen Zeitraum
   zeig mir termine der naechsten (N) tage -- Terminliste
-  termin: Titel morgen 14:00 -- Termin erstellen
+  termin: Titel morgen 14:00 -- Termin erstellen (ohne Uhrzeit oder mit
+    'mit/beim/zum ...' am Anfang: erst Rueckfrage)
+  termin eintragen: Titel 2026-12-24 (14:00) -- sofort, ohne Rueckfrage
   loesche termin <Titel/ID> / loesche alle termine"""
 
 

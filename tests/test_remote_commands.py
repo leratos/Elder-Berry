@@ -1358,6 +1358,15 @@ class TestCmdHilfe:
         # Andere Kategorien sollen nicht enthalten sein
         assert "pdf ocr" not in result.text.lower()
 
+    def test_hilfe_kalender_lists_new_forms(self):
+        """PR #429 Codex P1: neue Formen (#1676/#1684/#1689) in der Hilfe."""
+        handler = RemoteCommandHandler()
+        text = handler.execute("hilfe:kalender", "hilfe kalender").text or ""
+        assert "termin eintragen:" in text
+        assert "termine nächste woche" in text
+        assert "termine mit <Name>" in text
+        assert "am wochenende" in text
+
     def test_hilfe_unknown_category(self):
         handler = RemoteCommandHandler()
         result = handler.execute("hilfe:?quatsch", "hilfe quatsch")
