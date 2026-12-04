@@ -99,6 +99,9 @@ class RigRenderer(LayeredSpriteRenderer):
         self._rig_blend_active = False
         # Letzter Darstellungsweg (True = Rig) – nur für Wechsel-Logging.
         self._last_rig_mode: bool | None = None
+        # Gezeichnete Frames je Weg (Messmodus #1703: Rückfälle ausweisen).
+        self.rig_frames = 0
+        self.fallback_frames = 0
         # Testtasten E/M/B: fest gewähltes Augenpaar/Mund/Brauen-Pose (Index).
         self._eye_override: int | None = None
         self._mouth_override: int | None = None
@@ -437,7 +440,11 @@ class RigRenderer(LayeredSpriteRenderer):
         )
 
     def _note_mode(self, rig: bool, plan: RenderPlan) -> None:
-        """Loggt Wechsel zwischen Rig und Bestandspfad (nicht pro Frame)."""
+        """Zählt den Frame und loggt Wechsel zwischen Rig und Bestandspfad."""
+        if rig:
+            self.rig_frames += 1
+        else:
+            self.fallback_frames += 1
         if rig == self._last_rig_mode:
             return
         self._last_rig_mode = rig

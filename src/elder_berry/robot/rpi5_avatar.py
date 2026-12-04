@@ -9,6 +9,7 @@ Plattformhinweis: Läuft auf RPi5 (Linux) mit DSI-Display.
 from __future__ import annotations
 
 import logging
+import random
 import threading
 import time
 from pathlib import Path
@@ -33,6 +34,53 @@ DEFAULT_HEIGHT = 1280
 # Kopf (DSI-Kabel-Führung). 180° dreht den Render so, dass die Figur
 # aufrecht erscheint. Override per --rotation in start_rpi5.py.
 DEFAULT_ROTATION = 180
+
+
+def build_controller(
+    renderer: LayeredSpriteRenderer, rng: random.Random | None = None
+) -> AvatarController:
+    """Verdrahtet Controller, StateMachine und IdleBehaviorPolicy zum Renderer.
+
+    Gemeinsamer Aufbau für den Render-Loop und den Display-Messmodus
+    (``display_benchmark``), damit beide denselben Pfad nutzen.
+
+    Phase 83.2: Semantik-Layer zwischen Snapshot-State und Renderer. Der
+    Controller leitet an den Renderer weiter; die StateMachine teilt sich die
+    Emotion-Map des Renderers, damit current_layers dieselben Keys auflöst.
+    Phase 83.6: IdleBehaviorPolicy aus derselben geladenen Avatar-Config
+    (idle_actions + can_blink, #1696 auch Brauen) + Default-Stubs
+    (NoopAttention → UNKNOWN, casual Briefing).
+
+    Args:
+        renderer: Bereits initialisierter Renderer.
+        rng: Zufallsquelle der Policy (Blink/Idle); ``None`` → frischer RNG.
+            Der Messmodus übergibt einen festen Seed (reproduzierbare Szene).
+    """
+    idle_policy = IdleBehaviorPolicy(
+        idle_actions=[
+            IdleAction(
+                name=name,
+                eye_left=eye_l,
+                eye_right=eye_r,
+                mouth=mouth,
+                brows=renderer.idle_action_brows.get(name),
+            )
+            for name, eye_l, eye_r, mouth in renderer.idle_actions
+        ],
+        can_blink={
+            emotion: layers.can_blink
+            for emotion, layers in renderer.emotion_map.items()
+        },
+        attention_provider=NoopAttentionProvider(),
+        briefing_provider=CasualBriefingModeProvider(),
+        available_components=renderer.component_keys,
+        rng=rng,
+    )
+    return AvatarController(
+        renderer=renderer,
+        state_machine=AvatarStateMachine(emotion_map=renderer.emotion_map),
+        idle_policy=idle_policy,
+    )
 
 
 class RPi5AvatarDisplay(AvatarDisplay):
@@ -192,40 +240,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
                 fullscreen=self._fullscreen,
                 rotation=self._rotation,
             )
-            # Phase 83.2: Semantik-Layer zwischen Snapshot-State und Renderer.
-            # Der Controller leitet weiterhin an den Renderer weiter (Verhalten
-            # identisch); die StateMachine teilt sich die Emotion-Map des
-            # Renderers, damit current_layers dieselben Keys auflöst.
-            # Phase 83.6: IdleBehaviorPolicy aus derselben geladenen Avatar-Config
-            # (idle_actions + can_blink) + Default-Stubs (NoopAttention → UNKNOWN,
-            # casual Briefing). Damit zieht nur die Idle/Blink-Logik um; das
-            # sichtbare Verhalten bleibt identisch.
-            idle_policy = IdleBehaviorPolicy(
-                idle_actions=[
-                    IdleAction(
-                        name=name,
-                        eye_left=eye_l,
-                        eye_right=eye_r,
-                        mouth=mouth,
-                        brows=self._renderer.idle_action_brows.get(name),
-                    )
-                    for name, eye_l, eye_r, mouth in self._renderer.idle_actions
-                ],
-                can_blink={
-                    emotion: layers.can_blink
-                    for emotion, layers in self._renderer.emotion_map.items()
-                },
-                attention_provider=NoopAttentionProvider(),
-                briefing_provider=CasualBriefingModeProvider(),
-                available_components=self._renderer.component_keys,
-            )
-            controller = AvatarController(
-                renderer=self._renderer,
-                state_machine=AvatarStateMachine(
-                    emotion_map=self._renderer.emotion_map
-                ),
-                idle_policy=idle_policy,
-            )
+            controller = build_controller(self._renderer)
             with self._lock:
                 initial_emotion = self._emotion
                 initial_conf = self._emotion_confidence

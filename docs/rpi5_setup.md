@@ -170,6 +170,49 @@ sudo systemctl status elder-berry    # Status prüfen
 sudo journalctl -u elder-berry -f    # Live-Logs
 ```
 
+### V2-Kopf-Rig (Opt-in) und Rückweg
+
+Das Saleria-V2-Rig läuft mit `--rig-v2` (elder-berry#1662, #1701). Am besten
+per Drop-in, damit die Basis-Unit unverändert bleibt:
+
+```bash
+sudo systemctl edit elder-berry
+```
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/home/pi/Elder-Berry/.venv/bin/python scripts/start_rpi5.py --rig-v2
+```
+
+**Rückweg zum Bestandsrenderer:** nur die beiden `ExecStart`-Zeilen aus dem
+Drop-in entfernen (`sudo systemctl edit elder-berry`), weitere Einträge wie
+`Environment=ELDER_BERRY_ROBOT_TOKEN=...` stehen lassen, dann
+`sudo systemctl restart elder-berry`. `systemctl revert` entfernt das ganze
+Drop-in inklusive Token.
+
+### Display-Messung: Rig gegen Bestand (60 s)
+
+Spielt eine feste Szene über den echten Ausgabepfad ab (Fullscreen, Rotation
+180°, 30-FPS-Begrenzung) und gibt Frames, effektive FPS, p95-Frame-Intervall,
+Budgetüberschreitungen und die Kompositionszeit aus (elder-berry#1703). Das
+Display gehört nur einem Prozess, darum den Dienst vorher stoppen. Seine
+Einstellungen (Drop-in, Token) bleiben dabei unberührt.
+
+```bash
+sudo systemctl stop elder-berry
+cd /home/pi/Elder-Berry
+export SDL_VIDEODRIVER=kmsdrm
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --benchmark-out ~/bench_bestand.json
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --rig-v2 --benchmark-out ~/bench_rig.json
+sudo systemctl start elder-berry
+```
+
+Beide Läufe nutzen dieselbe Szene (Seed 1703, 3 s Aufwärmen, dann 60 s:
+neutral → Sprechen → Emotionswechsel → neutral). Abnahme: Der Rig-Lauf
+erreicht bei gleicher Begrenzung die FPS des Bestands, und `Rückfall-Frames`
+ist 0. Einen auffälligen Ausreißer einmal wiederholen.
+
 ---
 
 ## Tower-Verbindung
