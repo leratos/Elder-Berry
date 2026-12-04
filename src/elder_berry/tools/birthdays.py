@@ -46,14 +46,13 @@ def format_birthday_entry(contact: Contact, today: date) -> str:
     Ohne Geburtsjahr (``0000-MM-DD``) entfaellt die Altersangabe.
     """
     parts = [contact.name]
-    if contact.birthday and not contact.birthday.startswith("0000"):
-        try:
-            birth_year = int(contact.birthday[:4])
-            upcoming = next_birthday(contact, today)
-            year = upcoming.year if upcoming else today.year
-            parts.append(f"(wird {year - birth_year})")
-        except (ValueError, IndexError):
-            pass
+    year_text = contact.birthday[:4] if contact.birthday else ""
+    # Ohne gueltiges Geburtsjahr (leer, "0000", kaputt) keine Altersangabe.
+    if year_text.isdigit() and year_text != "0000":
+        birth_year = int(year_text)
+        upcoming = next_birthday(contact, today)
+        year = upcoming.year if upcoming else today.year
+        parts.append(f"(wird {year - birth_year})")
     if contact.categories:
         cats = contact.get_categories_list()
         if cats:
