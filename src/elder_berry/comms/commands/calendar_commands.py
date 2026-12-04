@@ -126,7 +126,10 @@ TERMIN_DELETE_PATTERN = re.compile(
 TERMIN_SEARCH_PATTERN = re.compile(
     r"(?:termine?\s+(?:suche?|finde?|such)\s+(.+)"
     r"|(?:suche?|finde?)\s+(?:(?:mal|mir|bitte)\s+)*"
-    r"(?:(?:den|die|meine?n?)\s+)?termine?\s+(.+))",
+    r"(?:(?:den|die|meine?n?)\s+)?termine?\s+(.+)"
+    # #1684 E6: "termine mit Lisa (morgen)" ohne Suchverb. Nur am Anfang
+    # und nur mit Praeposition, damit "termine morgen" Liste bleibt.
+    r"|^termine?\s+((?:mit|von|bei|beim|zu|zum|zur|(?:ü|ue)ber)\s+.+))",
     re.IGNORECASE,
 )
 
@@ -269,6 +272,7 @@ class CalendarCommandHandler(CommandHandler):
             "termine woche: Termine der nächsten 7 Tage",
             "termine monat: Termine bis Monatsende",
             "termin suche <begriff>: Termine durchsuchen (auch 'suche termine mit <name>')",
+            "termine mit <name> [datum]: Termine mit <name> suchen, optional im Zeitraum",
             "zeig mir termine der nächsten tage: Termine der nächsten 7 Tage",
             "termin: <Titel> <Datum> <Uhrzeit>: Termin erstellen (morgen, übermorgen, DD.MM, YYYY-MM-DD)",
             "lösche termin <Titel/ID>: Termin löschen",
@@ -582,8 +586,10 @@ class CalendarCommandHandler(CommandHandler):
                 kind="needs_input",
             )
 
-        # Zwei alternative Gruppen im Pattern; #1644 T-E2: "mit mutter" -> "mutter"
-        query = clean_termin_query((match.group(1) or match.group(2) or "").strip())
+        # Drei alternative Gruppen im Pattern (#1684 E6: "termine mit X");
+        # #1644 T-E2: "mit mutter" -> "mutter"
+        raw_query = match.group(1) or match.group(2) or match.group(3) or ""
+        query = clean_termin_query(raw_query.strip())
         # #1676 E1: Datumsangabe als Zeitraum heraus, Rest bleibt Textfilter
         rest, date_range = extract_date_range(query, self._clock())
         if date_range is not None:
@@ -959,6 +965,7 @@ HELP_SECTION_CALENDAR = """Kalender:
   termine uebermorgen / termine freitag / termine naechste woche (Mo-So)
   termin suche <Begriff> -- Termin suchen (naechste 90 Tage)
   suche termine mit <Name> -- ebenso, jedes Wort muss vorkommen
+  termine mit <Name> (morgen) -- ebenso, auch ohne 'suche'
   suche termin (mit <Name>) am Freitag / morgen / am 24.12. / naechste woche
     / am wochenende -- Suche bzw. Liste fuer diesen Zeitraum
   zeig mir termine der naechsten (N) tage -- Terminliste

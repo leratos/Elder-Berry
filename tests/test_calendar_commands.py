@@ -1024,3 +1024,44 @@ def test_termine_week_birthdays_from_today():
     store.get_upcoming_birthdays.assert_called_once_with(
         "@u:m", days=5, today=date(2026, 12, 2)
     )
+
+
+# ---------------------------------------------------------------------------
+# #1684 E6: "termine mit X [Datum]" ohne Suchverb als Terminsuche
+# ---------------------------------------------------------------------------
+
+
+def test_termine_mit_x_and_date_searches_in_range(calendar):
+    handler = _dated_handler(calendar, _FRI)
+    result = handler.execute("termin_search", "termine mit Lisa morgen")
+    calendar.search_events.assert_called_once_with("Lisa", **_berlin_day(2026, 12, 5))
+    assert (result.text or "").startswith("Termine mit 'Lisa' morgen (Sa 05.12.):")
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("termine mit Lisa", "Lisa"),
+        ("termin mit Lisa", "Lisa"),
+        ("termine beim Zahnarzt", "Zahnarzt"),
+        ("termine über Steuer", "Steuer"),
+    ],
+)
+def test_termine_mit_x_without_date_searches_90_days(calendar, text, query):
+    handler = _dated_handler(calendar, _FRI)
+    handler.execute("termin_search", text)
+    calendar.search_events.assert_called_once_with(query, days=90)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "termine morgen",
+        "termine heute",
+        "termine der nächsten tage",
+        "termine nächste woche",
+        "zeig meine termine",
+    ],
+)
+def test_e6_counter_examples_do_not_match_search(text):
+    assert TERMIN_SEARCH_PATTERN.search(text) is None
