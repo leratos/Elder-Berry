@@ -1,0 +1,594 @@
+{
+  "version": "saleria-v2-probe-14",
+  "ora_sha256": "d65270b408d085c301a102fe2afb57dabaacf84551a2e5e30c3ad93c3cb9d8f1",
+  "canvas_wh": [
+    887,
+    1774
+  ],
+  "head_back_to_front": [
+    "hair_back",
+    "bald_head_clean",
+    "mouth_wide",
+    "mouth_open",
+    "mouth_halfopen",
+    "mouth_tiny",
+    "eye_right_close",
+    "eye_left_close",
+    "mouth_neutral_close",
+    "brows_neutral",
+    "eye_right_open",
+    "eye_left_open",
+    "hair_front"
+  ],
+  "layers": [
+    {
+      "key": "front_collar",
+      "group": "scene",
+      "name_in_ora": "Kragen vorne · fest",
+      "ora_path": "data/front_collar.png",
+      "path": "ebenen/front_collar.png",
+      "origin_xy": [
+        348,
+        275
+      ],
+      "size_wh": [
+        200,
+        76
+      ],
+      "neutral_visible": true,
+      "sha256": "3a158d633738a7d54271925f37d625eb3718ed6d9915c5a018e4567df1c1c174"
+    },
+    {
+      "key": "chin_shadow",
+      "group": "scene",
+      "name_in_ora": "Kinnschatten · Kopfmaske, Neutralvorschau",
+      "ora_path": "data/chin_shadow.png",
+      "path": "ebenen/chin_shadow.png",
+      "origin_xy": [
+        412,
+        251
+      ],
+      "size_wh": [
+        62,
+        41
+      ],
+      "neutral_visible": true,
+      "sha256": "352cbc925919a5b23a77b94e7ffc769014407c705d08f7516f7a0ae0feedf9ba"
+    },
+    {
+      "key": "nape_bridge",
+      "group": "scene",
+      "name_in_ora": "Oberer Nacken · Band aus der Basis (50 % Kopfneigung)",
+      "ora_path": "data/nape_bridge.png",
+      "path": "ebenen/nape_bridge.png",
+      "origin_xy": [
+        409,
+        253
+      ],
+      "size_wh": [
+        70,
+        32
+      ],
+      "neutral_visible": true,
+      "sha256": "e05ad686dda817af7920b760ce1a2a89bd1177bf123d634a13f37149a4a36142"
+    },
+    {
+      "key": "neck_fixed",
+      "group": "scene",
+      "name_in_ora": "Hals · fest, seitlicher Nackenansatz",
+      "ora_path": "data/neck_fixed.png",
+      "path": "ebenen/neck_fixed.png",
+      "origin_xy": [
+        404,
+        242
+      ],
+      "size_wh": [
+        79,
+        74
+      ],
+      "neutral_visible": true,
+      "sha256": "d8c4a3c6da41d8c9dff11a035df7773fcf1d81d100493b3463fe004e390f1425"
+    },
+    {
+      "key": "rear_collar",
+      "group": "scene",
+      "name_in_ora": "Kragen hinten · fest",
+      "ora_path": "data/rear_collar.png",
+      "path": "ebenen/rear_collar.png",
+      "origin_xy": [
+        375,
+        261
+      ],
+      "size_wh": [
+        140,
+        34
+      ],
+      "neutral_visible": true,
+      "sha256": "669afe2b811ac56247c8c395f33900cbf19c0f2e1062505bad6f596fa0ecfa45"
+    },
+    {
+      "key": "body",
+      "group": "scene",
+      "name_in_ora": "Körper · fest",
+      "ora_path": "data/body.png",
+      "path": "ebenen/body.png",
+      "origin_xy": [
+        0,
+        19
+      ],
+      "size_wh": [
+        886,
+        1726
+      ],
+      "neutral_visible": true,
+      "sha256": "f9b68dd3dfde5212b48485c0e4bd1f4c88aac9d28030eb30e392674d1678833f"
+    },
+    {
+      "key": "hair_front",
+      "group": "head",
+      "name_in_ora": "Vorderhaar und Pony · generierte Fassung",
+      "ora_path": "data/hair_front.png",
+      "path": "ebenen/hair_front.png",
+      "origin_xy": [
+        315,
+        22
+      ],
+      "size_wh": [
+        249,
+        250
+      ],
+      "neutral_visible": true,
+      "sha256": "3795f0b09cd3a48c64889b00262d276bc0511f7b21b9db1b572c3673cf341314",
+      "head_origin_xy": [
+        21,
+        22
+      ]
+    },
+    {
+      "key": "eye_left_open",
+      "group": "head",
+      "name_in_ora": "Auge Bild links · offen",
+      "ora_path": "data/eye_left_open.png",
+      "path": "ebenen/eye_left_open.png",
+      "origin_xy": [
+        360,
+        162
+      ],
+      "size_wh": [
+        81,
+        50
+      ],
+      "neutral_visible": true,
+      "sha256": "d0bae4c4ef53bd2cced075ade5379b6bca23004f17389192f7ee2983f02108ba",
+      "head_origin_xy": [
+        66,
+        162
+      ]
+    },
+    {
+      "key": "eye_right_open",
+      "group": "head",
+      "name_in_ora": "Auge Bild rechts · offen",
+      "ora_path": "data/eye_right_open.png",
+      "path": "ebenen/eye_right_open.png",
+      "origin_xy": [
+        441,
+        163
+      ],
+      "size_wh": [
+        78,
+        50
+      ],
+      "neutral_visible": true,
+      "sha256": "384801aaad2625e7b46075c6a7bbf579bd5d751c7f71fa4a9954c3f0978f8eb8",
+      "head_origin_xy": [
+        147,
+        163
+      ]
+    },
+    {
+      "key": "brows_neutral",
+      "group": "head",
+      "name_in_ora": "Augenbrauen · neutral",
+      "ora_path": "data/brows_neutral.png",
+      "path": "ebenen/brows_neutral.png",
+      "origin_xy": [
+        365,
+        148
+      ],
+      "size_wh": [
+        148,
+        36
+      ],
+      "neutral_visible": true,
+      "sha256": "2cd4a92a9e7a8dbf0634bd9fe41288f951175bebba1cedf5981fedfe168c7efe",
+      "head_origin_xy": [
+        71,
+        148
+      ]
+    },
+    {
+      "key": "mouth_neutral_close",
+      "group": "head",
+      "name_in_ora": "Mund · neutral",
+      "ora_path": "data/mouth_neutral_close.png",
+      "path": "ebenen/mouth_neutral_close.png",
+      "origin_xy": [
+        411,
+        225
+      ],
+      "size_wh": [
+        61,
+        36
+      ],
+      "neutral_visible": true,
+      "sha256": "a1d409407ffa5c12ae661b0817904bbf05f7c85b3d6a9df4931a4ca9cfa49cfa",
+      "head_origin_xy": [
+        117,
+        225
+      ]
+    },
+    {
+      "key": "eye_left_close",
+      "group": "head",
+      "name_in_ora": "Auge Bild links · geschlossen",
+      "ora_path": "data/eye_left_close.png",
+      "path": "ebenen/eye_left_close.png",
+      "origin_xy": [
+        369,
+        176
+      ],
+      "size_wh": [
+        66,
+        29
+      ],
+      "neutral_visible": false,
+      "sha256": "b8a14ec947829e1c1466f15222fa512099b5ba824426b0e80523abe2b65eae2a",
+      "head_origin_xy": [
+        75,
+        176
+      ]
+    },
+    {
+      "key": "eye_right_close",
+      "group": "head",
+      "name_in_ora": "Auge Bild rechts · geschlossen",
+      "ora_path": "data/eye_right_close.png",
+      "path": "ebenen/eye_right_close.png",
+      "origin_xy": [
+        447,
+        176
+      ],
+      "size_wh": [
+        65,
+        29
+      ],
+      "neutral_visible": false,
+      "sha256": "98efe2cd9f31d5b45a4cc97f15fe39e1d93cbb316e3a1b99e1ea1e670723cb50",
+      "head_origin_xy": [
+        153,
+        176
+      ]
+    },
+    {
+      "key": "mouth_tiny",
+      "group": "head",
+      "name_in_ora": "Mund · sehr klein",
+      "ora_path": "data/mouth_tiny.png",
+      "path": "ebenen/mouth_tiny.png",
+      "origin_xy": [
+        418,
+        233
+      ],
+      "size_wh": [
+        51,
+        26
+      ],
+      "neutral_visible": false,
+      "sha256": "a7247b4fbfae860989e8d764351e568da6fd1826bfdcfa94fc582bce8c211efc",
+      "head_origin_xy": [
+        124,
+        233
+      ]
+    },
+    {
+      "key": "mouth_halfopen",
+      "group": "head",
+      "name_in_ora": "Mund · halb offen",
+      "ora_path": "data/mouth_halfopen.png",
+      "path": "ebenen/mouth_halfopen.png",
+      "origin_xy": [
+        416,
+        229
+      ],
+      "size_wh": [
+        54,
+        33
+      ],
+      "neutral_visible": false,
+      "sha256": "c5911915db22d929d715b78e85946228ff9f5c74ff9b79de78beb23a23bdf462",
+      "head_origin_xy": [
+        122,
+        229
+      ]
+    },
+    {
+      "key": "mouth_open",
+      "group": "head",
+      "name_in_ora": "Mund · offen",
+      "ora_path": "data/mouth_open.png",
+      "path": "ebenen/mouth_open.png",
+      "origin_xy": [
+        419,
+        226
+      ],
+      "size_wh": [
+        49,
+        41
+      ],
+      "neutral_visible": false,
+      "sha256": "48cf24c95ffc20a4afdf939fbf04f59a3b31273fc9da8919744e53a8d5adbb2b",
+      "head_origin_xy": [
+        125,
+        226
+      ]
+    },
+    {
+      "key": "mouth_wide",
+      "group": "head",
+      "name_in_ora": "Mund · weit offen",
+      "ora_path": "data/mouth_wide.png",
+      "path": "ebenen/mouth_wide.png",
+      "origin_xy": [
+        419,
+        223
+      ],
+      "size_wh": [
+        48,
+        47
+      ],
+      "neutral_visible": false,
+      "sha256": "44277b90aa86fc0fdb0f2198794ae2eb7927081846e4532fa87539b0534bfc75",
+      "head_origin_xy": [
+        125,
+        223
+      ]
+    },
+    {
+      "key": "bald_head_clean",
+      "group": "head",
+      "name_in_ora": "Kopfgrund · Haut, Nase und Ohren",
+      "ora_path": "data/bald_head_clean.png",
+      "path": "ebenen/bald_head_clean.png",
+      "origin_xy": [
+        358,
+        63
+      ],
+      "size_wh": [
+        197,
+        216
+      ],
+      "neutral_visible": true,
+      "sha256": "5beaeacec4883c7555b5de05ad58dd67114d66f3c9fe15a3b4fac896e18c8de1",
+      "head_origin_xy": [
+        64,
+        63
+      ]
+    },
+    {
+      "key": "hair_back",
+      "group": "head",
+      "name_in_ora": "Hinter- und Seitenhaar · sichtbar",
+      "ora_path": "data/hair_back.png",
+      "path": "ebenen/hair_back.png",
+      "origin_xy": [
+        307,
+        20
+      ],
+      "size_wh": [
+        266,
+        255
+      ],
+      "neutral_visible": true,
+      "sha256": "18ac9682904cb6f5a245b6378e0404762824e05e61838054bcee3de67993da5f",
+      "head_origin_xy": [
+        13,
+        20
+      ]
+    }
+  ],
+  "preview_rect_xywh": [
+    228,
+    0,
+    430,
+    486
+  ],
+  "head_rect_xywh": [
+    294,
+    0,
+    296,
+    310
+  ],
+  "pivot_xy": [
+    444,
+    292
+  ],
+  "head_pivot_xy": [
+    150,
+    292
+  ],
+  "preview_pivot_xy": [
+    216,
+    292
+  ],
+  "max_head_angle_deg": 10,
+  "nape_angle_factor": 0.5,
+  "shadow_rgb": [
+    146,
+    115,
+    111
+  ],
+  "eye_pairs_open_then_closed": [
+    [
+      "eye_left_open",
+      "eye_right_open"
+    ],
+    [
+      "eye_left_close",
+      "eye_right_close"
+    ]
+  ],
+  "mouth_keys_in_preview_order": [
+    "mouth_neutral_close",
+    "mouth_tiny",
+    "mouth_halfopen",
+    "mouth_open",
+    "mouth_wide"
+  ],
+  "reference_frames": [
+    {
+      "path": "sollbilder/standard_minus10.png",
+      "angle_deg": -10,
+      "hair_front_offset_xy": [
+        0,
+        0
+      ],
+      "hair": true,
+      "eyes_closed": false,
+      "mouth_index": 0,
+      "background_rgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "path": "sollbilder/haarlos_hell_minus10.png",
+      "angle_deg": -10,
+      "hair_front_offset_xy": [
+        0,
+        0
+      ],
+      "hair": false,
+      "eyes_closed": false,
+      "mouth_index": 0,
+      "background_rgb": [
+        222,
+        226,
+        232
+      ]
+    },
+    {
+      "path": "sollbilder/blinzeln_mund_pony_minus10.png",
+      "angle_deg": -10,
+      "hair_front_offset_xy": [
+        3,
+        -1
+      ],
+      "hair": true,
+      "eyes_closed": true,
+      "mouth_index": 3,
+      "background_rgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "path": "sollbilder/standard_null.png",
+      "angle_deg": 0,
+      "hair_front_offset_xy": [
+        0,
+        0
+      ],
+      "hair": true,
+      "eyes_closed": false,
+      "mouth_index": 0,
+      "background_rgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "path": "sollbilder/haarlos_hell_null.png",
+      "angle_deg": 0,
+      "hair_front_offset_xy": [
+        0,
+        0
+      ],
+      "hair": false,
+      "eyes_closed": false,
+      "mouth_index": 0,
+      "background_rgb": [
+        222,
+        226,
+        232
+      ]
+    },
+    {
+      "path": "sollbilder/blinzeln_mund_pony_null.png",
+      "angle_deg": 0,
+      "hair_front_offset_xy": [
+        3,
+        -1
+      ],
+      "hair": true,
+      "eyes_closed": true,
+      "mouth_index": 3,
+      "background_rgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "path": "sollbilder/standard_plus10.png",
+      "angle_deg": 10,
+      "hair_front_offset_xy": [
+        0,
+        0
+      ],
+      "hair": true,
+      "eyes_closed": false,
+      "mouth_index": 0,
+      "background_rgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "path": "sollbilder/haarlos_hell_plus10.png",
+      "angle_deg": 10,
+      "hair_front_offset_xy": [
+        0,
+        0
+      ],
+      "hair": false,
+      "eyes_closed": false,
+      "mouth_index": 0,
+      "background_rgb": [
+        222,
+        226,
+        232
+      ]
+    },
+    {
+      "path": "sollbilder/blinzeln_mund_pony_plus10.png",
+      "angle_deg": 10,
+      "hair_front_offset_xy": [
+        3,
+        -1
+      ],
+      "hair": true,
+      "eyes_closed": true,
+      "mouth_index": 3,
+      "background_rgb": [
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

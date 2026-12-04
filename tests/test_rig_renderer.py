@@ -1,0 +1,239 @@
+"""Tests für RigRenderer – Opt-in-Anbindung des V2-Kopf-Rigs (M3, elder-berry#1657).
+
+Echtes pygame mit SDL-Dummy-Treiber. Der Bestandspfad läuft auf synthetischen,
+einfarbig blauen Ebenen, damit ein Rückfall eindeutig erkennbar ist. Ohne
+pygame (CI ohne ``[avatar]``) werden die Tests übersprungen.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+pg = pytest.importorskip("pygame")
+
+from elder_berry.avatar.head_tilt import HeadTiltDriver  # noqa: E402
+from elder_berry.avatar.idle_policy import IdleBlinkOverrides  # noqa: E402
+from elder_berry.avatar.layered_renderer import (  # noqa: E402
+    CrossfadeScope,
+    LayeredSpriteRenderer,
+)
+from elder_berry.avatar.render_plan import RenderPlan  # noqa: E402
+from elder_berry.avatar.rig_renderer import RigRenderer  # noqa: E402
+
+OPEN = ("eye_left_open", "eye_right_open")
+CLOSED = ("eye_left_close", "eye_right_close")
+NEUTRAL = RenderPlan("relaxed", *OPEN, "mouth_neutral_close")
+OLD_BLUE = (0, 0, 255)
+WIDTH, HEIGHT = 720, 1280
+
+
+@pytest.fixture
+def old_assets(tmp_path: Path, monkeypatch) -> Path:
+    """Synthetischer Bestands-Satz; isoliert von User-/Repo-Avatar-Config."""
+    from elder_berry.avatar import avatar_config_loader as acl
+
+    monkeypatch.setattr(acl, "DEFAULT_CONFIG_PATH", tmp_path / "_none_default.yaml")
+    monkeypatch.setattr(acl, "USER_CONFIG_PATH", tmp_path / "_none_user.yaml")
+    assets = tmp_path / "old_assets"
+    body = pg.Surface((100, 200), flags=pg.SRCALPHA)
+    body.fill((*OLD_BLUE, 255))
+    (assets / "body").mkdir(parents=True)
+    for name in ("relaxed", "welcome"):
+        pg.image.save(body, str(assets / "body" / f"{name}.png"))
+    return assets
+
+
+@pytest.fixture
+def make_renderer(old_assets, monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    created: list[RigRenderer] = []
+
+    def factory(**kwargs) -> RigRenderer:
+        kwargs.setdefault("head_tilt", HeadTiltDriver(auto=False))
+        r = RigRenderer(assets_dir=old_assets, **kwargs)
+        r.initialize(width=WIDTH, height=HEIGHT)
+        r._breathing_enabled = False
+        r._clock = None  # kein 30-FPS-Throttle in Tests
+        created.append(r)
+        return r
+
+    yield factory
+    for r in created:
+        r.shutdown()
+
+
+@pytest.fixture
+def renderer(make_renderer) -> RigRenderer:
+    return make_renderer()
+
+
+def _expected(r: RigRenderer, angle: float, eyes, mouth, y_offset: int = 0):
+    target = pg.Surface((WIDTH, HEIGHT), depth=32)
+    target.fill((0, 0, 0))
+    sw, sh = r._scene.size
+    r._scene.draw(
+        target, ((WIDTH - sw) // 2, (HEIGHT - sh) // 2 + y_offset), angle, eyes, mouth
+    )
+    return pg.image.tobytes(target, "RGB")
+
+
+def _screen(r: RigRenderer) -> bytes:
+    return pg.image.tobytes(r._screen, "RGB")
+
+
+def _has_old_blue(r: RigRenderer) -> bool:
+    return r._screen.get_at((WIDTH // 2, HEIGHT // 2))[:3] == OLD_BLUE
+
+
+class TestPlanSelection:
+    def test_rig_loaded(self, renderer) -> None:
+        assert renderer._scene is not None
+        assert renderer._scene.size == (640, 1280)
+
+    def test_neutral_plan_is_rig(self, renderer) -> None:
+        assert renderer.supports(NEUTRAL)
+        renderer.render(NEUTRAL)
+        assert _screen(renderer) == _expected(renderer, 0, OPEN, "mouth_neutral_close")
+
+    @pytest.mark.parametrize(
+        "plan",
+        [
+            RenderPlan("welcome", *OPEN, "mouth_neutral_close"),
+            RenderPlan("relaxed", "eye_left_open", "eye_right_close", "mouth_tiny"),
+            RenderPlan(
+                "relaxed", "eye_left_side_open", "eye_right_side_open", "mouth_tiny"
+            ),
+            RenderPlan("relaxed", *OPEN, "mouth_friendly_open"),
+            RenderPlan("relaxed", *OPEN, "mouth_neutral_close", effect="sparkle"),
+        ],
+        ids=["body", "mixed_eyes", "idle_glance", "mouth", "effect"],
+    )
+    def test_unsupported_plan_falls_back_completely(self, renderer, plan) -> None:
+        assert not renderer.supports(plan)
+        renderer.render(plan)
+        assert _has_old_blue(renderer)
+
+    def test_custom_body_keys(self, make_renderer) -> None:
+        r = make_renderer(rig_body_keys=("idle",))
+        assert not r.supports(NEUTRAL)
+        assert r.supports(RenderPlan("idle", *OPEN, "mouth_open"))
+
+    def test_broken_rig_dir_keeps_old_renderer(
+        self, make_renderer, tmp_path, caplog
+    ) -> None:
+        with caplog.at_level(logging.ERROR, logger="elder_berry.avatar.rig_renderer"):
+            r = make_renderer(rig_dir=tmp_path / "missing")
+        assert r._scene is None
+        assert "V2-Rig nicht geladen" in caplog.text
+        r.render(NEUTRAL)
+        assert _has_old_blue(r)
+
+
+class TestFrame:
+    def test_breathing_offset_moves_compound(self, renderer) -> None:
+        plan = RenderPlan("relaxed", *OPEN, "mouth_neutral_close", y_offset=2)
+        renderer.render(plan)
+        assert _screen(renderer) == _expected(
+            renderer, 0, OPEN, "mouth_neutral_close", y_offset=2
+        )
+
+    def test_fade_from_black(self, renderer) -> None:
+        renderer.render(NEUTRAL)
+        opaque = _screen(renderer)
+        renderer.render(NEUTRAL.with_alpha(0))
+        assert set(_screen(renderer)) == {0}
+        renderer.render(NEUTRAL.with_alpha(128))
+        half = _screen(renderer)
+        assert half != opaque
+        assert all(h <= o for h, o in zip(half, opaque, strict=True))
+
+    def test_update_applies_blink_lipsync_and_angle(self, renderer) -> None:
+        renderer.head_tilt.nudge(1)
+        renderer.show_speaking(True)
+        renderer.update(
+            speaking_mouth="mouth_wide",
+            idle_blink=IdleBlinkOverrides(blink_eyes=CLOSED),
+        )
+        assert renderer.head_angle == 5.0
+        assert _screen(renderer) == _expected(renderer, 5.0, CLOSED, "mouth_wide")
+
+    def test_return_to_zero_is_identical(self, renderer) -> None:
+        renderer.update()
+        start = _screen(renderer)
+        renderer.head_tilt.nudge(1)
+        renderer.head_tilt.nudge(1)
+        renderer.update()
+        assert _screen(renderer) != start
+        renderer.head_tilt.reset()
+        renderer.update()
+        assert _screen(renderer) == start
+
+    def test_idle_glance_switches_to_old_renderer_and_back(self, renderer) -> None:
+        renderer.update()
+        rig_frame = _screen(renderer)
+        renderer.update(
+            idle_blink=IdleBlinkOverrides(
+                idle_eyes=("eye_left_side_open", "eye_right_side_open")
+            )
+        )
+        assert _has_old_blue(renderer)
+        renderer.update()
+        assert _screen(renderer) == rig_frame
+
+
+class TestCrossfade:
+    def test_both_supported_blends_in_rig(self, renderer) -> None:
+        new = RenderPlan("relaxed", *CLOSED, "mouth_open", alpha=128)
+        with (
+            patch.object(LayeredSpriteRenderer, "_blit_centered") as old_blit,
+            patch.object(LayeredSpriteRenderer, "_blit_to") as old_to,
+        ):
+            renderer._composite_crossfade_to_screen(NEUTRAL, new)
+        old_blit.assert_not_called()
+        old_to.assert_not_called()
+        frame = _screen(renderer)
+        assert frame != _expected(renderer, 0, OPEN, "mouth_neutral_close")
+        assert frame != _expected(renderer, 0, CLOSED, "mouth_open")
+
+    def test_mouth_only_scope_uses_full_blend_in_rig(self, make_renderer) -> None:
+        r = make_renderer(crossfade_scope=CrossfadeScope.MOUTH_ONLY)
+        new = RenderPlan("relaxed", *OPEN, "mouth_open", alpha=100)
+        with patch.object(RigRenderer, "_composite_mouth_only") as mouth_only:
+            r._composite_crossfade_to_screen(NEUTRAL, new)
+        mouth_only.assert_not_called()
+        assert not _has_old_blue(r)
+
+    def test_one_unsupported_plan_falls_back(self, renderer) -> None:
+        new = RenderPlan("welcome", *OPEN, "mouth_neutral_close", alpha=128)
+        renderer._composite_crossfade_to_screen(NEUTRAL, new)
+        # Alt (relaxed) und neu (welcome) zeichnet der Bestand: nur Blau.
+        assert _has_old_blue(renderer)
+
+
+class TestKeys:
+    def _press(self, r: RigRenderer, key: int) -> None:
+        pg.event.post(pg.event.Event(pg.KEYDOWN, key=key))
+        assert r._pump_events()
+
+    def test_arrow_zero_and_auto_keys(self, renderer) -> None:
+        tilt = renderer.head_tilt
+        self._press(renderer, pg.K_RIGHT)
+        assert tilt.angle_at(0.0) == 5.0
+        self._press(renderer, pg.K_LEFT)
+        self._press(renderer, pg.K_LEFT)
+        assert tilt.angle_at(0.0) == -5.0
+        self._press(renderer, pg.K_a)
+        assert tilt.auto
+        self._press(renderer, pg.K_0)
+        assert not tilt.auto
+        assert tilt.angle_at(0.0) == 0.0
+
+    def test_quit_still_stops(self, renderer) -> None:
+        pg.event.post(pg.event.Event(pg.QUIT))
+        assert not renderer._pump_events()
+        assert not renderer.is_running()

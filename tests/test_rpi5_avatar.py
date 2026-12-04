@@ -708,3 +708,41 @@ class TestIdleBlinkForwarding:
             assert controller.current_idle_blink.called
             update_calls = renderer.update.call_args_list
             assert any(c.kwargs.get("idle_blink") is overrides for c in update_calls)
+
+
+# ---------------------------------------------------------------------------
+# M3-Opt-in: V2-Kopf-Rig (elder-berry#1657)
+# ---------------------------------------------------------------------------
+
+
+class TestRigOptIn:
+    def test_default_uses_layered_renderer(self, layered_assets):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(fullscreen=False, assets_dir=layered_assets)
+            assert avatar._create_renderer() is MockR.return_value
+        MockRig.assert_not_called()
+
+    def test_rig_v2_uses_rig_renderer(self, layered_assets):
+        from elder_berry.avatar.layered_renderer import CrossfadeScope
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False,
+                assets_dir=layered_assets,
+                crossfade_scope=CrossfadeScope.MOUTH_ONLY,
+                rig_v2=True,
+            )
+            assert avatar._create_renderer() is MockRig.return_value
+        MockR.assert_not_called()
+        MockRig.assert_called_once_with(
+            assets_dir=layered_assets, crossfade_scope=CrossfadeScope.MOUTH_ONLY
+        )
