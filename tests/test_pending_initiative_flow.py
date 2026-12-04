@@ -415,7 +415,7 @@ def _mail_bridge() -> tuple[
     email.format_mails.return_value = "#7 Hermes: Ihr Paket von Amazon"
     email.format_mails_detailed.return_value = "Von: Hermes ..."
     cal = MagicMock()
-    cal.get_today.return_value = []
+    cal.get_events_range.return_value = []
     cal.format_events.return_value = "Keine Termine."
     rc = RemoteCommandHandler(ctx=HandlerContext(email_client=email, calendar=cal))
     ch, bridge, store = _make_bridge(remote_commands=rc, assistant=MagicMock())
@@ -472,7 +472,7 @@ def test_mail_proposal_other_message_routed_normally_without_block() -> None:
         await bridge._handle_message(_make_msg("zeig meine termine"))
 
         assert store.get(USER) is None
-        cal.get_today.assert_called_once()
+        cal.get_events_range.assert_called_once()
         assert _texts(ch)[-1].startswith("Termine heute:")
         assert not any("offene Aktion" in t for t in _texts(ch))
         # Keine Volltextsuche ausgeloest

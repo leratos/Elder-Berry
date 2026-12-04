@@ -1,6 +1,6 @@
 """Tests: CalendarCommandHandler – Termin CRUD, Pattern-Matching."""
 
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,6 +37,7 @@ def calendar():
     cal.get_events.return_value = [_make_event()]
     cal.format_events.return_value = "- Zahnarzt 14:00"
     cal.search_events.return_value = [_make_event()]
+    cal.get_events_range.return_value = [_make_event()]
     return cal
 
 
@@ -224,12 +225,15 @@ class TestTermineQuery:
         result = handler.execute("termine", "termine")
         assert result.success is True
         assert "Termine heute" in result.text
-        calendar.get_today.assert_called_once()
+        # #1684 E5: Kalendertag Europe/Berlin statt rollierend 24h
+        calendar.get_events_range.assert_called_once()
+        calendar.get_today.assert_not_called()
 
     def test_termine_morgen_via_pattern(self, handler, calendar):
         result = handler.execute("termine", "termine morgen")
         assert result.success is True
-        calendar.get_tomorrow.assert_called_once()
+        calendar.get_events_range.assert_called_once()
+        calendar.get_tomorrow.assert_not_called()
 
     def test_termine_woche(self, handler, calendar):
         result = handler.execute("termine", "termine woche")
@@ -242,14 +246,20 @@ class TestTermineQuery:
         calendar.get_events.assert_called_once_with(days=3)
 
     def test_termine_keyword_woche(self, handler, calendar):
+        # #1684 E5: "nächste woche" = Kalenderwoche wie die Terminsuche
         result = handler.execute("termine_woche", "nächste woche")
         assert result.success is True
+        calendar.get_events_range.assert_called_once()
+        assert (result.text or "").startswith("Termine nächste Woche (")
+
+    def test_termine_keyword_wochenplan_stays_rolling(self, handler, calendar):
+        handler.execute("termine_woche", "wochenplan")
         calendar.get_events.assert_called_once_with(days=7)
 
     def test_termine_keyword_morgen(self, handler, calendar):
         result = handler.execute("termine_morgen", "morgen termine")
         assert result.success is True
-        calendar.get_tomorrow.assert_called_once()
+        calendar.get_events_range.assert_called_once()
 
     def test_no_calendar(self, handler_no_calendar):
         result = handler_no_calendar.execute("termine", "termine")
@@ -257,13 +267,13 @@ class TestTermineQuery:
         assert "nicht konfiguriert" in result.text
 
     def test_calendar_exception(self, handler, calendar):
-        calendar.get_today.side_effect = RuntimeError("API error")
+        calendar.get_events_range.side_effect = RuntimeError("API error")
         result = handler.execute("termine", "termine")
         assert result.success is False
 
     def test_stores_last_events(self, handler, calendar):
         events = [_make_event()]
-        calendar.get_today.return_value = events
+        calendar.get_events_range.return_value = events
         handler.execute("termine", "termine")
         assert handler._last_events == events
 
@@ -633,7 +643,7 @@ def test_termine_list_trailing_filler_end_to_end():
 @pytest.mark.parametrize("text", ["zeig meine termine", "zeig mir die termine"])
 def test_termine_nl_list_without_range_is_today(handler, calendar, text):
     result = handler.execute("termine", text)
-    calendar.get_today.assert_called_once()
+    calendar.get_events_range.assert_called_once()
     assert (result.text or "").startswith("Termine heute:")
 
 
@@ -650,7 +660,10 @@ _FRI = datetime(2026, 12, 4, 10, 0, tzinfo=BERLIN)  # Freitag
 def _berlin_day(y: int, m: int, d: int, days: int = 1) -> dict:
     start = datetime(y, m, d, tzinfo=BERLIN)
     end_d = date(y, m, d) + timedelta(days=days)
-    return {"start": start, "end": datetime(end_d.year, end_d.month, end_d.day, tzinfo=BERLIN)}
+    return {
+        "start": start,
+        "end": datetime(end_d.year, end_d.month, end_d.day, tzinfo=BERLIN),
+    }
 
 
 def _dated_handler(calendar, now, **kwargs):
@@ -662,13 +675,48 @@ def _dated_handler(calendar, now, **kwargs):
     ("text", "now", "bounds", "header"),
     [
         # D2: "am Freitag" an einem Mittwoch und an einem Freitag (= heute)
-        ("suche termin am Freitag", _WED, _berlin_day(2026, 12, 4), "Termine am Fr 04.12.:"),
-        ("suche termin am Freitag", _FRI, _berlin_day(2026, 12, 4), "Termine am Fr 04.12.:"),
-        ("suche termine morgen", _FRI, _berlin_day(2026, 12, 5), "Termine morgen (Sa 05.12.):"),
-        ("suche termine für morgen", _FRI, _berlin_day(2026, 12, 5), "Termine morgen (Sa 05.12.):"),
-        ("suche termin übermorgen", _FRI, _berlin_day(2026, 12, 6), "Termine am So 06.12.:"),
-        ("suche termin uebermorgen", _FRI, _berlin_day(2026, 12, 6), "Termine am So 06.12.:"),
-        ("suche termin am 24.12.", _FRI, _berlin_day(2026, 12, 24), "Termine am Do 24.12.:"),
+        (
+            "suche termin am Freitag",
+            _WED,
+            _berlin_day(2026, 12, 4),
+            "Termine am Fr 04.12.:",
+        ),
+        (
+            "suche termin am Freitag",
+            _FRI,
+            _berlin_day(2026, 12, 4),
+            "Termine am Fr 04.12.:",
+        ),
+        (
+            "suche termine morgen",
+            _FRI,
+            _berlin_day(2026, 12, 5),
+            "Termine morgen (Sa 05.12.):",
+        ),
+        (
+            "suche termine für morgen",
+            _FRI,
+            _berlin_day(2026, 12, 5),
+            "Termine morgen (Sa 05.12.):",
+        ),
+        (
+            "suche termin übermorgen",
+            _FRI,
+            _berlin_day(2026, 12, 6),
+            "Termine am So 06.12.:",
+        ),
+        (
+            "suche termin uebermorgen",
+            _FRI,
+            _berlin_day(2026, 12, 6),
+            "Termine am So 06.12.:",
+        ),
+        (
+            "suche termin am 24.12.",
+            _FRI,
+            _berlin_day(2026, 12, 24),
+            "Termine am Do 24.12.:",
+        ),
         (
             "suche termine nächste woche",
             _WED,
@@ -689,7 +737,12 @@ def _dated_handler(calendar, now, **kwargs):
             "Termine am Sa 02.01.2027:",
         ),
         # #1677 D7: mit Jahr wie angegeben, auch in der Vergangenheit
-        ("suche termin am 01.12.2026", _FRI, _berlin_day(2026, 12, 1), "Termine am Di 01.12.:"),
+        (
+            "suche termin am 01.12.2026",
+            _FRI,
+            _berlin_day(2026, 12, 1),
+            "Termine am Di 01.12.:",
+        ),
     ],
 )
 def test_termin_search_date_only_lists_range(calendar, text, now, bounds, header):
@@ -818,3 +871,156 @@ class TestTerminSearchDateBirthdays:
         result = handler.execute("termin_search", "suche termin mit Lisa am Freitag")
         store.get_upcoming_birthdays.assert_not_called()
         assert "Geburtstage" not in (result.text or "")
+
+
+# ---------------------------------------------------------------------------
+# #1684 E5: Terminliste mit denselben Tagesgrenzen wie die Suche (Europe/Berlin)
+# ---------------------------------------------------------------------------
+
+
+class _RangeCalendar:
+    """Fake-Kalender, der get_events_range wirklich nach Zeitraum filtert."""
+
+    def __init__(self, starts):
+        self.events = []
+        for s in starts:
+            evt = _make_event(s.strftime("%d.%m. %H:%M"))
+            evt.start = s
+            self.events.append(evt)
+        self.calls = []
+
+    def get_events_range(self, start, end, max_results=20):
+        self.calls.append((start, end))
+        return [e for e in self.events if start <= e.start < end]
+
+    def search_events(self, query, days=30, max_results=10, start=None, end=None):
+        self.calls.append((start, end))
+        return self.get_events_range(start, end)
+
+    def format_events(self, events):
+        return "\n".join(e.summary for e in events) or "Keine Termine."
+
+
+@pytest.mark.parametrize(
+    ("now", "night_event"),
+    [
+        # Winterzeit (UTC+1): 00:30 Berlin = 23:30 UTC des Vortags
+        (
+            datetime(2026, 12, 4, 10, 0, tzinfo=BERLIN),
+            datetime(2026, 12, 5, 0, 30, tzinfo=BERLIN),
+        ),
+        # Sommerzeit (UTC+2): 00:30 Berlin = 22:30 UTC des Vortags
+        (
+            datetime(2026, 7, 3, 10, 0, tzinfo=BERLIN),
+            datetime(2026, 7, 4, 0, 30, tzinfo=BERLIN),
+        ),
+    ],
+    ids=["winterzeit", "sommerzeit"],
+)
+def test_termine_night_event_is_tomorrow_not_today(now, night_event):
+    """E5: Termin 00:30 Berlin am Folgetag steht unter "morgen", nicht "heute"."""
+    cal = _RangeCalendar([night_event])
+    handler = CalendarCommandHandler(calendar=cal, clock=lambda: now)
+    today_text = handler.execute("termine", "termine").text or ""
+    tomorrow_text = handler.execute("termine", "termine morgen").text or ""
+    label = night_event.strftime("%d.%m. %H:%M")
+    assert label not in today_text
+    assert today_text == "Termine heute:\nKeine Termine."
+    assert tomorrow_text == f"Termine morgen:\n{label}"
+
+
+def test_termine_morgen_same_window_as_search():
+    """DL5: "termine morgen" und "suche termine morgen" -> identische Grenzen."""
+    cal = _RangeCalendar([])
+    handler = CalendarCommandHandler(calendar=cal, clock=lambda: _FRI)
+    handler.execute("termine", "termine morgen")
+    handler.execute("termin_search", "suche termine morgen")
+    assert (
+        cal.calls[0]
+        == cal.calls[1]
+        == (
+            datetime(2026, 12, 5, tzinfo=BERLIN),
+            datetime(2026, 12, 6, tzinfo=BERLIN),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "first_day", "days", "header"),
+    [
+        ("termine", date(2026, 12, 2), 1, "Termine heute:"),
+        ("termine heute", date(2026, 12, 2), 1, "Termine heute:"),
+        ("termine morgen", date(2026, 12, 3), 1, "Termine morgen:"),
+        ("termine übermorgen", date(2026, 12, 4), 1, "Termine am Fr 04.12.:"),
+        ("termine freitag", date(2026, 12, 4), 1, "Termine am Fr 04.12.:"),
+        ("termine am mittwoch", date(2026, 12, 2), 1, "Termine am Mi 02.12.:"),
+        ("termine nächsten mittwoch", date(2026, 12, 9), 1, "Termine am Mi 09.12.:"),
+        (
+            "termine diese woche",
+            date(2026, 11, 30),
+            7,
+            "Termine diese Woche (30.11.-06.12.):",
+        ),
+        (
+            "termine nächste woche",
+            date(2026, 12, 7),
+            7,
+            "Termine nächste Woche (07.12.-13.12.):",
+        ),
+        (
+            "termine naechste woche",
+            date(2026, 12, 7),
+            7,
+            "Termine nächste Woche (07.12.-13.12.):",
+        ),
+    ],
+)
+def test_termine_calendar_windows(calendar, text, first_day, days, header):
+    handler = _dated_handler(calendar, _WED)
+    result = handler.execute("termine", text)
+    calendar.get_events_range.assert_called_once_with(
+        **_berlin_day(first_day.year, first_day.month, first_day.day, days=days)
+    )
+    calendar.get_events.assert_not_called()
+    assert (result.text or "").startswith(header + "\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "days"),
+    [("termine woche", 7), ("termine 3", 3), ("zeig mir termine der nächsten tage", 7)],
+)
+def test_termine_rolling_windows_stay_rolling(calendar, text, days):
+    """E5: rollierende Fenster bleiben jetzt + N Tage."""
+    handler = _dated_handler(calendar, _WED)
+    handler.execute("termine", text)
+    calendar.get_events.assert_called_once_with(days=days)
+    calendar.get_events_range.assert_not_called()
+
+
+def test_termine_monat_uses_berlin_date():
+    """31.12. 23:30 UTC ist in Berlin schon der 01.01. -> 31 Tage Januar."""
+    cal = MagicMock()
+    cal.get_events.return_value = []
+    cal.format_events.return_value = "Keine Termine."
+    now = datetime(2026, 12, 31, 23, 30, tzinfo=timezone.utc)
+    handler = CalendarCommandHandler(calendar=cal, clock=lambda: now)
+    result = handler.execute("termine", "termine monat")
+    cal.get_events.assert_called_once_with(days=31)
+    assert (result.text or "").startswith("Termine (restlicher Monat, 31 Tage):")
+
+
+def test_termine_week_birthdays_from_today():
+    from elder_berry.tools.contact_store import ContactStore
+
+    store = MagicMock(spec=ContactStore)
+    store.get_upcoming_birthdays.return_value = []
+    cal = MagicMock()
+    cal.get_events_range.return_value = []
+    cal.format_events.return_value = "Keine Termine."
+    handler = CalendarCommandHandler(
+        calendar=cal, contact_store=store, default_user_id="@u:m", clock=lambda: _WED
+    )
+    handler.execute("termine", "termine diese woche")
+    store.get_upcoming_birthdays.assert_called_once_with(
+        "@u:m", days=5, today=date(2026, 12, 2)
+    )

@@ -395,6 +395,13 @@ CORPUS: list[tuple[str, str | None, str, str]] = [
     ('suche termine diese woche', 'termin_search', 'smoke', '#1676 F3: vor Keyword termine_woche'),
     ('suche termine am wochenende', 'termin_search', 'smoke', '#1676 F3'),
     ('suche termin mit Lisa am Freitag', 'termin_search', 'smoke', '#1676 F3: Text plus Zeitraum'),
+    # #1684 E5: Terminliste fuer Kalendertage wie die Suche
+    ('termine übermorgen', 'termine', 'smoke', '#1684 E5'),
+    ('termine freitag', 'termine', 'smoke', '#1684 E5: Wochentag'),
+    ('termine am freitag', 'termine', 'smoke', '#1684 E5: Wochentag'),
+    ('termine nächsten freitag', 'termine', 'smoke', '#1684 E5'),
+    ('termine heute', 'termine', 'smoke', '#1684 E5: jetzt Pattern statt Keyword'),
+    ('termine naechste woche', 'termine', 'smoke', '#1684 E5'),
     ('google termin buergeramt', 'web_search', 'smoke', '#1644 T: Gegenprobe Verb google'),
     ('suche nach termin buergeramt im internet', 'web_search', 'smoke', '#1644 T: Gegenprobe Marker im internet'),
     ('zeig meine termine', 'termine', 'smoke', '#1644 T-E6: Terminliste statt contact_lookup'),

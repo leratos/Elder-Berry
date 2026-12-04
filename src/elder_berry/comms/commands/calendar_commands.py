@@ -26,7 +26,12 @@ from elder_berry.comms.commands.base import (
     user_friendly_error,
 )
 from elder_berry.tools.birthdays import birthday_lines
-from elder_berry.tools.date_resolution import BERLIN, DateRange, extract_date_range
+from elder_berry.tools.date_resolution import (
+    BERLIN,
+    DateRange,
+    day_range,
+    extract_date_range,
+)
 
 if TYPE_CHECKING:
     from elder_berry.tools.contact_store import ContactStore
@@ -42,7 +47,11 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------
 
 TERMINE_PATTERN = re.compile(
-    r"^termine?\s+(morgen|woche|nächste\s+woche|diese\s+woche"
+    r"^termine?\s+(morgen|heute|(?:ü|ue)bermorgen|woche"
+    r"|(?:diese|n(?:ä|ae)chste|kommende)\s+woche"
+    # #1684 E5: Wochentag wie in der Terminsuche (D2)
+    r"|(?:(?:am|n(?:ä|ae)chsten|kommenden)\s+)?"
+    r"(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)"
     r"|monat|dieser\s+monat|diesen\s+monat|restlicher\s+monat"
     r"|(\d{1,2}))$",
     re.IGNORECASE,
@@ -255,6 +264,8 @@ class CalendarCommandHandler(CommandHandler):
         return [
             "termine: Termine heute anzeigen",
             "termine morgen: Termine morgen",
+            "termine übermorgen / termine freitag: Termine an diesem Tag",
+            "termine diese woche / nächste woche: Termine Montag bis Sonntag",
             "termine woche: Termine der nächsten 7 Tage",
             "termine monat: Termine bis Monatsende",
             "termin suche <begriff>: Termine durchsuchen (auch 'suche termine mit <name>')",
@@ -352,72 +363,27 @@ class CalendarCommandHandler(CommandHandler):
         # "termine der nächsten 3 tage bitte" auf heute zurueck (PR #426,
         # Codex P2). execute() strippt bewusst nur Prefix-Fuellwoerter.
         normalized = strip_filler_suffix(raw_text.strip().lower())
-        match = TERMINE_PATTERN.match(normalized)
+        now = self._clock()
+        today = now.astimezone(BERLIN).date()
 
-        # #1644 G-E1: Geburtstagsfenster = Zeitraum der Liste
-        bday_offset, bday_days = 0, 1
         try:
-            # Keyword-Variante hat Vorrang (z.B. "nächste woche" → termine_woche)
-            if variant == "termine_monat":
-                days = self._days_remaining_in_month()
-                events = self._calendar.get_events(days=days)
-                label = f"Termine (restlicher Monat, {days} Tage)"
-                bday_days = days
-            elif variant == "termine_woche":
-                events = self._calendar.get_events(days=7)
-                label = "Termine (nächste 7 Tage)"
-                bday_days = 7
-            elif variant == "termine_morgen":
-                events = self._calendar.get_tomorrow()
-                label = "Termine morgen"
-                bday_offset = 1
-            elif match:
-                param = match.group(1).lower()
-                if param == "morgen":
-                    events = self._calendar.get_tomorrow()
-                    label = "Termine morgen"
-                    bday_offset = 1
-                elif param in ("woche", "nächste woche", "diese woche"):
-                    events = self._calendar.get_events(days=7)
-                    label = "Termine (nächste 7 Tage)"
-                    bday_days = 7
-                elif param in (
-                    "monat",
-                    "dieser monat",
-                    "diesen monat",
-                    "restlicher monat",
-                ):
-                    days = self._days_remaining_in_month()
-                    events = self._calendar.get_events(days=days)
-                    label = f"Termine (restlicher Monat, {days} Tage)"
-                    bday_days = days
-                elif match.group(2):
-                    days = int(match.group(2))
-                    events = self._calendar.get_events(days=days)
-                    label = f"Termine (nächste {days} Tage)"
-                    bday_days = days
-                else:
-                    events = self._calendar.get_today()
-                    label = "Termine heute"
-            elif nl_match := TERMINE_LIST_NL_PATTERN.match(normalized):
-                # #1644 T-E6: "zeig mir termine der nächsten (3) tage/woche"
-                if nl_match.group(2):
-                    days = int(nl_match.group(1) or 7)
-                    events = self._calendar.get_events(days=days)
-                    label = f"Termine (nächste {days} Tage)"
-                    bday_days = days
-                else:
-                    events = self._calendar.get_today()
-                    label = "Termine heute"
+            label, window = self._termine_window(normalized, variant, now, today)
+            if isinstance(window, DateRange):
+                # #1684 E5: Kalendertage/-wochen wie die Terminsuche (D3)
+                events = self._calendar.get_events_range(
+                    start=window.start, end=window.end
+                )
+                birthdays = self._birthdays_in_range(window, today)
             else:
-                events = self._calendar.get_today()
-                label = "Termine heute"
+                # Rollierend ab jetzt ("nächste N Tage", Monat): jetzt + N*24h
+                events = self._calendar.get_events(days=window)
+                # #1644 G-E1: Geburtstagsfenster = Zeitraum der Liste
+                birthdays = self._birthday_block(0, window, today=today)
 
             # Letzte Events speichern (für "lösche alle/den 2.")
             self._last_events = events
 
             text = f"{label}:\n{self._calendar.format_events(events)}"
-            birthdays = self._birthday_block(bday_offset, bday_days)
             if birthdays:
                 text += f"\n\n{birthdays}"
             return CommandResult(command="termine", success=True, text=text)
@@ -457,10 +423,79 @@ class CalendarCommandHandler(CommandHandler):
             return ""
         return "Geburtstage:\n" + "\n".join(f"  {line}" for line in lines)
 
+    def _termine_window(
+        self, normalized: str, variant: str, now: datetime, today: date
+    ) -> tuple[str, DateRange | int]:
+        """#1684 E5: Label und Fenster der Terminliste.
+
+        Kalendertage und -wochen (heute, morgen, übermorgen, Wochentag,
+        diese/nächste Woche) als ``DateRange`` in Europe/Berlin, also
+        dieselben Grenzen wie die Terminsuche. Rollierende Fenster ("woche"
+        = nächste 7 Tage, "nächste N Tage", Monat) als Anzahl Tage ab jetzt.
+        """
+        match = TERMINE_PATTERN.match(normalized)
+
+        def _day_or_week(expr: str) -> tuple[str, DateRange | int]:
+            _, rng = extract_date_range(expr, now)
+            if rng is None:  # vom Pattern ausgeschlossen, nur Absicherung
+                return "Termine heute", day_range(today, today)
+            if expr in ("heute", "morgen"):
+                return f"Termine {expr}", rng
+            return f"Termine {rng.label}", rng
+
+        # Keyword-Variante hat Vorrang (z.B. "nächste woche" → termine_woche)
+        if variant == "termine_monat":
+            days = self._days_remaining_in_month(today)
+            return f"Termine (restlicher Monat, {days} Tage)", days
+        if variant == "termine_woche":
+            # "was hab ich nächste woche" -> Kalenderwoche wie die Suche;
+            # "wochenplan" o.ä. ohne diese/nächste bleibt nächste 7 Tage.
+            _, rng = extract_date_range(normalized, now)
+            if rng is not None and rng.label.startswith(
+                ("diese Woche", "nächste Woche")
+            ):
+                return f"Termine {rng.label}", rng
+            return "Termine (nächste 7 Tage)", 7
+        if variant == "termine_morgen":
+            return _day_or_week("morgen")
+        if match:
+            param = match.group(1).lower()
+            if param == "woche":
+                return "Termine (nächste 7 Tage)", 7
+            if param in ("monat", "dieser monat", "diesen monat", "restlicher monat"):
+                days = self._days_remaining_in_month(today)
+                return f"Termine (restlicher Monat, {days} Tage)", days
+            if match.group(2):
+                days = int(match.group(2))
+                return f"Termine (nächste {days} Tage)", days
+            return _day_or_week(param)
+        nl_match = TERMINE_LIST_NL_PATTERN.match(normalized)
+        if nl_match and nl_match.group(2):
+            # #1644 T-E6: "zeig mir termine der nächsten (3) tage/woche"
+            days = int(nl_match.group(1) or 7)
+            return f"Termine (nächste {days} Tage)", days
+        return _day_or_week("heute")
+
+    def _birthdays_in_range(self, date_range: DateRange, today: date) -> str:
+        """Geburtstagsblock fuer einen Kalender-Zeitraum, erst ab heute.
+
+        Vergangene Tage zaehlen nicht ("diese Woche" ab Montag, "am
+        01.12.2026"): "wird N - in 360 Tagen" waere irrefuehrend (#1680 A3).
+        """
+        bday_start = max(date_range.first_day, today)
+        if bday_start >= date_range.end_day:
+            return ""
+        return self._birthday_block(
+            (bday_start - today).days,
+            (date_range.end_day - bday_start).days,
+            today=today,
+        )
+
     @staticmethod
-    def _days_remaining_in_month() -> int:
+    def _days_remaining_in_month(today: date | None = None) -> int:
         """Berechnet die verbleibenden Tage bis Monatsende (inkl. heute)."""
-        today = date.today()
+        if today is None:
+            today = date.today()
         last_day = calendar.monthrange(today.year, today.month)[1]
         return last_day - today.day + 1  # +1: heute mitzählen
 
@@ -634,18 +669,9 @@ class CalendarCommandHandler(CommandHandler):
             text += self._calendar.format_events(events)
             return CommandResult(command="termin_search", success=True, text=text)
 
-        # D4: nur Datum -> Liste plus Geburtstage im Zeitraum. Vergangene
-        # Tage zaehlen fuer Geburtstage nicht ("diese Woche" ab Montag,
-        # "am 01.12.2026"): "wird N - in 360 Tagen" waere irrefuehrend.
+        # D4: nur Datum -> Liste plus Geburtstage im Zeitraum (ab heute)
         today = self._clock().astimezone(BERLIN).date()
-        bday_start = max(date_range.first_day, today)
-        birthdays = ""
-        if bday_start < date_range.end_day:
-            birthdays = self._birthday_block(
-                (bday_start - today).days,
-                (date_range.end_day - bday_start).days,
-                today=today,
-            )
+        birthdays = self._birthdays_in_range(date_range, today)
         if not events and not birthdays:
             return CommandResult(
                 command="termin_search",
@@ -930,6 +956,7 @@ class CalendarCommandHandler(CommandHandler):
 
 HELP_SECTION_CALENDAR = """Kalender:
   termine / termine morgen / termine woche / termine monat
+  termine uebermorgen / termine freitag / termine naechste woche (Mo-So)
   termin suche <Begriff> -- Termin suchen (naechste 90 Tage)
   suche termine mit <Name> -- ebenso, jedes Wort muss vorkommen
   suche termin (mit <Name>) am Freitag / morgen / am 24.12. / naechste woche
