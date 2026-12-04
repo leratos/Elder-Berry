@@ -26,6 +26,9 @@ from elder_berry.avatar.rig_renderer import RigRenderer  # noqa: E402
 
 OPEN = ("eye_left_open", "eye_right_open")
 CLOSED = ("eye_left_close", "eye_right_close")
+SIDE = ("eye_left_side_open", "eye_right_side_open")
+SURPRISE = ("eye_left_surprise_open", "eye_right_surprise_open")
+CHEERFUL = ("eye_left_cheerful_open", "eye_right_cheerful_open")
 NEUTRAL = RenderPlan("relaxed", *OPEN, "mouth_neutral_close")
 OLD_BLUE = (0, 0, 255)
 WIDTH, HEIGHT = 720, 1280
@@ -105,13 +108,11 @@ class TestPlanSelection:
         [
             RenderPlan("welcome", *OPEN, "mouth_neutral_close"),
             RenderPlan("relaxed", "eye_left_open", "eye_right_close", "mouth_tiny"),
-            RenderPlan(
-                "relaxed", "eye_left_side_open", "eye_right_side_open", "mouth_tiny"
-            ),
-            RenderPlan("relaxed", *OPEN, "mouth_friendly_open"),
+            RenderPlan("relaxed", *CHEERFUL, "mouth_tiny"),
+            RenderPlan("relaxed", *OPEN, "mouth_grin"),
             RenderPlan("relaxed", *OPEN, "mouth_neutral_close", effect="sparkle"),
         ],
-        ids=["body", "mixed_eyes", "idle_glance", "mouth", "effect"],
+        ids=["body", "mixed_eyes", "cheerful_eyes", "mouth", "effect"],
     )
     def test_unsupported_plan_falls_back_completely(self, renderer, plan) -> None:
         assert not renderer.supports(plan)
@@ -173,14 +174,42 @@ class TestFrame:
         renderer.update()
         assert _screen(renderer) == start
 
-    def test_idle_glance_switches_to_old_renderer_and_back(self, renderer) -> None:
+    @pytest.mark.parametrize(
+        ("idle", "eyes", "mouth"),
+        [
+            (IdleBlinkOverrides(idle_eyes=SIDE), SIDE, "mouth_neutral_close"),
+            (
+                IdleBlinkOverrides(idle_eyes=SURPRISE, idle_mouth="mouth_open"),
+                SURPRISE,
+                "mouth_open",
+            ),
+            (
+                IdleBlinkOverrides(idle_mouth="mouth_friendly_open"),
+                OPEN,
+                "mouth_friendly_open",
+            ),
+        ],
+        ids=["glance", "surprise", "smile"],
+    )
+    def test_idle_actions_stay_in_rig(self, renderer, idle, eyes, mouth) -> None:
+        """Seit #1668 laufen alle Neutral-Idle-Aktionen ohne Figurwechsel."""
+        renderer.update(idle_blink=idle)
+        assert _screen(renderer) == _expected(renderer, 0, eyes, mouth)
+
+    def test_blink_beats_idle_eyes(self, renderer) -> None:
+        renderer.update(
+            idle_blink=IdleBlinkOverrides(blink_eyes=CLOSED, idle_eyes=SIDE)
+        )
+        assert _screen(renderer) == _expected(
+            renderer, 0, CLOSED, "mouth_neutral_close"
+        )
+
+    def test_unsupported_state_switches_to_old_renderer_and_back(
+        self, renderer
+    ) -> None:
         renderer.update()
         rig_frame = _screen(renderer)
-        renderer.update(
-            idle_blink=IdleBlinkOverrides(
-                idle_eyes=("eye_left_side_open", "eye_right_side_open")
-            )
-        )
+        renderer.update(idle_blink=IdleBlinkOverrides(idle_eyes=CHEERFUL))
         assert _has_old_blue(renderer)
         renderer.update()
         assert _screen(renderer) == rig_frame

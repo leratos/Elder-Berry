@@ -5,7 +5,7 @@ Lip-Sync-Auswahl (Driver oder Inline-Random), Idle/Blink-Overrides und Atmung
 laufen unverändert über den Bestand und kommen als :class:`RenderPlan` an.
 Dieser Renderer entscheidet pro Frame nur, **wie** ein Plan gezeichnet wird:
 
-- Hat der Plan einen passenden V2-Layersatz (Body-Key in ``rig_body_keys``,
+- Hat der Plan einen passenden V2-Layersatz (Body-Key = ``body_key`` des Manifests,
   Augenpaar und Mund als V2-Ebene, kein Effekt), zeichnet die
   :class:`~elder_berry.avatar.rig_scene.RigScene` die Figur mit geneigtem Kopf.
   ``plan.y_offset`` (Atmung) verschiebt den kompletten Verbund.
@@ -49,10 +49,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# Body-Keys, deren Zustand das erste V2-Rig darstellt. Probe 14 ist nur die
-# neutrale Grundhaltung; ``relaxed`` ist der NEUTRAL-Body der Avatar-Config.
-DEFAULT_RIG_BODY_KEYS: tuple[str, ...] = ("relaxed",)
-
 
 class RigRenderer(LayeredSpriteRenderer):
     """Layered-Renderer mit V2-Kopf-Rig für unterstützte Zustände."""
@@ -64,11 +60,15 @@ class RigRenderer(LayeredSpriteRenderer):
         *,
         rig_dir: Path = DEFAULT_RIG_DIR,
         head_tilt: HeadTiltDriver | None = None,
-        rig_body_keys: Collection[str] = DEFAULT_RIG_BODY_KEYS,
+        rig_body_keys: Collection[str] | None = None,
     ) -> None:
         super().__init__(assets_dir=assets_dir, crossfade_scope=crossfade_scope)
         self._rig_dir = rig_dir
-        self._rig_body_keys = frozenset(rig_body_keys)
+        # None → der body_key aus dem Manifest (V2 hat bisher eine Körperbasis).
+        self._rig_body_keys_override = (
+            frozenset(rig_body_keys) if rig_body_keys is not None else None
+        )
+        self._rig_body_keys: frozenset[str] = frozenset()
         self._scene: RigScene | None = None
         self._head_tilt = head_tilt or HeadTiltDriver()
         self._head_angle = 0.0
@@ -105,6 +105,11 @@ class RigRenderer(LayeredSpriteRenderer):
             manifest = RigManifest.load(self._rig_dir)
             output = fit_size(manifest.canvas, (self._width, self._height))
             self._scene = RigScene(manifest, output)
+            self._rig_body_keys = (
+                self._rig_body_keys_override
+                if self._rig_body_keys_override is not None
+                else frozenset({manifest.body_key})
+            )
         except (RigAssetError, RuntimeError) as exc:
             self._scene = None
             logger.error("V2-Rig nicht geladen, nur Bestandsrenderer: %s", exc)

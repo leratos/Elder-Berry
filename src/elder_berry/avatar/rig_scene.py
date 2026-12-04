@@ -1,7 +1,7 @@
 """Saleria-V2-Kopf-Rig: Assetvertrag laden und Frames komponieren (M3).
 
-Setzt den Assetvertrag aus dem Übergabepaket Probe 14 um (elder-berry#1657,
-``assets_rig/saleria_v2_probe14/manifest.json``). Die Komposition folgt exakt
+Setzt den Assetvertrag aus dem Übergabepaket Probe 14 um (elder-berry#1657),
+erweitert um die Idle-Gesichtsebenen (#1668, ``assets_rig/saleria_v2/manifest.json``). Die Komposition folgt exakt
 der freigegebenen Laptop-Vorschau (``referenz/vorschau.py`` im Paket):
 
 1. ``body`` und ``rear_collar`` stehen fest.
@@ -47,7 +47,7 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RIG_DIR = Path(__file__).parent / "assets_rig" / "saleria_v2_probe14"
+DEFAULT_RIG_DIR = Path(__file__).parent / "assets_rig" / "saleria_v2"
 MANIFEST_NAME = "manifest.json"
 
 # Feste Ebenen laut Assetvertrag (START_HIER.md, "Komposition").
@@ -58,6 +58,9 @@ _SHADOW_KEY = "chin_shadow"
 _FRONT_KEYS = ("front_collar",)
 _HAIR_FRONT_KEY = "hair_front"
 _BROWS_KEY = "brows_neutral"
+# Kopfebenen, die fest in der Kopfgruppe liegen (alles andere ist Gesicht).
+_HEAD_BASE_KEYS = frozenset({"hair_back", "bald_head_clean"})
+DEFAULT_BODY_KEY = "relaxed"
 _SCENE_KEYS = (*_BACK_KEYS, _NECK_KEY, _NAPE_KEY, _SHADOW_KEY, *_FRONT_KEYS)
 
 Rect = tuple[int, int, int, int]
@@ -94,6 +97,7 @@ class RigManifest:
     eye_pairs: tuple[tuple[str, str], ...]
     mouth_keys: tuple[str, ...]
     layers: Mapping[str, RigLayerSpec]
+    body_key: str = DEFAULT_BODY_KEY
 
     @classmethod
     def load(cls, rig_dir: Path) -> RigManifest:
@@ -130,11 +134,27 @@ class RigManifest:
                 nape_angle_factor=float(raw["nape_angle_factor"]),
                 shadow_rgb=_rgb(raw["shadow_rgb"]),
                 head_back_to_front=tuple(raw["head_back_to_front"]),
+                # Grundpaare/-münder plus die Idle-Varianten (ab saleria-v2-idle-01).
                 eye_pairs=tuple(
-                    _str_pair(p) for p in raw["eye_pairs_open_then_closed"]
+                    dict.fromkeys(
+                        _str_pair(p)
+                        for p in (
+                            *raw["eye_pairs_open_then_closed"],
+                            *raw.get("idle_eye_pairs", {}).values(),
+                        )
+                    )
                 ),
-                mouth_keys=tuple(raw["mouth_keys_in_preview_order"]),
+                mouth_keys=tuple(
+                    dict.fromkeys(
+                        str(k)
+                        for k in (
+                            *raw["mouth_keys_in_preview_order"],
+                            *raw.get("idle_mouth_keys", {}).values(),
+                        )
+                    )
+                ),
                 layers=layers,
+                body_key=str(raw.get("body_key", DEFAULT_BODY_KEY)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise RigAssetError(f"Rig-Manifest unvollständig: {exc}") from exc
@@ -155,6 +175,13 @@ class RigManifest:
         not_in_head = sorted(face.difference(self.head_back_to_front))
         if not_in_head:
             raise RigAssetError(f"Gesichtsebenen ohne Kopfreihenfolge: {not_in_head}")
+        # Eine Kopfebene, die weder Gesicht noch bekannte Basis ist, würde fest
+        # in die Kopfgruppe gebacken und immer sichtbar sein.
+        unknown = sorted(
+            set(self.head_back_to_front) - face - _HEAD_BASE_KEYS - {_HAIR_FRONT_KEY}
+        )
+        if unknown:
+            raise RigAssetError(f"Kopfebenen ohne Zuordnung: {unknown}")
         if self.head_back_to_front[-1] != _HAIR_FRONT_KEY:
             raise RigAssetError("Die vorderste Kopfebene muss hair_front sein")
         if self.max_head_angle <= 0:
