@@ -21,6 +21,7 @@ from elder_berry.comms.commands.base import (
     CommandPlugin,
     CommandResult,
     HandlerContext,
+    strip_filler_suffix,
     user_friendly_error,
 )
 from elder_berry.tools.birthdays import birthday_lines
@@ -342,7 +343,10 @@ class CalendarCommandHandler(CommandHandler):
         if not self._calendar:
             return self.not_configured("termine", "Kalender", setup_step=4)
 
-        normalized = raw_text.strip().lower()
+        # Lesender Command: auch Suffix-Fuellwoerter ignorieren, sonst faellt
+        # "termine der nächsten 3 tage bitte" auf heute zurueck (PR #426,
+        # Codex P2). execute() strippt bewusst nur Prefix-Fuellwoerter.
+        normalized = strip_filler_suffix(raw_text.strip().lower())
         match = TERMINE_PATTERN.match(normalized)
 
         # #1644 G-E1: Geburtstagsfenster = Zeitraum der Liste

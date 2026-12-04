@@ -43,6 +43,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
+    FILLER_SUFFIX_RE,
+    FILLER_SUFFIXES,
     CommandHandler,
     CommandMatchCandidate,
     CommandResult,
@@ -151,14 +153,9 @@ _FILLER_PREFIXES: tuple[str, ...] = (
 
 # Trailing Füllwörter (neutrale Hilfsverben, die nach einem Command folgen
 # können, ohne seine Bedeutung zu verändern). Konservativ gehalten.
-_FILLER_SUFFIXES: tuple[str, ...] = (
-    "bitte",
-    "mal",
-    "zeigen",
-    "anzeigen",
-    "ausgeben",
-    "checken",
-)
+# Seit PR #426 in base.py (FILLER_SUFFIXES), damit lesende Handler wie die
+# Terminliste dieselbe Liste nutzen koennen (strip_filler_suffix).
+_FILLER_SUFFIXES: tuple[str, ...] = FILLER_SUFFIXES
 
 # Vorkompilierter Regex: entfernt einen Füllwort-Prefix inkl. optionalem Komma.
 _FILLER_PREFIX_RE = re.compile(
@@ -166,10 +163,7 @@ _FILLER_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_FILLER_SUFFIX_RE = re.compile(
-    r"[,\s]*\b(?:" + "|".join(re.escape(s) for s in _FILLER_SUFFIXES) + r")$",
-    re.IGNORECASE,
-)
+_FILLER_SUFFIX_RE = FILLER_SUFFIX_RE
 
 
 def _strip_fillers(text: str) -> str:

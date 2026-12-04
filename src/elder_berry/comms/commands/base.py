@@ -76,6 +76,39 @@ geloggt:
 - ``denied``: bewusst abgelehnt (Policy)
 """
 
+#: Fuellwoerter am Satzende, die der Router fuer die Erkennung entfernt
+#: ("termine woche bitte" -> "termine woche"). Lesende Handler duerfen sie
+#: per :func:`strip_filler_suffix` ebenfalls ignorieren; schreibende
+#: Handler (clip:, notiz:, ...) NICHT, sonst wird User-Content verstuemmelt
+#: (siehe remote_commands._strip_filler_prefix).
+FILLER_SUFFIXES: tuple[str, ...] = (
+    "bitte",
+    "mal",
+    "zeigen",
+    "anzeigen",
+    "ausgeben",
+    "checken",
+)
+
+FILLER_SUFFIX_RE = re.compile(
+    r"[,\s]*\b(?:" + "|".join(re.escape(s) for s in FILLER_SUFFIXES) + r")$",
+    re.IGNORECASE,
+)
+
+
+def strip_filler_suffix(text: str) -> str:
+    """Entfernt Satzzeichen und Suffix-Fuellwoerter am Ende (iterativ).
+
+    Nur fuer lesende Commands (z.B. Terminliste), siehe FILLER_SUFFIXES.
+    """
+    prev = None
+    current = text.strip().rstrip("?!.").strip()
+    while prev != current:
+        prev = current
+        current = FILLER_SUFFIX_RE.sub("", current).strip().rstrip("?!.").strip()
+    return current or text.strip()
+
+
 RESULT_KIND_ERROR: ResultKind = "error"
 RESULT_KIND_NEEDS_INPUT: ResultKind = "needs_input"
 RESULT_KIND_NOT_FOUND: ResultKind = "not_found"

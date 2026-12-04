@@ -599,6 +599,37 @@ def test_termine_nl_list_days(handler, calendar, text, days):
     assert (result.text or "").startswith(f"Termine (nächste {days} Tage):")
 
 
+@pytest.mark.parametrize(
+    ("text", "days"),
+    [
+        # PR #426 Codex P2: Suffix-Fuellwoerter duerfen den Zeitraum nicht
+        # kippen (execute() strippt nur Prefix-Fuellwoerter).
+        ("termine der nächsten 3 tage bitte", 3),
+        ("zeig mir termine der nächsten tage mal", 7),
+        ("termine der nächsten woche bitte?", 7),
+        ("termine woche bitte", 7),
+    ],
+)
+def test_termine_list_ignores_trailing_fillers(handler, calendar, text, days):
+    handler.execute("termine", text)
+    calendar.get_events.assert_called_once_with(days=days)
+
+
+def test_termine_list_trailing_filler_end_to_end():
+    """Ueber RemoteCommandHandler: Routing + execute mit 'bitte' am Ende."""
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    cal = MagicMock()
+    cal.get_events.return_value = []
+    cal.format_events.return_value = "Keine Termine."
+    rc = RemoteCommandHandler(ctx=HandlerContext(calendar=cal))
+    text = "zeig mir termine der nächsten 3 tage bitte"
+    assert rc.parse_command(text) == "termine"
+    rc.execute("termine", text)
+    cal.get_events.assert_called_once_with(days=3)
+
+
 @pytest.mark.parametrize("text", ["zeig meine termine", "zeig mir die termine"])
 def test_termine_nl_list_without_range_is_today(handler, calendar, text):
     result = handler.execute("termine", text)
