@@ -26,6 +26,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: #1644 G-E3 (Doppelungsschutz): Kalender, die bei einem kuenftigen
+#: Mehrkalender-Lesen NICHT mitgelesen werden duerfen. ``contact_birthdays``
+#: ist der von Nextcloud aus den Kontakten erzeugte Kalender
+#: "Kontakt-Geburtstage" -- dieselben Geburtstage zeigt die Terminliste
+#: bereits aus dem ContactStore (``elder_berry.tools.birthdays``). Heute
+#: liest der Client nur EINEN Kalender ("Persönlich"/"Personal"), die
+#: Konstante greift also erst, wenn sich das aendert.
+EXCLUDED_CALENDAR_IDS = frozenset({"contact_birthdays"})
+
 
 class CalDAVCalendarClient:
     """CalDAV Calendar Client für Nextcloud.

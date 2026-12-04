@@ -13,7 +13,7 @@ from __future__ import annotations
 import calendar
 import logging
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
@@ -23,8 +23,10 @@ from elder_berry.comms.commands.base import (
     HandlerContext,
     user_friendly_error,
 )
+from elder_berry.tools.birthdays import birthday_lines
 
 if TYPE_CHECKING:
+    from elder_berry.tools.contact_store import ContactStore
     from elder_berry.tools.google_calendar import (
         CalendarEvent,
         GoogleCalendarClient,
@@ -215,8 +217,13 @@ class CalendarCommandHandler(CommandHandler):
     def __init__(
         self,
         calendar: GoogleCalendarClient | None = None,
+        contact_store: ContactStore | None = None,
+        default_user_id: str = "",
     ) -> None:
         self._calendar = calendar
+        # #1644 G-E1: Geburtstage in der Terminliste (Quelle wie Briefing)
+        self._contact_store = contact_store
+        self._default_user_id = default_user_id
         self._last_events: list[CalendarEvent] = []
 
     # -- CommandHandler interface ------------------------------------
@@ -338,26 +345,33 @@ class CalendarCommandHandler(CommandHandler):
         normalized = raw_text.strip().lower()
         match = TERMINE_PATTERN.match(normalized)
 
+        # #1644 G-E1: Geburtstagsfenster = Zeitraum der Liste
+        bday_offset, bday_days = 0, 1
         try:
             # Keyword-Variante hat Vorrang (z.B. "nächste woche" → termine_woche)
             if variant == "termine_monat":
                 days = self._days_remaining_in_month()
                 events = self._calendar.get_events(days=days)
                 label = f"Termine (restlicher Monat, {days} Tage)"
+                bday_days = days
             elif variant == "termine_woche":
                 events = self._calendar.get_events(days=7)
                 label = "Termine (nächste 7 Tage)"
+                bday_days = 7
             elif variant == "termine_morgen":
                 events = self._calendar.get_tomorrow()
                 label = "Termine morgen"
+                bday_offset = 1
             elif match:
                 param = match.group(1).lower()
                 if param == "morgen":
                     events = self._calendar.get_tomorrow()
                     label = "Termine morgen"
+                    bday_offset = 1
                 elif param in ("woche", "nächste woche", "diese woche"):
                     events = self._calendar.get_events(days=7)
                     label = "Termine (nächste 7 Tage)"
+                    bday_days = 7
                 elif param in (
                     "monat",
                     "dieser monat",
@@ -367,10 +381,12 @@ class CalendarCommandHandler(CommandHandler):
                     days = self._days_remaining_in_month()
                     events = self._calendar.get_events(days=days)
                     label = f"Termine (restlicher Monat, {days} Tage)"
+                    bday_days = days
                 elif match.group(2):
                     days = int(match.group(2))
                     events = self._calendar.get_events(days=days)
                     label = f"Termine (nächste {days} Tage)"
+                    bday_days = days
                 else:
                     events = self._calendar.get_today()
                     label = "Termine heute"
@@ -380,6 +396,7 @@ class CalendarCommandHandler(CommandHandler):
                     days = int(nl_match.group(1) or 7)
                     events = self._calendar.get_events(days=days)
                     label = f"Termine (nächste {days} Tage)"
+                    bday_days = days
                 else:
                     events = self._calendar.get_today()
                     label = "Termine heute"
@@ -391,6 +408,9 @@ class CalendarCommandHandler(CommandHandler):
             self._last_events = events
 
             text = f"{label}:\n{self._calendar.format_events(events)}"
+            birthdays = self._birthday_block(bday_offset, bday_days)
+            if birthdays:
+                text += f"\n\n{birthdays}"
             return CommandResult(command="termine", success=True, text=text)
 
         except Exception as e:
@@ -400,6 +420,31 @@ class CalendarCommandHandler(CommandHandler):
                 success=False,
                 text=user_friendly_error(e, "Kalender"),
             )
+
+    def _birthday_block(self, offset: int, days: int) -> str:
+        """#1644 G-E1: Block "Geburtstage:" fuer den Zeitraum der Liste.
+
+        Quelle wie im Morgen-Briefing (ContactStore, G3(1) aus #1639). Leer,
+        wenn kein Store verdrahtet ist, keine Geburtstage anstehen oder der
+        Store-Zugriff scheitert (die Terminliste selbst bleibt dann intakt).
+        """
+        if self._contact_store is None or not self._default_user_id:
+            return ""
+        today = date.today()
+        try:
+            lines = birthday_lines(
+                self._contact_store,
+                self._default_user_id,
+                start=today + timedelta(days=offset),
+                days=days,
+                today=today,
+            )
+        except Exception as e:
+            logger.warning("Geburtstage fuer Terminliste nicht lesbar: %s", e)
+            return ""
+        if not lines:
+            return ""
+        return "Geburtstage:\n" + "\n".join(f"  {line}" for line in lines)
 
     @staticmethod
     def _days_remaining_in_month() -> int:
@@ -807,7 +852,11 @@ HELP_SECTION_CALENDAR = """Kalender:
 
 
 def _factory(ctx: HandlerContext) -> CommandHandler | None:
-    return CalendarCommandHandler(calendar=ctx.calendar)
+    return CalendarCommandHandler(
+        calendar=ctx.calendar,
+        contact_store=ctx.contact_store,
+        default_user_id=ctx.default_user_id,
+    )
 
 
 PLUGIN = CommandPlugin(
