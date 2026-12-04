@@ -160,3 +160,22 @@ class TestLoadAvatarConfigResolution:
         broken = tmp_path / "broken.yaml"
         broken.write_text("not: [valid: yaml: {{", encoding="utf-8")
         assert load_avatar_config(broken) is None
+
+
+def test_idle_action_brows_parsed(tmp_path) -> None:
+    """``brows`` einer Idle-Aktion (V2-Rig, #1696) wird gelesen, sonst None."""
+    data = {
+        **_MINIMAL_CONFIG,
+        "idle_actions": [
+            {"name": "brow_raise", "brows": "brow_raise", "duration": 1.4},
+            {"name": "soft_close", "eye_left": "a", "eye_right": "b"},
+        ],
+    }
+    path = tmp_path / "avatar_config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    config = load_avatar_config(path)
+    assert config is not None
+    raise_action, close_action = config.idle_actions
+    assert raise_action.brows == "brow_raise"
+    assert raise_action.eye_left is None
+    assert close_action.brows is None

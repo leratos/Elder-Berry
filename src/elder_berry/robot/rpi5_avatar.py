@@ -59,6 +59,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
         assets_dir: Path | None = None,
         rotation: int = DEFAULT_ROTATION,
         crossfade_scope: CrossfadeScope = CrossfadeScope.FULL,
+        rig_v2: bool = False,
     ) -> None:
         self._width = width
         self._height = height
@@ -68,6 +69,9 @@ class RPi5AvatarDisplay(AvatarDisplay):
         # Crossfade-Reichweite (83.3): FULL = alle Layer; MOUTH_ONLY ist der
         # §5/§6.1-Fallback, falls der volle Crossfade auf dem RPi5 < 30 FPS fällt.
         self._crossfade_scope = crossfade_scope
+        # M3-Opt-in (elder-berry#1657): Saleria-V2-Kopf-Rig fuer Zustaende mit
+        # passendem V2-Layersatz; alles andere zeichnet weiter der Bestand.
+        self._rig_v2 = rig_v2
 
         self._renderer: LayeredSpriteRenderer | None = None
         self._thread: threading.Thread | None = None
@@ -163,13 +167,25 @@ class RPi5AvatarDisplay(AvatarDisplay):
 
     # -- Render-Loop (läuft im Thread) ----------------------------------------
 
-    def _render_loop(self) -> None:
-        """Hauptschleife: PyGame init → render @ 30 FPS → shutdown."""
-        try:
-            self._renderer = LayeredSpriteRenderer(
+    def _create_renderer(self) -> LayeredSpriteRenderer:
+        """Bestandsrenderer oder (Opt-in) RigRenderer mit V2-Kopf-Rig."""
+        if self._rig_v2:
+            from elder_berry.avatar.rig_renderer import RigRenderer
+
+            logger.info("Avatar: RigRenderer (V2-Kopf-Rig, Opt-in)")
+            return RigRenderer(
                 assets_dir=self._assets_dir,
                 crossfade_scope=self._crossfade_scope,
             )
+        return LayeredSpriteRenderer(
+            assets_dir=self._assets_dir,
+            crossfade_scope=self._crossfade_scope,
+        )
+
+    def _render_loop(self) -> None:
+        """Hauptschleife: PyGame init → render @ 30 FPS → shutdown."""
+        try:
+            self._renderer = self._create_renderer()
             self._renderer.initialize(
                 width=self._width,
                 height=self._height,
@@ -186,7 +202,13 @@ class RPi5AvatarDisplay(AvatarDisplay):
             # sichtbare Verhalten bleibt identisch.
             idle_policy = IdleBehaviorPolicy(
                 idle_actions=[
-                    IdleAction(name=name, eye_left=eye_l, eye_right=eye_r, mouth=mouth)
+                    IdleAction(
+                        name=name,
+                        eye_left=eye_l,
+                        eye_right=eye_r,
+                        mouth=mouth,
+                        brows=self._renderer.idle_action_brows.get(name),
+                    )
                     for name, eye_l, eye_r, mouth in self._renderer.idle_actions
                 ],
                 can_blink={

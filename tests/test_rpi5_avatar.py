@@ -708,3 +708,77 @@ class TestIdleBlinkForwarding:
             assert controller.current_idle_blink.called
             update_calls = renderer.update.call_args_list
             assert any(c.kwargs.get("idle_blink") is overrides for c in update_calls)
+
+
+# ---------------------------------------------------------------------------
+# M3-Opt-in: V2-Kopf-Rig (elder-berry#1657)
+# ---------------------------------------------------------------------------
+
+
+class TestRigOptIn:
+    def test_default_uses_layered_renderer(self, layered_assets):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(fullscreen=False, assets_dir=layered_assets)
+            assert avatar._create_renderer() is MockR.return_value
+        MockRig.assert_not_called()
+
+    def test_rig_v2_uses_rig_renderer(self, layered_assets):
+        from elder_berry.avatar.layered_renderer import CrossfadeScope
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False,
+                assets_dir=layered_assets,
+                crossfade_scope=CrossfadeScope.MOUTH_ONLY,
+                rig_v2=True,
+            )
+            assert avatar._create_renderer() is MockRig.return_value
+        MockR.assert_not_called()
+        MockRig.assert_called_once_with(
+            assets_dir=layered_assets, crossfade_scope=CrossfadeScope.MOUTH_ONLY
+        )
+
+
+class TestIdleBrowsWiring:
+    """Die Brauen-Pose je Idle-Aktion erreicht die IdleBehaviorPolicy (#1696)."""
+
+    def test_idle_actions_get_brows_from_renderer(self, mock_pygame, layered_assets):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.AvatarController") as MockCtrl,
+            patch("elder_berry.robot.rpi5_avatar.IdleBehaviorPolicy") as MockPolicy,
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+        ):
+            controller = MagicMock()
+            controller.current_transition.return_value = _no_transition()
+            controller.current_idle_blink.return_value = IdleBlinkOverrides()
+            MockCtrl.return_value = controller
+            renderer = MagicMock()
+            renderer.is_running.return_value = True
+            renderer.idle_actions = [
+                ("brow_raise", None, None, None),
+                ("soft_close", "eye_left_close", "eye_right_close", None),
+            ]
+            renderer.idle_action_brows = {"brow_raise": "brow_raise"}
+            MockR.return_value = renderer
+
+            avatar = RPi5AvatarDisplay(fullscreen=False, assets_dir=layered_assets)
+            avatar.start()
+            time.sleep(0.2)
+            avatar.stop()
+
+        actions = MockPolicy.call_args.kwargs["idle_actions"]
+        assert [(a.name, a.brows) for a in actions] == [
+            ("brow_raise", "brow_raise"),
+            ("soft_close", None),
+        ]

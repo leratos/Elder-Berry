@@ -485,3 +485,19 @@ class TestMidTransitionRequest:
         sm.request_emotion(_decision(Emotion.SAD))
         assert sm.state.emotion is Emotion.SAD
         assert sm.state.previous_emotion is Emotion.CHEERFUL
+
+
+class TestBrowPose:
+    """Basis-Pläne tragen die Emotion als Brauen-Pose (V2-Rig, #1696)."""
+
+    def test_current_layers_brow_pose_is_emotion(self):
+        sm = _sm()
+        assert sm.current_layers(now=0.0).brow_pose == "neutral"
+
+    def test_transition_bases_carry_both_poses(self):
+        sm = _sm_fast()
+        _start_transition(sm, Emotion.CHEERFUL)
+        state = sm.transition_at(now=0.5)
+        assert state.in_transition is True
+        assert state.previous.brow_pose == "neutral"
+        assert state.current.brow_pose == "cheerful"

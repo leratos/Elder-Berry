@@ -216,7 +216,7 @@ class AvatarStateMachine:
         base = self.emotion_map.get(emotion)
         if base is None:
             base = self.emotion_map[Emotion.NEUTRAL]
-        return RenderPlan.compose(base)
+        return RenderPlan.compose(base, brow_pose=emotion.value)
 
     def _progress(self, now: float) -> float:
         """Crossfade-Fortschritt ``0.0..1.0`` seit ``last_change`` (geklemmt)."""
