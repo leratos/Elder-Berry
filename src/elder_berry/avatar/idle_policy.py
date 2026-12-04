@@ -73,12 +73,14 @@ class IdleAction:
         eye_left: Augen-Key links während der Aktion (``None`` = Emotion-Default).
         eye_right: Augen-Key rechts (``None`` = Emotion-Default).
         mouth: Mund-Key während der Aktion (``None`` = Emotion-Default).
+        brows: Brauen-Pose während der Aktion (nur V2-Rig, #1696).
     """
 
     name: str
     eye_left: str | None
     eye_right: str | None
     mouth: str | None
+    brows: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,11 +91,13 @@ class IdleBlinkOverrides:
         blink_eyes: Geschlossene Augen-Keys während eines Blinks (sonst ``None``).
         idle_eyes: Augen-Keys einer aktiven Idle-Aktion (sonst ``None``).
         idle_mouth: Mund-Key einer aktiven Idle-Aktion (sonst ``None``).
+        idle_brows: Brauen-Pose einer aktiven Idle-Aktion (sonst ``None``).
     """
 
     blink_eyes: tuple[str, str] | None = None
     idle_eyes: tuple[str, str] | None = None
     idle_mouth: str | None = None
+    idle_brows: str | None = None
 
 
 class IdleBehaviorPolicy:
@@ -187,13 +191,18 @@ class IdleBehaviorPolicy:
         action = self.next_action(now, mood)
         idle_eyes: tuple[str, str] | None = None
         idle_mouth: str | None = None
+        idle_brows: str | None = None
         if action is not None:
             if action.eye_left:
                 idle_eyes = (action.eye_left, action.eye_right or "")
             if action.mouth:
                 idle_mouth = action.mouth
+            idle_brows = action.brows
         return IdleBlinkOverrides(
-            blink_eyes=blink_eyes, idle_eyes=idle_eyes, idle_mouth=idle_mouth
+            blink_eyes=blink_eyes,
+            idle_eyes=idle_eyes,
+            idle_mouth=idle_mouth,
+            idle_brows=idle_brows,
         )
 
     # -- Blink (§3.6, mood-unabhängig) -----------------------------------------

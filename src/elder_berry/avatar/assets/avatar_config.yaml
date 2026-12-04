@@ -75,8 +75,8 @@ breathing:
   amplitude: 5
 idle_actions:
 - name: glance_left
-  eye_left: eye_left_side_open
-  eye_right: eye_right_side_open
+  eye_left: eye_left_glance_left_open
+  eye_right: eye_right_glance_left_open
   duration: 2
 - name: glance_right
   eye_left: eye_left_side_open
@@ -93,4 +93,8 @@ idle_actions:
   eye_left: eye_left_surprise_open
   eye_right: eye_right_surprise_open
   mouth: mouth_open
+  brows: surprise
   duration: 1.5
+- name: brow_raise
+  brows: brow_raise
+  duration: 1.4

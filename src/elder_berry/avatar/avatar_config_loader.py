@@ -69,6 +69,7 @@ class IdleAction:
     eye_right: str | None
     mouth: str | None
     duration: float
+    brows: str | None = None
 
 
 @dataclass
@@ -185,6 +186,7 @@ def _parse_config(data: dict[str, Any]) -> AvatarConfig:
                 eye_right=action_data.get("eye_right"),
                 mouth=action_data.get("mouth"),
                 duration=action_data.get("duration", 2.0),
+                brows=action_data.get("brows"),
             )
         )
 

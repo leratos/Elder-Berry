@@ -102,6 +102,10 @@ class RenderPlan:
             ``< 255`` lässt den Renderer diesen Plan über den darunterliegenden
             (opaken) Plan blenden.
         y_offset: Vertikaler Versatz in Pixeln (Breathing-Animation).
+        brow_pose: Brauen-Grundpose (Emotionsname, #1696). Nur der RigRenderer
+            wertet sie aus; ``None`` → neutral.
+        idle_brows: Brauen-Pose einer aktiven Idle-Aktion (z. B.
+            ``brow_raise``/``surprise``); schlägt ``brow_pose`` im Rig.
     """
 
     body: str
@@ -111,6 +115,8 @@ class RenderPlan:
     effect: str | None = None
     alpha: int = 255
     y_offset: int = 0
+    brow_pose: str | None = None
+    idle_brows: str | None = None
 
     @classmethod
     def compose(
@@ -123,6 +129,8 @@ class RenderPlan:
         idle_mouth: str | None = None,
         alpha: int = 255,
         y_offset: int = 0,
+        brow_pose: str | None = None,
+        idle_brows: str | None = None,
     ) -> RenderPlan:
         """Baut einen Plan aus den Emotion-Defaults plus optionalen Overrides.
 
@@ -141,6 +149,9 @@ class RenderPlan:
             idle_mouth: Mund-Key einer Idle-Aktion (mittlere Priorität).
             alpha: Deckkraft des Plans (0–255).
             y_offset: Vertikaler Versatz (Breathing).
+            brow_pose: Brauen-Grundpose; ``None`` übernimmt sie aus ``base``,
+                falls die Basis selbst ein Plan ist.
+            idle_brows: Brauen-Pose einer aktiven Idle-Aktion.
 
         Returns:
             Ein neuer, unveränderlicher :class:`RenderPlan`.
@@ -165,6 +176,10 @@ class RenderPlan:
             effect=base.effect,
             alpha=alpha,
             y_offset=y_offset,
+            brow_pose=(
+                brow_pose if brow_pose is not None else getattr(base, "brow_pose", None)
+            ),
+            idle_brows=idle_brows,
         )
 
     def with_alpha(self, alpha: int) -> RenderPlan:

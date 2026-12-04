@@ -132,6 +132,18 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--rig-v2",
+        action="store_true",
+        help=(
+            "Opt-in: Saleria-V2-Kopf-Rig (elder-berry#1657). Neutrale Zustaende "
+            "mit V2-Ebenen zeichnet der RigRenderer mit Kopfneigung "
+            "(Sinus-Automatik; im Fenster Pfeiltasten links/rechts, 0, A), alles andere "
+            "der bisherige Renderer. Testtasten: E Augenpaar, M Mund, "
+            "B Brauen-Pose, R/L Braue rechts/links kurz heben, "
+            "X zurueck auf Automatik. Default aus."
+        ),
+    )
+    parser.add_argument(
         "--benchmark-crossfade",
         action="store_true",
         help=(
@@ -241,6 +253,7 @@ def main() -> None:
         fullscreen=fullscreen,
         rotation=args.rotation,
         crossfade_scope=crossfade_scope,
+        rig_v2=args.rig_v2,
     )
 
     # -- Motoren + Sensoren (erstmal Simulator, echte Hardware kommt später) ----
