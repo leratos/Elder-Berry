@@ -1057,3 +1057,56 @@ class TestFetchMailsLoop:
             mails = client.get_unread()
         assert len(mails) == 1
         assert mails[0].is_unread is True
+
+
+class TestSearchSemantics:
+    """#1644 M-E1/M-E2: Absender (FROM), Inhalt (SUBJECT/BODY), Fuellwoerter."""
+
+    @staticmethod
+    def _criteria(**kwargs):
+        client = IMAPEmailClient("host", "user", "pass")
+        with patch.object(client, "_fetch_mails", return_value=[]) as mock_fetch:
+            client.search(max_results=10, days=90, **kwargs)
+        if not mock_fetch.called:
+            return None
+        return mock_fetch.call_args[0][0]
+
+    def test_sender_only_uses_from(self):
+        crit = self._criteria(sender="Amazon")
+        assert crit.startswith('FROM "Amazon" SINCE ')
+        assert "SUBJECT" not in crit and "BODY" not in crit
+
+    def test_sender_phrase_kept_and_leading_article_stripped(self):
+        crit = self._criteria(sender="der Sparkasse Leipzig")
+        assert crit.startswith('FROM "Sparkasse Leipzig" SINCE ')
+
+    def test_content_uses_subject_or_body_not_text(self):
+        crit = self._criteria(content="Rechnung")
+        assert crit.startswith('(OR SUBJECT "Rechnung" BODY "Rechnung") SINCE ')
+        assert "TEXT" not in crit
+        assert "FROM" not in crit
+
+    def test_plain_unchanged(self):
+        crit = self._criteria(query="Rechnung")
+        assert crit.startswith(
+            '(OR OR SUBJECT "Rechnung" FROM "Rechnung" BODY "Rechnung") SINCE '
+        )
+
+    def test_mixed_content_and_sender(self):
+        crit = self._criteria(content="Rechnung", sender="Alux")
+        assert crit.startswith(
+            'FROM "Alux" (OR SUBJECT "Rechnung" BODY "Rechnung") SINCE '
+        )
+
+    def test_filler_words_are_not_required(self):
+        crit = self._criteria(query="Lisa mit dem Foto")
+        assert '"mit"' not in crit and '"dem"' not in crit
+        assert '"Lisa"' in crit and '"Foto"' in crit
+
+    def test_only_fillers_does_not_search_everything(self):
+        assert self._criteria(query="von dem") is None
+        assert self._criteria(query="", sender="", content="") is None
+
+    def test_sender_quote_escaped(self):
+        crit = self._criteria(sender='Foo"Bar')
+        assert 'FROM "Foo\\"Bar"' in crit

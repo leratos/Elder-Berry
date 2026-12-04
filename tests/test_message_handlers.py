@@ -507,6 +507,41 @@ class TestHandlePendingConfirm:
 
         run_async(_test())
 
+    def test_mail_fulltext_confirm_runs_fulltext_search(
+        self, handler, channel, pending, remote_commands
+    ):
+        """#1644 M-E3: "ja" auf "im ganzen Text suchen?" -> Volltextsuche
+        ohne Praepositions-Bindung, Treffer werden gesendet."""
+        from elder_berry.comms.commands.base import CommandResult
+        from elder_berry.comms.commands.mail_commands import MAIL_FULLTEXT_ACTION
+
+        async def _test():
+            remote_commands._mail = MagicMock()
+            remote_commands._mail.fulltext_search.return_value = CommandResult(
+                command="mail_search",
+                success=True,
+                text="Suche 'Amazon' (Betreff/Absender/Text) – ...: 6 Treffer:",
+                list_items=[{"id": "1"}],
+                list_type="mail_inbox",
+            )
+            handler._maybe_register_command_list = MagicMock()
+            action = PendingAction(
+                action_type=MAIL_FULLTEXT_ACTION,
+                description="?",
+                data={"query": "Amazon"},
+            )
+            msg = _make_msg("ja")
+
+            await handler.handle_pending_confirm(msg, action)
+
+            pending.clear.assert_called_once()
+            remote_commands._mail.fulltext_search.assert_called_once_with("Amazon")
+            handler._maybe_register_command_list.assert_called_once()
+            sent = channel.send_text.call_args[0][1]
+            assert sent.startswith("Suche 'Amazon'")
+
+        run_async(_test())
+
     def test_recipe_save_timeout(self, handler, channel, remote_commands):
         async def _test():
             remote_commands._recipe = MagicMock()

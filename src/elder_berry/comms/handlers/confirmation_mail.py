@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from elder_berry.comms.handlers._confirmation_base import ConfirmationMixinBase
 
 if TYPE_CHECKING:
+    from elder_berry.comms.commands.mail_commands import MailCommandHandler
     from elder_berry.comms.message_channel import IncomingMessage
     from elder_berry.comms.pending_confirmation import PendingAction
 
@@ -22,6 +23,45 @@ logger = logging.getLogger(__name__)
 
 class ConfirmationMailMixin(ConfirmationMixinBase):
     """Sendet bestätigte Email-Antworten (+ best-effort IMAP-Sent-Kopie)."""
+
+    async def _execute_mail_fulltext_search(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """#1644 M-E3: Nach "ja" auf die Rueckfrage einer leeren
+        Absendersuche im ganzen Text suchen (ohne Praepositions-Bindung)."""
+        self._p._pending.clear(msg.sender)
+        rc = self._p._remote_commands
+        mail_handler: MailCommandHandler | None = (
+            getattr(rc, "_mail", None) if rc else None
+        )
+        if mail_handler is None:
+            await self._p._channel.send_text(msg.room_id, "Mail-Suche nicht verfügbar.")
+            return
+
+        query = str(action.data.get("query") or "")
+        loop = asyncio.get_running_loop()
+        try:
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, mail_handler.fulltext_search, query),
+                timeout=60.0,
+            )
+        except Exception as e:
+            logger.error("Mail-Volltextsuche fehlgeschlagen: %s", e)
+            await self._p._channel.send_text(
+                msg.room_id,
+                f"❌ Mail-Suche fehlgeschlagen: {type(e).__name__}",
+            )
+            return
+
+        self._p._maybe_register_command_list(msg, result)
+        if result.text:
+            await self._p._channel.send_text(msg.room_id, result.text)
+        self._p._chat_history.add(msg.sender, "user", msg.body)
+        self._p._chat_history.add(
+            msg.sender, "assistant", result.history_text or result.text or ""
+        )
 
     async def _execute_mail_send(
         self,
