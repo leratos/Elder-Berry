@@ -203,9 +203,10 @@ class TestRendererSwitch:
         assert self._load(tmp_path, "v3").renderer == "legacy"
         assert "unbekannter renderer" in caplog.text
 
-    def test_tracked_default_is_legacy(self) -> None:
+    def test_tracked_default_is_v2(self) -> None:
+        """M2-Freigabe (2026-12-04): V2 ist getrackter Standard."""
         config = load_avatar_config(acl.DEFAULT_CONFIG_PATH)
-        assert config is not None and config.renderer == "legacy"
+        assert config is not None and config.renderer == "v2"
 
     def test_configured_renderer_follows_user_override(
         self, tmp_path, monkeypatch
@@ -217,7 +218,7 @@ class TestRendererSwitch:
         monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
         assert acl.configured_renderer() == "v2"
         user.unlink()
-        assert acl.configured_renderer() == "legacy"  # DEFAULT-Chain
+        assert acl.configured_renderer() == "v2"  # DEFAULT-Chain (getrackt)
 
     def test_configured_renderer_without_any_config(
         self, tmp_path, monkeypatch

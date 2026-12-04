@@ -3,6 +3,9 @@
 Stand: elder-berry#1704. Gilt für das Display am RPi5 und beide Selfie-Wege
 (lokal auf dem Rootserver, über den Tower).
 
+**Seit der M2-Freigabe (Lera, 2026-12-04) ist V2 der getrackte Standard**
+(`renderer: v2`). Der Bestand bleibt über `renderer: legacy` erreichbar.
+
 ## Paket
 
 - Assets: `src/elder_berry/avatar/assets_rig/saleria_v2/`, Version
@@ -18,7 +21,7 @@ Stand: elder-berry#1704. Gilt für das Display am RPi5 und beide Selfie-Wege
 In der Avatar-Config:
 
 ```yaml
-renderer: legacy   # oder: v2
+renderer: v2   # oder: legacy (Rückweg)
 ```
 
 Wirksam ist die Datei, die der Loader findet:
@@ -27,9 +30,10 @@ Wirksam ist die Datei, die der Loader findet:
    Web-Avatar-Editor). Gibt es sie, gilt sie **vollständig**, also muss
    `renderer` dort stehen.
 2. Sonst der getrackte Default `src/elder_berry/avatar/assets/avatar_config.yaml`
-   (`renderer: legacy`).
+   (`renderer: v2`).
 
-Fehlt der Eintrag, gilt `legacy`. Ein unbekannter Wert gilt ebenfalls als
+Fehlt der Eintrag in einer Override-Datei oder ist keine Config ladbar, gilt
+`legacy` (sicherer Rückfall). Ein unbekannter Wert gilt ebenfalls als
 `legacy`, mit Warnung im Log.
 
 | Rechner | Wirkung | Übernahme |
@@ -102,3 +106,13 @@ Auf jedem betroffenen Rechner, Ergebnis ins Journal:
 
 Die produktive Aktivierung, also `renderer: v2` als Standard für Display und
 Selfie, legt Lera nach der Geräteabnahme (#1703) gesondert fest.
+
+## Rückweg nach der Freigabe
+
+V2 ist Standard. Zurück zur alten Figur auf einem einzelnen Rechner: dort im
+Home des Dienstbenutzers `~/.elder-berry/avatar_config.yaml` mit
+`renderer: legacy` anlegen (Kopie der getrackten Datei) und den Dienst neu
+starten bzw. neu laden. Für alle Rechner auf einmal den getrackten Default
+per PR auf `legacy` setzen und `update alles` ausführen. Am Pi ist
+`--rig-v2` nicht mehr nötig. Das Flag erzwingt V2 und würde einen Rückweg
+über die Config am Display verhindern.

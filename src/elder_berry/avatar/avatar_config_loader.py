@@ -35,7 +35,8 @@ USER_CONFIG_PATH = Path.home() / ".elder-berry" / "avatar_config.yaml"
 
 # Renderer-Auswahl (elder-berry#1704): ``legacy`` = Bestandsrenderer mit den
 # Sprites aus assets/, ``v2`` = Saleria-V2-Rig (assets_rig/saleria_v2) für
-# Display und Selfie. Getrackter Default: legacy.
+# Display und Selfie. Getrackter Default seit M2: v2. Fehlt der Eintrag oder
+# ist keine Config ladbar, gilt weiterhin legacy (sicherer Rueckfall).
 RENDERER_LEGACY = "legacy"
 RENDERER_V2 = "v2"
 RENDERER_CHOICES = (RENDERER_LEGACY, RENDERER_V2)
