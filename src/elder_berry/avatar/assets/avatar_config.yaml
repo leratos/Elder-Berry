@@ -1,4 +1,6 @@
 version: 1
+# Renderer fuer Display und Selfie (elder-berry#1704): legacy | v2
+renderer: legacy
 emotions:
   neutral:
     body: relaxed

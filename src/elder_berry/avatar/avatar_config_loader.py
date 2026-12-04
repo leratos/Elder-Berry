@@ -32,6 +32,13 @@ DEFAULT_CONFIG_PATH = Path(__file__).parent / "assets" / "avatar_config.yaml"
 """Getrackte Default-Config -- liefert das Template aus dem Repo aus."""
 
 USER_CONFIG_PATH = Path.home() / ".elder-berry" / "avatar_config.yaml"
+
+# Renderer-Auswahl (elder-berry#1704): ``legacy`` = Bestandsrenderer mit den
+# Sprites aus assets/, ``v2`` = Saleria-V2-Rig (assets_rig/saleria_v2) für
+# Display und Selfie. Getrackter Default: legacy.
+RENDERER_LEGACY = "legacy"
+RENDERER_V2 = "v2"
+RENDERER_CHOICES = (RENDERER_LEGACY, RENDERER_V2)
 """User-Override-Config -- Avatar-Editor schreibt hierhin, der git-Pull
 faesst sie nicht an (gitignored). Konvention analog FactStore (facts.db
 im gleichen Verzeichnis)."""
@@ -84,6 +91,7 @@ class AvatarConfig:
     breathing_speed: float
     breathing_amplitude: float
     idle_actions: list[IdleAction]
+    renderer: str = RENDERER_LEGACY
 
 
 # Emotion-Name (YAML) → Enum Mapping
@@ -199,4 +207,24 @@ def _parse_config(data: dict[str, Any]) -> AvatarConfig:
         breathing_speed=breathing_speed,
         breathing_amplitude=breathing_amplitude,
         idle_actions=idle_actions,
+        renderer=_parse_renderer(data.get("renderer")),
     )
+
+
+def _parse_renderer(value: object) -> str:
+    """``renderer`` aus der YAML; fehlend → legacy, unbekannt → legacy + Warnung."""
+    if value is None:
+        return RENDERER_LEGACY
+    text = str(value).strip().lower()
+    if text in RENDERER_CHOICES:
+        return text
+    logger.warning(
+        "Avatar-Config: unbekannter renderer %r -- nutze %s", value, RENDERER_LEGACY
+    )
+    return RENDERER_LEGACY
+
+
+def configured_renderer() -> str:
+    """Wirksame Renderer-Auswahl der USER → DEFAULT-Chain (ohne Config: legacy)."""
+    config = load_avatar_config()
+    return config.renderer if config is not None else RENDERER_LEGACY

@@ -179,3 +179,49 @@ def test_idle_action_brows_parsed(tmp_path) -> None:
     assert raise_action.brows == "brow_raise"
     assert raise_action.eye_left is None
     assert close_action.brows is None
+
+
+class TestRendererSwitch:
+    """``renderer: legacy | v2`` (elder-berry#1704)."""
+
+    def _load(self, tmp_path, value):
+        data = dict(_MINIMAL_CONFIG)
+        if value is not None:
+            data["renderer"] = value
+        path = tmp_path / "avatar_config.yaml"
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return load_avatar_config(path)
+
+    def test_missing_is_legacy(self, tmp_path) -> None:
+        assert self._load(tmp_path, None).renderer == "legacy"
+
+    @pytest.mark.parametrize(("value", "expected"), [("v2", "v2"), (" V2 ", "v2")])
+    def test_v2(self, tmp_path, value, expected) -> None:
+        assert self._load(tmp_path, value).renderer == expected
+
+    def test_unknown_value_is_legacy_with_warning(self, tmp_path, caplog) -> None:
+        assert self._load(tmp_path, "v3").renderer == "legacy"
+        assert "unbekannter renderer" in caplog.text
+
+    def test_tracked_default_is_legacy(self) -> None:
+        config = load_avatar_config(acl.DEFAULT_CONFIG_PATH)
+        assert config is not None and config.renderer == "legacy"
+
+    def test_configured_renderer_follows_user_override(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        user = tmp_path / "user.yaml"
+        user.write_text(
+            yaml.safe_dump({**_MINIMAL_CONFIG, "renderer": "v2"}), encoding="utf-8"
+        )
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        assert acl.configured_renderer() == "v2"
+        user.unlink()
+        assert acl.configured_renderer() == "legacy"  # DEFAULT-Chain
+
+    def test_configured_renderer_without_any_config(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", tmp_path / "none_user.yaml")
+        monkeypatch.setattr(acl, "DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        assert acl.configured_renderer() == "legacy"
