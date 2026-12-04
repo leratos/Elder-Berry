@@ -551,7 +551,7 @@ from elder_berry.comms.commands.calendar_commands import (  # noqa: E402
         ("suche meine termine bei dem Zahnarzt", "dem Zahnarzt"),
         ("finde termin mit Lisa", "Lisa"),
         ("suche termin für die Steuer", "Steuer"),
-        ("suche termin am Freitag", "am Freitag"),
+        # "suche termin am Freitag" ist seit #1676 ein Zeitraum, siehe unten
     ],
 )
 def test_termin_search_query_cleanup(handler, calendar, text, query):
@@ -635,3 +635,186 @@ def test_termine_nl_list_without_range_is_today(handler, calendar, text):
     result = handler.execute("termine", text)
     calendar.get_today.assert_called_once()
     assert (result.text or "").startswith("Termine heute:")
+
+
+# ---------------------------------------------------------------------------
+# #1676 F3: Datumsangaben in der Terminsuche als Zeitraum (E3/E4)
+# ---------------------------------------------------------------------------
+
+from elder_berry.tools.date_resolution import BERLIN  # noqa: E402
+
+_WED = datetime(2026, 12, 2, 10, 0, tzinfo=BERLIN)  # Mittwoch
+_FRI = datetime(2026, 12, 4, 10, 0, tzinfo=BERLIN)  # Freitag
+
+
+def _berlin_day(y: int, m: int, d: int, days: int = 1) -> dict:
+    start = datetime(y, m, d, tzinfo=BERLIN)
+    end_d = date(y, m, d) + timedelta(days=days)
+    return {"start": start, "end": datetime(end_d.year, end_d.month, end_d.day, tzinfo=BERLIN)}
+
+
+def _dated_handler(calendar, now, **kwargs):
+    calendar.get_events_range.return_value = [_make_event()]
+    return CalendarCommandHandler(calendar=calendar, clock=lambda: now, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("text", "now", "bounds", "header"),
+    [
+        # D2: "am Freitag" an einem Mittwoch und an einem Freitag (= heute)
+        ("suche termin am Freitag", _WED, _berlin_day(2026, 12, 4), "Termine am Fr 04.12.:"),
+        ("suche termin am Freitag", _FRI, _berlin_day(2026, 12, 4), "Termine am Fr 04.12.:"),
+        ("suche termine morgen", _FRI, _berlin_day(2026, 12, 5), "Termine morgen (Sa 05.12.):"),
+        ("suche termine für morgen", _FRI, _berlin_day(2026, 12, 5), "Termine morgen (Sa 05.12.):"),
+        ("suche termin übermorgen", _FRI, _berlin_day(2026, 12, 6), "Termine am So 06.12.:"),
+        ("suche termin uebermorgen", _FRI, _berlin_day(2026, 12, 6), "Termine am So 06.12.:"),
+        ("suche termin am 24.12.", _FRI, _berlin_day(2026, 12, 24), "Termine am Do 24.12.:"),
+        (
+            "suche termine nächste woche",
+            _WED,
+            _berlin_day(2026, 12, 7, days=7),
+            "Termine nächste Woche (07.12.-13.12.):",
+        ),
+        (
+            "suche termine am wochenende",
+            _WED,
+            _berlin_day(2026, 12, 5, days=2),
+            "Termine am Wochenende (Sa 05.12.-So 06.12.):",
+        ),
+        # #1677 D7: Jahreswechsel -- TT.MM. ohne Jahr = naechstes Vorkommen
+        (
+            "suche termin am 02.01.",
+            datetime(2026, 12, 30, 10, 0, tzinfo=BERLIN),
+            _berlin_day(2027, 1, 2),
+            "Termine am Sa 02.01.2027:",
+        ),
+        # #1677 D7: mit Jahr wie angegeben, auch in der Vergangenheit
+        ("suche termin am 01.12.2026", _FRI, _berlin_day(2026, 12, 1), "Termine am Di 01.12.:"),
+    ],
+)
+def test_termin_search_date_only_lists_range(calendar, text, now, bounds, header):
+    """D4: nur Datum -> Liste fuer den Zeitraum (D3-Grenzen), keine Textsuche."""
+    handler = _dated_handler(calendar, now)
+    result = handler.execute("termin_search", text)
+    calendar.get_events_range.assert_called_once_with(**bounds)
+    calendar.search_events.assert_not_called()
+    assert result.success is True
+    assert result.kind != "not_found"
+    assert (result.text or "") == f"{header}\n- Zahnarzt 14:00"
+
+
+def test_termin_search_text_and_date(calendar):
+    """D5: Textfilter innerhalb des Zeitraums, Kopf nennt Begriff und Zeitraum."""
+    handler = _dated_handler(calendar, _WED)
+    result = handler.execute("termin_search", "suche termin mit Lisa am Freitag")
+    calendar.search_events.assert_called_once_with("Lisa", **_berlin_day(2026, 12, 4))
+    calendar.get_events_range.assert_not_called()
+    assert (result.text or "") == "Termine mit 'Lisa' am Fr 04.12.:\n- Zahnarzt 14:00"
+
+
+def test_termin_search_without_date_unchanged(calendar):
+    """D6: ohne Datum wie bisher (jetzt bis +90 Tage)."""
+    handler = _dated_handler(calendar, _WED)
+    handler.execute("termin_search", "suche termin mutter")
+    calendar.search_events.assert_called_once_with("mutter", days=90)
+    calendar.get_events_range.assert_not_called()
+
+
+def test_termin_search_date_only_no_hits(calendar):
+    """D8 ohne Text: kein google-Hinweis."""
+    handler = _dated_handler(calendar, _FRI)
+    calendar.get_events_range.return_value = []
+    result = handler.execute("termin_search", "suche termine morgen")
+    assert result.kind == "not_found"
+    assert result.success is True
+    assert result.text == "Keine Termine morgen (Sa 05.12.) gefunden."
+
+
+def test_termin_search_text_and_date_no_hits(calendar):
+    """D8 mit Text: zusaetzlich der google-Hinweis."""
+    handler = _dated_handler(calendar, _WED)
+    calendar.search_events.return_value = []
+    result = handler.execute("termin_search", "suche termin mit Lisa am Freitag")
+    assert result.kind == "not_found"
+    assert result.text == (
+        "Keine Termine mit 'Lisa' am Fr 04.12. gefunden. "
+        "Im Internet suchen? Sag 'google Lisa'."
+    )
+
+
+def test_termin_search_date_error_is_reported(calendar):
+    handler = _dated_handler(calendar, _FRI)
+    calendar.get_events_range.side_effect = RuntimeError("caldav weg")
+    result = handler.execute("termin_search", "suche termine morgen")
+    assert result.success is False
+
+
+class TestTerminSearchDateBirthdays:
+    """D4: Geburtstagsblock bei nur-Datum, Quelle wie die Terminliste."""
+
+    @staticmethod
+    def _store(birthday: str):
+        from elder_berry.tools.contact_store import ContactStore
+
+        store = MagicMock(spec=ContactStore)
+        contact = MagicMock()
+        contact.name = "Mutter"
+        contact.birthday = birthday
+        contact.categories = ""
+        store.get_upcoming_birthdays.return_value = [contact]
+        return store
+
+    def test_birthday_in_range_date_only(self, calendar):
+        store = self._store("1956-12-05")
+        handler = _dated_handler(
+            calendar, _FRI, contact_store=store, default_user_id="@u:m"
+        )
+        result = handler.execute("termin_search", "suche termine morgen")
+        store.get_upcoming_birthdays.assert_called_once_with(
+            "@u:m", days=1, today=date(2026, 12, 5)
+        )
+        assert (result.text or "").endswith(
+            "\n\nGeburtstage:\n  Mutter (wird 70) – morgen"
+        )
+
+    def test_only_birthday_no_events_is_list(self, calendar):
+        store = self._store("1956-12-05")
+        handler = _dated_handler(
+            calendar, _FRI, contact_store=store, default_user_id="@u:m"
+        )
+        calendar.get_events_range.return_value = []
+        calendar.format_events.return_value = "Keine Termine."
+        result = handler.execute("termin_search", "suche termine morgen")
+        assert result.kind != "not_found"
+        assert (result.text or "") == (
+            "Termine morgen (Sa 05.12.):\nKeine Termine.\n\n"
+            "Geburtstage:\n  Mutter (wird 70) – morgen"
+        )
+
+    def test_week_birthday_window_starts_today(self, calendar):
+        """'diese Woche' am Mittwoch: Geburtstage ab heute, nicht ab Montag."""
+        store = self._store("1956-12-05")
+        handler = _dated_handler(
+            calendar, _WED, contact_store=store, default_user_id="@u:m"
+        )
+        handler.execute("termin_search", "suche termine diese woche")
+        store.get_upcoming_birthdays.assert_called_once_with(
+            "@u:m", days=5, today=date(2026, 12, 2)
+        )
+
+    def test_past_day_no_birthday_lookup(self, calendar):
+        store = self._store("1956-12-01")
+        handler = _dated_handler(
+            calendar, _FRI, contact_store=store, default_user_id="@u:m"
+        )
+        handler.execute("termin_search", "suche termin am 01.12.2026")
+        store.get_upcoming_birthdays.assert_not_called()
+
+    def test_text_search_has_no_birthday_block(self, calendar):
+        store = self._store("1956-12-04")
+        handler = _dated_handler(
+            calendar, _WED, contact_store=store, default_user_id="@u:m"
+        )
+        result = handler.execute("termin_search", "suche termin mit Lisa am Freitag")
+        store.get_upcoming_birthdays.assert_not_called()
+        assert "Geburtstage" not in (result.text or "")

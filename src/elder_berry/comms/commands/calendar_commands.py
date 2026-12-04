@@ -13,6 +13,7 @@ from __future__ import annotations
 import calendar
 import logging
 import re
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,7 @@ from elder_berry.comms.commands.base import (
     user_friendly_error,
 )
 from elder_berry.tools.birthdays import birthday_lines
+from elder_berry.tools.date_resolution import BERLIN, DateRange, extract_date_range
 
 if TYPE_CHECKING:
     from elder_berry.tools.contact_store import ContactStore
@@ -121,7 +123,7 @@ TERMIN_SEARCH_PATTERN = re.compile(
 
 #: #1644 T-E2: Fuehrende Praepositionen/Fuellwoerter der Termin-Query
 #: ("mit mutter" -> "mutter"). Datumsangaben ("am Freitag", "morgen")
-#: bleiben bewusst Volltext; ein Datumsfilter ist ein eigener Punkt.
+#: loest seit #1676 F3 ``extract_date_range`` als Zeitraum heraus.
 _TERMIN_QUERY_LEADING_WORDS = frozenset(
     {
         "mit", "von", "bei", "beim", "zu", "zum", "zur",
@@ -220,8 +222,11 @@ class CalendarCommandHandler(CommandHandler):
         calendar: GoogleCalendarClient | None = None,
         contact_store: ContactStore | None = None,
         default_user_id: str = "",
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._calendar = calendar
+        # #1676 E4: injizierbare Uhr (timezone-aware) fuer die Terminsuche
+        self._clock = clock or (lambda: datetime.now(BERLIN))
         # #1644 G-E1: Geburtstage in der Terminliste (Quelle wie Briefing)
         self._contact_store = contact_store
         self._default_user_id = default_user_id
@@ -425,16 +430,18 @@ class CalendarCommandHandler(CommandHandler):
                 text=user_friendly_error(e, "Kalender"),
             )
 
-    def _birthday_block(self, offset: int, days: int) -> str:
+    def _birthday_block(self, offset: int, days: int, today: date | None = None) -> str:
         """#1644 G-E1: Block "Geburtstage:" fuer den Zeitraum der Liste.
 
         Quelle wie im Morgen-Briefing (ContactStore, G3(1) aus #1639). Leer,
         wenn kein Store verdrahtet ist, keine Geburtstage anstehen oder der
         Store-Zugriff scheitert (die Terminliste selbst bleibt dann intakt).
+        ``today`` ist optional (Terminsuche: Datum in Europe/Berlin).
         """
         if self._contact_store is None or not self._default_user_id:
             return ""
-        today = date.today()
+        if today is None:
+            today = date.today()
         try:
             lines = birthday_lines(
                 self._contact_store,
@@ -542,6 +549,10 @@ class CalendarCommandHandler(CommandHandler):
 
         # Zwei alternative Gruppen im Pattern; #1644 T-E2: "mit mutter" -> "mutter"
         query = clean_termin_query((match.group(1) or match.group(2) or "").strip())
+        # #1676 E1: Datumsangabe als Zeitraum heraus, Rest bleibt Textfilter
+        rest, date_range = extract_date_range(query, self._clock())
+        if date_range is not None:
+            return self._termin_search_in_range(clean_termin_query(rest), date_range)
         if not query:
             return CommandResult(
                 command="termin_search",
@@ -576,6 +587,77 @@ class CalendarCommandHandler(CommandHandler):
                 success=False,
                 text=user_friendly_error(e, "Termin-Suche"),
             )
+
+    def _termin_search_in_range(
+        self, query: str, date_range: DateRange
+    ) -> CommandResult:
+        """#1676 E3: Terminsuche mit Zeitraum (D4/D5/D8).
+
+        Ohne Resttext (D4): Liste fuer den Zeitraum wie die Terminliste,
+        inklusive Geburtstagsblock. Mit Resttext (D5): Textfilter (Wort-UND)
+        innerhalb des Zeitraums. Der Zeitraum folgt D3 (Europe/Berlin), nicht
+        dem rollierenden/UTC-Fenster der Terminliste (#1678 P3).
+        """
+        assert self._calendar is not None  # vom Aufrufer geprueft
+        span = date_range.label
+        try:
+            if query:
+                events = self._calendar.search_events(
+                    query, start=date_range.start, end=date_range.end
+                )
+            else:
+                events = self._calendar.get_events_range(
+                    start=date_range.start, end=date_range.end
+                )
+        except Exception as e:
+            logger.error("Termin-Suche fehlgeschlagen: %s", e)
+            return CommandResult(
+                command="termin_search",
+                success=False,
+                text=user_friendly_error(e, "Termin-Suche"),
+            )
+
+        self._last_events = events
+        if query:
+            if not events:
+                # D8: Websuche bleibt per "google" erreichbar (#1644 T-E5)
+                return CommandResult(
+                    command="termin_search",
+                    success=True,
+                    text=(
+                        f"Keine Termine mit '{query}' {span} gefunden. "
+                        f"Im Internet suchen? Sag 'google {query}'."
+                    ),
+                    kind="not_found",
+                )
+            text = f"Termine mit '{query}' {span}:\n"
+            text += self._calendar.format_events(events)
+            return CommandResult(command="termin_search", success=True, text=text)
+
+        # D4: nur Datum -> Liste plus Geburtstage im Zeitraum. Vergangene
+        # Tage zaehlen fuer Geburtstage nicht ("diese Woche" ab Montag,
+        # "am 01.12.2026"): "wird N - in 360 Tagen" waere irrefuehrend.
+        today = self._clock().astimezone(BERLIN).date()
+        bday_start = max(date_range.first_day, today)
+        birthdays = ""
+        if bday_start < date_range.end_day:
+            birthdays = self._birthday_block(
+                (bday_start - today).days,
+                (date_range.end_day - bday_start).days,
+                today=today,
+            )
+        if not events and not birthdays:
+            return CommandResult(
+                command="termin_search",
+                success=True,
+                text=f"Keine Termine {span} gefunden.",
+                kind="not_found",
+            )
+        # Wie die Terminliste: nur Geburtstage -> "Keine Termine." plus Block
+        text = f"Termine {span}:\n{self._calendar.format_events(events)}"
+        if birthdays:
+            text += f"\n\n{birthdays}"
+        return CommandResult(command="termin_search", success=True, text=text)
 
     def _cmd_termin_delete(self, raw_text: str) -> CommandResult:
         """Termin(e) löschen per Event-ID, Index oder 'alle'."""
@@ -850,6 +932,8 @@ HELP_SECTION_CALENDAR = """Kalender:
   termine / termine morgen / termine woche / termine monat
   termin suche <Begriff> -- Termin suchen (naechste 90 Tage)
   suche termine mit <Name> -- ebenso, jedes Wort muss vorkommen
+  suche termin (mit <Name>) am Freitag / morgen / am 24.12. / naechste woche
+    / am wochenende -- Suche bzw. Liste fuer diesen Zeitraum
   zeig mir termine der naechsten (N) tage -- Terminliste
   termin: Titel morgen 14:00 -- Termin erstellen
   loesche termin <Titel/ID> / loesche alle termine"""

@@ -301,6 +301,24 @@ class TestSearchEvents:
         ]
         assert client.search_events("   ") == []
 
+    def test_search_events_uses_given_range(self):
+        """#1676 E2: optionaler Zeitraum statt jetzt+days."""
+        client, cal = _client_with_calendar()
+        cal.search.return_value = []
+        start = datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc)
+        end = start + timedelta(days=1)
+        client.search_events("lisa", start=start, end=end)
+        kwargs = cal.search.call_args.kwargs
+        assert (kwargs["start"], kwargs["end"]) == (start, end)
+
+    def test_search_events_default_window_unchanged(self):
+        client, cal = _client_with_calendar()
+        cal.search.return_value = []
+        client.search_events("lisa", days=90)
+        kwargs = cal.search.call_args.kwargs
+        assert kwargs["end"] - kwargs["start"] == timedelta(days=90)
+        assert abs(kwargs["start"] - datetime.now(timezone.utc)) < timedelta(minutes=1)
+
 
 # ── Event erstellen ──────────────────────────────────────────────────
 
