@@ -382,3 +382,132 @@ def test_full_round_trip_propose_then_confirm() -> None:
         assert store.get(USER) is None
 
     run_async(_test())
+
+
+# --- #1661: Volltext-Vorschlag der Mailsuche (CommandResult.proposed_command) -
+
+
+def _mail(subject: str = "Ihr Paket von Amazon") -> MagicMock:
+    from datetime import datetime
+
+    m = MagicMock()
+    m.msg_id = "7"
+    m.subject = subject
+    m.sender = "Hermes <noreply@hermes.de>"
+    m.date = datetime(2026, 12, 1, 9, 0)
+    return m
+
+
+def _mail_bridge() -> tuple[
+    MockChannel, MatrixBridge, PendingInitiativeStore, MagicMock, MagicMock
+]:
+    """Bridge mit ECHTEM Router + Mail-/Kalender-Handler (Clients gemockt).
+
+    Absendersuche (sender=...) liefert 0 Treffer, die freie Suche 1 Treffer.
+    """
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    email = MagicMock()
+    email.search.side_effect = lambda query="", *a, sender=None, **kw: (
+        [] if sender else [_mail()]
+    )
+    email.format_mails.return_value = "#7 Hermes: Ihr Paket von Amazon"
+    email.format_mails_detailed.return_value = "Von: Hermes ..."
+    cal = MagicMock()
+    cal.get_today.return_value = []
+    cal.format_events.return_value = "Keine Termine."
+    rc = RemoteCommandHandler(ctx=HandlerContext(email_client=email, calendar=cal))
+    ch, bridge, store = _make_bridge(remote_commands=rc, assistant=MagicMock())
+    return ch, bridge, store, email, cal
+
+
+def _texts(ch: MockChannel) -> list[str]:
+    return [t for _, t in ch._sent_texts]
+
+
+def test_mail_sender_zero_hits_stores_initiative_not_confirmation() -> None:
+    async def _test() -> None:
+        ch, bridge, store, email, _ = _mail_bridge()
+
+        await bridge._handle_message(_make_msg("such mal die Mail von Amazon"))
+
+        assert _texts(ch) == [
+            "Keine Mail von 'Amazon' im Posteingang der letzten 90 Tage. "
+            "Soll ich im ganzen Text suchen?"
+        ]
+        initiative = store.get(USER)
+        assert initiative is not None
+        assert initiative.proposed_command == "mail suche Amazon"
+        assert bridge._pending.get(USER) is None  # keine blockierende Aktion
+
+    run_async(_test())
+
+
+def test_mail_fulltext_confirm_runs_free_search() -> None:
+    async def _test() -> None:
+        ch, bridge, store, email, _ = _mail_bridge()
+        await bridge._handle_message(_make_msg("such mal die Mail von Amazon"))
+
+        await bridge._handle_message(_make_msg("ja"))
+
+        assert store.get(USER) is None
+        last = email.search.call_args
+        assert last.args == ("Amazon",)
+        assert last.kwargs["sender"] is None and last.kwargs["content"] is None
+        assert _texts(ch)[-1].startswith(
+            "Suche 'Amazon' (Betreff/Absender/Text) – Posteingang, 90 Tage: 1 Treffer:"
+        )
+
+    run_async(_test())
+
+
+def test_mail_proposal_other_message_routed_normally_without_block() -> None:
+    """FL1: Rueckfrage ignorieren -> naechster Command laeuft normal."""
+
+    async def _test() -> None:
+        ch, bridge, store, email, cal = _mail_bridge()
+        await bridge._handle_message(_make_msg("such mal die Mail von Amazon"))
+
+        await bridge._handle_message(_make_msg("zeig meine termine"))
+
+        assert store.get(USER) is None
+        cal.get_today.assert_called_once()
+        assert _texts(ch)[-1].startswith("Termine heute:")
+        assert not any("offene Aktion" in t for t in _texts(ch))
+        # Keine Volltextsuche ausgeloest
+        assert email.search.call_count == 1
+
+    run_async(_test())
+
+
+def test_mail_proposal_cancel() -> None:
+    async def _test() -> None:
+        ch, bridge, store, email, _ = _mail_bridge()
+        await bridge._handle_message(_make_msg("such mal die Mail von Amazon"))
+
+        await bridge._handle_message(_make_msg("nein"))
+
+        assert store.get(USER) is None
+        assert _texts(ch)[-1] == "Ok, dann lasse ich das."
+        assert email.search.call_count == 1
+
+    run_async(_test())
+
+
+def test_mail_proposal_expired_ja_is_normal_message() -> None:
+    async def _test() -> None:
+        ch, bridge, store, email, _ = _mail_bridge()
+        bridge._handler.handle_assistant_message = AsyncMock()
+        await bridge._handle_message(_make_msg("such mal die Mail von Amazon"))
+        initiative = store.get(USER)
+        assert initiative is not None
+        initiative.created_at -= initiative.ttl + 1  # TTL abgelaufen
+
+        await bridge._handle_message(_make_msg("ja"))
+
+        assert store.get(USER) is None
+        assert email.search.call_count == 1  # keine Volltextsuche
+        bridge._handler.handle_assistant_message.assert_called_once()
+
+    run_async(_test())
