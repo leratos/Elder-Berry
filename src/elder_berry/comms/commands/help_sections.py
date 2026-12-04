@@ -93,6 +93,8 @@ PDF-Verarbeitung (Stirling-PDF):
   termine woche – Termine nächste 7 Tage
   termine monat – Termine bis Monatsende
   termin suche <Begriff> – Termin suchen (nächste 90 Tage)
+  suche termine mit <Name> – ebenso, jedes Wort muss vorkommen
+  zeig mir termine der nächsten (N) tage – Terminliste
   termin: Titel morgen 14:00 – Termin erstellen
   erstelle termin Titel 30.03 10:00 – Termin erstellen (natürliche Sprache)
   lösche termin <Titel/ID> – Termin löschen

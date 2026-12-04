@@ -43,6 +43,21 @@ TERMINE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# #1644 T-E6: Natuerlichsprachige Terminliste -- "zeig (mir) (meine)
+# termine", "zeig mir termine der nächsten tage", "termine der nächsten
+# woche", "zeig mir termine in den nächsten 3 tagen". Ohne Zeitangabe
+# heute (wie "termine"), "nächste(n) tage"/"woche" = 7 Tage, mit Zahl N Tage.
+# Ohne diesen Eintrag griff CONTACT_LOOKUP ("zeig <name>") bzw. gar nichts.
+TERMINE_LIST_NL_PATTERN = re.compile(
+    r"^(?:(?:zeig(?:e)?|liste?|nenn(?:e)?)\s+(?:mir\s+)?(?:(?:meine|die|alle)\s+)?termine"
+    # "zeig mir" ist ein Router-Fuellwort und wird vorher entfernt
+    r"|(?:(?:meine|die|alle)\s+)?termine)"
+    r"(?:\s+(?:der|in\s+den|f(?:ü|ue)r\s+die|f(?:ü|ue)r|in)?\s*"
+    r"(?:n(?:ä|ae)chsten|kommenden)\s+(?:(\d{1,2})\s+)?(tagen?|woche))?"
+    r"\s*\??$",
+    re.IGNORECASE,
+)
+
 # Regex für Termin-Erstellung (flexibel):
 # "termin: Zahnarzt 2026-03-20 14:00"
 # "termin: Zahnarzt morgen 14:00"
@@ -92,11 +107,33 @@ TERMIN_DELETE_PATTERN = re.compile(
 )
 
 # Regex für Termin-Suche: "termin suche Zahnarzt", "suche den termin Zahnarzt"
+# #1644 T-E1: Plural "termine" und Fuellwoerter (mal/mir/bitte, den/die/
+# meine) -- "suche termine mit mutter", "such mal den termin mit mutter".
 TERMIN_SEARCH_PATTERN = re.compile(
     r"(?:termine?\s+(?:suche?|finde?|such)\s+(.+)"
-    r"|(?:suche?|finde?)\s+(?:mir\s+)?(?:bitte\s+)?(?:den\s+)?termin\s+(.+))",
+    r"|(?:suche?|finde?)\s+(?:(?:mal|mir|bitte)\s+)*"
+    r"(?:(?:den|die|meine?n?)\s+)?termine?\s+(.+))",
     re.IGNORECASE,
 )
+
+#: #1644 T-E2: Fuehrende Praepositionen/Fuellwoerter der Termin-Query
+#: ("mit mutter" -> "mutter"). Datumsangaben ("am Freitag", "morgen")
+#: bleiben bewusst Volltext; ein Datumsfilter ist ein eigener Punkt.
+_TERMIN_QUERY_LEADING_WORDS = frozenset(
+    {
+        "mit", "von", "bei", "beim", "zu", "zum", "zur",
+        "fuer", "für", "ueber", "über", "im",
+        "mal", "bitte", "den", "die", "meine",
+    }
+)  # fmt: skip
+
+
+def clean_termin_query(query: str) -> str:
+    """Entfernt fuehrende Praepositionen/Fuellwoerter aus der Termin-Query."""
+    words = query.split()
+    while words and words[0].lower() in _TERMIN_QUERY_LEADING_WORDS:
+        words.pop(0)
+    return " ".join(words)
 
 
 # ------------------------------------------------------------------
@@ -197,6 +234,7 @@ class CalendarCommandHandler(CommandHandler):
             (TERMIN_DELETE_PATTERN, "termin_delete", False, False),
             (TERMIN_SEARCH_PATTERN, "termin_search", False, True),
             (TERMINE_PATTERN, "termine", False, False),
+            (TERMINE_LIST_NL_PATTERN, "termine", False, False),
         ]
 
     @property
@@ -206,7 +244,8 @@ class CalendarCommandHandler(CommandHandler):
             "termine morgen: Termine morgen",
             "termine woche: Termine der nächsten 7 Tage",
             "termine monat: Termine bis Monatsende",
-            "termin suche <begriff>: Termine durchsuchen",
+            "termin suche <begriff>: Termine durchsuchen (auch 'suche termine mit <name>')",
+            "zeig mir termine der nächsten tage: Termine der nächsten 7 Tage",
             "termin: <Titel> <Datum> <Uhrzeit>: Termin erstellen (morgen, übermorgen, DD.MM, YYYY-MM-DD)",
             "lösche termin <Titel/ID>: Termin löschen",
             "lösche den 2. termin / lösche alle termine: Aus letztem Ergebnis",
@@ -335,6 +374,15 @@ class CalendarCommandHandler(CommandHandler):
                 else:
                     events = self._calendar.get_today()
                     label = "Termine heute"
+            elif nl_match := TERMINE_LIST_NL_PATTERN.match(normalized):
+                # #1644 T-E6: "zeig mir termine der nächsten (3) tage/woche"
+                if nl_match.group(2):
+                    days = int(nl_match.group(1) or 7)
+                    events = self._calendar.get_events(days=days)
+                    label = f"Termine (nächste {days} Tage)"
+                else:
+                    events = self._calendar.get_today()
+                    label = "Termine heute"
             else:
                 events = self._calendar.get_today()
                 label = "Termine heute"
@@ -443,15 +491,26 @@ class CalendarCommandHandler(CommandHandler):
                 kind="needs_input",
             )
 
-        # Zwei alternative Gruppen im Pattern
-        query = (match.group(1) or match.group(2) or "").strip()
+        # Zwei alternative Gruppen im Pattern; #1644 T-E2: "mit mutter" -> "mutter"
+        query = clean_termin_query((match.group(1) or match.group(2) or "").strip())
+        if not query:
+            return CommandResult(
+                command="termin_search",
+                success=False,
+                text="Suchbegriff fehlt. Beispiel: termin suche Zahnarzt",
+                kind="needs_input",
+            )
         try:
             events = self._calendar.search_events(query, days=90)
             if not events:
+                # #1644 T-E5: Websuche bleibt per "google" erreichbar
                 return CommandResult(
                     command="termin_search",
                     success=True,
-                    text=f"Keine Termine gefunden für '{query}'.",
+                    text=(
+                        f"Keine Termine gefunden für '{query}'. "
+                        f"Im Internet suchen? Sag 'google {query}'."
+                    ),
                     kind="not_found",
                 )
 
@@ -741,6 +800,8 @@ class CalendarCommandHandler(CommandHandler):
 HELP_SECTION_CALENDAR = """Kalender:
   termine / termine morgen / termine woche / termine monat
   termin suche <Begriff> -- Termin suchen (naechste 90 Tage)
+  suche termine mit <Name> -- ebenso, jedes Wort muss vorkommen
+  zeig mir termine der naechsten (N) tage -- Terminliste
   termin: Titel morgen 14:00 -- Termin erstellen
   loesche termin <Titel/ID> / loesche alle termine"""
 

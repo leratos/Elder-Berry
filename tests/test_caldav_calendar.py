@@ -284,6 +284,23 @@ class TestSearchEvents:
         results = client.search_events("yoga")
         assert len(results) == 1
 
+    def test_search_events_words_and_not_phrase(self):
+        """#1644 T-E3: jedes Wort muss vorkommen, nicht die Phrase am Stueck."""
+        client, cal = _client_with_calendar()
+        cal.search.return_value = [
+            _make_caldav_event(_make_ical(summary="Mutter: Zahnarzt", uid="m1")),
+            _make_caldav_event(_make_ical(summary="Zahnarzt", uid="z1")),
+        ]
+        results = client.search_events("zahnarzt mutter")
+        assert [r.summary for r in results] == ["Mutter: Zahnarzt"]
+
+    def test_search_events_empty_query_finds_nothing(self):
+        client, cal = _client_with_calendar()
+        cal.search.return_value = [
+            _make_caldav_event(_make_ical(summary="Meeting", uid="m1")),
+        ]
+        assert client.search_events("   ") == []
+
 
 # ── Event erstellen ──────────────────────────────────────────────────
 

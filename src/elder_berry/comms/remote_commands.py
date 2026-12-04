@@ -256,12 +256,14 @@ def _strip_filler_prefix(text: str) -> str:
 #: nach dem Objekt erforderlich). Rezept (R1 in #1589) braucht keine
 #: Praeposition ("suche rezept lasagne", "such mal Rezept"); "cocktail"
 #: bewusst MIT Praeposition, damit "suche cocktail bars leipzig" Websuche
-#: bleibt.
+#: bleibt. Termin (#1644 T-E4, Entscheidung cd #1636) ebenfalls ohne
+#: Praeposition ("suche termin mutter"); "terminplaner"/"terminvereinbarung"
+#: bleiben wegen der Wortgrenze Websuche, explizit per google/"im internet".
 _WEB_SEARCH_YIELD_OBJECTS: tuple[tuple[str, str, bool], ...] = (
     (r"mails?|e-?mails?", "mail_search", True),
     (r"rezepte?|kochbuch", "recipe_lookup", False),
     (r"cocktails?", "recipe_lookup", True),
-    (r"termine?", "termin_search", True),
+    (r"termine?", "termin_search", False),
     (r"notiz(?:en)?", "note_search", True),
     (r"kontakte?", "contact_search", True),
 )

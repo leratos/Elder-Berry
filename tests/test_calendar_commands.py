@@ -529,3 +529,78 @@ def test_termin_search_no_hits_is_not_found(handler, calendar):
     calendar.search_events.return_value = []
     result = handler.execute("termin_search", "termin suche XYZ")
     assert result.kind == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# #1644 T: Terminsuche (Plural, Query-Bereinigung, Hinweis) und Terminliste
+# ---------------------------------------------------------------------------
+
+from elder_berry.comms.commands.calendar_commands import (  # noqa: E402
+    TERMINE_LIST_NL_PATTERN,
+    clean_termin_query,
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("suche termine mit mutter", "mutter"),
+        ("suche termin mit mutter", "mutter"),
+        ("suche termin mutter", "mutter"),
+        ("such mal den termin mit mutter", "mutter"),
+        ("suche meine termine bei dem Zahnarzt", "dem Zahnarzt"),
+        ("finde termin mit Lisa", "Lisa"),
+        ("suche termin für die Steuer", "Steuer"),
+        ("suche termin am Freitag", "am Freitag"),
+    ],
+)
+def test_termin_search_query_cleanup(handler, calendar, text, query):
+    assert TERMIN_SEARCH_PATTERN.search(text) is not None
+    handler.execute("termin_search", text)
+    calendar.search_events.assert_called_once_with(query, days=90)
+
+
+def test_clean_termin_query_only_leading_words():
+    assert clean_termin_query("mit mutter mit hund") == "mutter mit hund"
+    assert clean_termin_query("mit") == ""
+
+
+def test_termin_search_only_fillers_is_needs_input(handler, calendar):
+    result = handler.execute("termin_search", "suche termin mit")
+    calendar.search_events.assert_not_called()
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+def test_termin_search_not_found_hint(handler, calendar):
+    calendar.search_events.return_value = []
+    result = handler.execute("termin_search", "suche termin buergeramt")
+    assert result.kind == "not_found"
+    assert result.text == (
+        "Keine Termine gefunden für 'buergeramt'. "
+        "Im Internet suchen? Sag 'google buergeramt'."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "days"),
+    [
+        ("zeig mir termine der nächsten tage", 7),
+        ("zeig mir termine in den nächsten tage", 7),
+        ("zeig mir termine in den nächsten 3 tagen", 3),
+        ("termine der nächsten woche", 7),
+        ("zeige meine termine für die nächsten 5 tage", 5),
+    ],
+)
+def test_termine_nl_list_days(handler, calendar, text, days):
+    assert TERMINE_LIST_NL_PATTERN.match(text)
+    result = handler.execute("termine", text)
+    calendar.get_events.assert_called_once_with(days=days)
+    assert (result.text or "").startswith(f"Termine (nächste {days} Tage):")
+
+
+@pytest.mark.parametrize("text", ["zeig meine termine", "zeig mir die termine"])
+def test_termine_nl_list_without_range_is_today(handler, calendar, text):
+    result = handler.execute("termine", text)
+    calendar.get_today.assert_called_once()
+    assert (result.text or "").startswith("Termine heute:")

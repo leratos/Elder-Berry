@@ -150,6 +150,9 @@ class CalDAVCalendarClient:
     ) -> list[CalendarEvent]:
         """Sucht Termine per Volltextsuche (clientseitig).
 
+        #1644 T-E3: Jedes Wort der Query muss vorkommen (UND), nicht die
+        ganze Phrase am Stueck ("zahnarzt mutter" findet "Mutter: Zahnarzt").
+
         Args:
             query: Suchbegriff (durchsucht Titel, Beschreibung, Ort).
             days: Zeitraum in Tagen ab jetzt.
@@ -171,7 +174,7 @@ class CalDAVCalendarClient:
                 expand=True,
             )
 
-            query_lower = query.lower()
+            words = query.lower().split()
             events = []
             for item in results:
                 try:
@@ -185,7 +188,7 @@ class CalDAVCalendarClient:
                 if event.location:
                     searchable += " " + event.location.lower()
 
-                if query_lower in searchable:
+                if words and all(w in searchable for w in words):
                     events.append(event)
 
             events.sort(key=lambda e: e.start)

@@ -73,6 +73,11 @@ SAMPLE_INPUTS = [
     "such mir bitte ein gutes rezept",
     "suche notiz zu heizung",
     "suche termin am freitag",
+    # #1644 T: Plural/ohne Praeposition und Terminliste vs. contact_lookup
+    "suche termine mit mutter",
+    "suche termin mutter",
+    "zeig meine termine",
+    "zeig mir termine der nächsten tage",
     "route zum glashaus",
     "wie komme ich zur arbeit",
     "fahr mich zum bahnhof",
