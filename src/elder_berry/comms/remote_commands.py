@@ -940,6 +940,40 @@ class RemoteCommandHandler:
             text=f"Unbekannter Command: {command}",
         )
 
+    def complete_deferred(self, command: str, result: CommandResult) -> CommandResult:
+        """#1689 E8: Zurueckgestellte Aktion sofort ausfuehren.
+
+        Fuer alle Pfade AUSSER der direkt getippten Nutzernachricht (LLM-
+        remote_command, Multi-Line, Aktionssequenz, Task-Chain): Dort war die
+        Aktion bereits gewollt, eine Rueckfrage "Soll ich ...?" ohne
+        PendingInitiative liefe ins Leere. Ausgefuehrt wird genau einmal die
+        eindeutige Form aus ``proposed_command``; sie muss auf denselben
+        Command routen und darf nicht erneut zurueckgestellt werden.
+        """
+        if result.action_deferred is not True or not result.proposed_command:
+            return result
+        proposed = result.proposed_command
+        if self.parse_command(proposed) != command:
+            logger.warning(
+                "Zurueckgestellte Aktion '%s' routet nicht auf denselben Command",
+                command,
+            )
+            return CommandResult(
+                command=command,
+                success=False,
+                text="Das konnte ich gerade nicht eindeutig ausführen.",
+            )
+        final = self.execute(command, proposed)
+        if final.action_deferred:
+            # Darf nie passieren (eindeutige Form); kein zweiter Versuch.
+            logger.error("Aktion '%s' trotz eindeutiger Form zurueckgestellt", command)
+            return CommandResult(
+                command=command,
+                success=False,
+                text="Das konnte ich gerade nicht eindeutig ausführen.",
+            )
+        return final
+
     def suggest_command(self, text: str) -> str | None:
         """Did-you-mean Vorschlag wenn parse_command fehlgeschlagen ist.
 

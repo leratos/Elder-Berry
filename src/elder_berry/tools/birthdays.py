@@ -44,9 +44,13 @@ def days_until_birthday(contact: Contact, today: date) -> int:
     return (upcoming - today).days if upcoming else 0
 
 
-def format_birthday_entry(contact: Contact, today: date) -> str:
+def format_birthday_entry(
+    contact: Contact, today: date, occurrence: date | None = None
+) -> str:
     """Formatiert "Name (wird N) [Gruppe]", Alter zum naechsten Geburtstag.
 
+    ``occurrence`` waehlt ein bestimmtes Geburtstagsdatum (z.B. das im
+    abgefragten Zeitraum, PR #429); ohne es gilt der naechste ab ``today``.
     Ohne Geburtsjahr (``0000-MM-DD``) entfaellt die Altersangabe.
     """
     parts = [contact.name]
@@ -54,7 +58,7 @@ def format_birthday_entry(contact: Contact, today: date) -> str:
     # Ohne gueltiges Geburtsjahr (leer, "0000", kaputt) keine Altersangabe.
     if year_text.isdigit() and year_text != "0000":
         birth_year = int(year_text)
-        upcoming = next_birthday(contact, today)
+        upcoming = occurrence or next_birthday(contact, today)
         year = upcoming.year if upcoming else today.year
         parts.append(f"(wird {year - birth_year})")
     if contact.categories:
@@ -84,10 +88,15 @@ def birthday_lines(
 
     ``today`` ist der Bezugspunkt fuer heute/morgen/in N Tagen (bei der
     Liste "Termine morgen" ist ``start`` = morgen, ``today`` = heute).
+    Alter und Abstand beziehen sich auf das Vorkommen im Zeitraum (erstes
+    ab ``start``), nicht auf den naechsten Geburtstag ab heute (PR #429).
     """
     contacts = store.get_upcoming_birthdays(user_id, days=days, today=start)
-    return [
-        f"{format_birthday_entry(c, today)} – "
-        f"{when_text(days_until_birthday(c, today))}"
-        for c in contacts
-    ]
+    lines = []
+    for c in contacts:
+        occurrence = next_birthday(c, start)
+        days_left = (occurrence - today).days if occurrence else 0
+        lines.append(
+            f"{format_birthday_entry(c, today, occurrence)} – {when_text(days_left)}"
+        )
+    return lines

@@ -78,6 +78,13 @@ SAMPLE_INPUTS = [
     "suche termin mutter",
     "zeig meine termine",
     "zeig mir termine der nächsten tage",
+    # #1684 E6: "termine mit X [Datum]" und Gegenproben
+    "termine mit lisa morgen",
+    "termine mit lisa",
+    "termin mit lisa morgen",
+    "termine morgen",
+    "termine heute",
+    "termine nächste woche",
     "route zum glashaus",
     "wie komme ich zur arbeit",
     "fahr mich zum bahnhof",
@@ -146,6 +153,11 @@ EXPECTED_ROUTING_CONFLICTS: dict[str, dict[str, object]] = {
         "winner": "web_search",
         "losers": {"mail_search"},
         "reason": "Mail ohne Praeposition danach ist externes Thema (#1589 E1).",
+    },
+    "termin mit lisa morgen": {
+        "winner": "termin_create",
+        "losers": {"termin_search"},
+        "reason": "#1684 E6: Singular mit Datum bleibt Erstellen (90 vor 70).",
     },
 }
 

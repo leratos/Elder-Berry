@@ -89,6 +89,23 @@ class TestSharedLogic:
         )
         assert lines == ["Mutter (wird 70) – morgen"]
 
+    def test_birthday_lines_use_occurrence_in_range(self):
+        """PR #429 Codex P2: Zeitraum im Folgejahr -> Alter/Abstand fuer
+        dieses Vorkommen, Bezugspunkt fuer den Abstand bleibt heute."""
+        store = MagicMock()
+        store.get_upcoming_birthdays.return_value = [_contact("2000-12-24")]
+        lines = birthday_lines(
+            store, USER, start=date(2027, 12, 24), days=1, today=date(2026, 12, 4)
+        )
+        assert lines == ["Mutter (wird 27) – in 385 Tagen"]
+
+    def test_format_entry_with_explicit_occurrence(self):
+        c = _contact("2000-12-24")
+        assert (
+            format_birthday_entry(c, date(2026, 12, 4), date(2028, 12, 24))
+            == "Mutter (wird 28)"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Terminliste mit echtem ContactStore
