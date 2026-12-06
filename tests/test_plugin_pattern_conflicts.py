@@ -85,6 +85,11 @@ SAMPLE_INPUTS = [
     "termine morgen",
     "termine heute",
     "termine nächste woche",
+    # #1735: natuerliche Uhrzeiten/Tage und D5 (Verb vor Titel)
+    "termin zahnarzt morgen 14 uhr",
+    "termin zahnarzt am freitag um 9",
+    "termin suche zahnarzt morgen",
+    "termin löschen zahnarzt morgen",
     "route zum glashaus",
     "wie komme ich zur arbeit",
     "fahr mich zum bahnhof",
