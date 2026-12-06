@@ -133,6 +133,64 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--rig-v2",
+        action="store_true",
+        help=(
+            "Opt-in: Saleria-V2-Kopf-Rig (elder-berry#1657). Neutrale Zustaende "
+            "mit V2-Ebenen zeichnet der RigRenderer mit Kopfneigung "
+            "(Sinus-Automatik; im Fenster Pfeiltasten links/rechts, 0, A), alles andere "
+            "der bisherige Renderer. Testtasten: E Augenpaar, M Mund, "
+            "B Brauen-Pose, R/L Braue rechts/links kurz heben, "
+            "X zurueck auf Automatik. Default aus."
+        ),
+    )
+    parser.add_argument(
+        "--rig-arm",
+        action="store_true",
+        help=(
+            "Opt-in: V2-Rig mit beiden beweglichen Bildarmen (elder-berry#1740, "
+            "impliziert --rig-v2). Tasten W/Q/Leertaste winken rechts/links/beide, "
+            "P schaltet die Armhaltung; POST /avatar/gesture mit "
+            '{"gesture": "wave" | "wave_left" | "wave_both"}. Mit '
+            "--benchmark-scene winkt die Messszene zu festen Zeiten. Default aus."
+        ),
+    )
+    parser.add_argument(
+        "--benchmark-scene",
+        action="store_true",
+        help=(
+            "Display-Messmodus (elder-berry#1703): spielt eine feste Szene "
+            "ueber den echten Ausgabepfad ab (Fenster/Fullscreen, Rotation, "
+            "FPS-Begrenzung), misst praesentierte Frames und beendet sich -- "
+            "kein API-Start. Mit --rig-v2 fuer das V2-Rig. Vorher den Dienst "
+            "stoppen (das Display gehoert nur einem Prozess)."
+        ),
+    )
+    parser.add_argument(
+        "--benchmark-seconds",
+        type=float,
+        default=60.0,
+        help="Messdauer fuer --benchmark-scene in Sekunden (default: 60)",
+    )
+    parser.add_argument(
+        "--benchmark-warmup",
+        type=float,
+        default=3.0,
+        help="Aufwaermzeit vor der Messung in Sekunden (default: 3)",
+    )
+    parser.add_argument(
+        "--benchmark-seed",
+        type=int,
+        default=1703,
+        help="Seed fuer Blink/Idle im Messmodus (default: 1703)",
+    )
+    parser.add_argument(
+        "--benchmark-out",
+        type=Path,
+        default=None,
+        help="Optionale JSON-Datei fuer den Messbericht",
+    )
+    parser.add_argument(
         "--benchmark-crossfade",
         action="store_true",
         help=(
@@ -210,6 +268,30 @@ def main() -> None:
     from elder_berry.avatar.layered_renderer import CrossfadeScope
 
     crossfade_scope = CrossfadeScope(args.crossfade_scope)
+
+    # -- Display-Messmodus (#1703): echte Ausgabe, feste Szene, kein API. ------
+    if args.benchmark_scene:
+        from elder_berry.robot.display_benchmark import (
+            run_display_benchmark,
+            write_report,
+        )
+
+        report = run_display_benchmark(
+            rig=args.rig_v2,
+            arm=args.rig_arm,
+            width=args.width,
+            height=args.height,
+            fullscreen=not args.windowed,
+            rotation=args.rotation,
+            crossfade_scope=crossfade_scope,
+            duration_s=args.benchmark_seconds,
+            warmup_s=args.benchmark_warmup,
+            seed=args.benchmark_seed,
+        )
+        if args.benchmark_out is not None:
+            write_report(report, args.benchmark_out)
+            logger.info("Messbericht geschrieben: %s", args.benchmark_out)
+        sys.exit(0)
 
     # -- Crossfade-FPS-Messung (§0.6): misst und beendet, kein Display/API. -----
     if args.benchmark_crossfade:
@@ -295,6 +377,8 @@ def main() -> None:
         fullscreen=fullscreen,
         rotation=args.rotation,
         crossfade_scope=crossfade_scope,
+        rig_v2=args.rig_v2,
+        rig_arm=args.rig_arm,
     )
 
     # -- Motoren + Sensoren (erstmal Simulator, echte Hardware kommt später) ----

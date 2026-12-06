@@ -9,6 +9,7 @@ Plattformhinweis: Läuft auf RPi5 (Linux) mit DSI-Display.
 from __future__ import annotations
 
 import logging
+import random
 import threading
 import time
 from pathlib import Path
@@ -35,6 +36,53 @@ DEFAULT_HEIGHT = 1280
 DEFAULT_ROTATION = 180
 
 
+def build_controller(
+    renderer: LayeredSpriteRenderer, rng: random.Random | None = None
+) -> AvatarController:
+    """Verdrahtet Controller, StateMachine und IdleBehaviorPolicy zum Renderer.
+
+    Gemeinsamer Aufbau für den Render-Loop und den Display-Messmodus
+    (``display_benchmark``), damit beide denselben Pfad nutzen.
+
+    Phase 83.2: Semantik-Layer zwischen Snapshot-State und Renderer. Der
+    Controller leitet an den Renderer weiter; die StateMachine teilt sich die
+    Emotion-Map des Renderers, damit current_layers dieselben Keys auflöst.
+    Phase 83.6: IdleBehaviorPolicy aus derselben geladenen Avatar-Config
+    (idle_actions + can_blink, #1696 auch Brauen) + Default-Stubs
+    (NoopAttention → UNKNOWN, casual Briefing).
+
+    Args:
+        renderer: Bereits initialisierter Renderer.
+        rng: Zufallsquelle der Policy (Blink/Idle); ``None`` → frischer RNG.
+            Der Messmodus übergibt einen festen Seed (reproduzierbare Szene).
+    """
+    idle_policy = IdleBehaviorPolicy(
+        idle_actions=[
+            IdleAction(
+                name=name,
+                eye_left=eye_l,
+                eye_right=eye_r,
+                mouth=mouth,
+                brows=renderer.idle_action_brows.get(name),
+            )
+            for name, eye_l, eye_r, mouth in renderer.idle_actions
+        ],
+        can_blink={
+            emotion: layers.can_blink
+            for emotion, layers in renderer.emotion_map.items()
+        },
+        attention_provider=NoopAttentionProvider(),
+        briefing_provider=CasualBriefingModeProvider(),
+        available_components=renderer.component_keys,
+        rng=rng,
+    )
+    return AvatarController(
+        renderer=renderer,
+        state_machine=AvatarStateMachine(emotion_map=renderer.emotion_map),
+        idle_policy=idle_policy,
+    )
+
+
 class RPi5AvatarDisplay(AvatarDisplay):
     """
     Echte Avatar-Anzeige auf dem RPi5 DSI-Display.
@@ -59,6 +107,8 @@ class RPi5AvatarDisplay(AvatarDisplay):
         assets_dir: Path | None = None,
         rotation: int = DEFAULT_ROTATION,
         crossfade_scope: CrossfadeScope = CrossfadeScope.FULL,
+        rig_v2: bool = False,
+        rig_arm: bool = False,
     ) -> None:
         self._width = width
         self._height = height
@@ -68,6 +118,14 @@ class RPi5AvatarDisplay(AvatarDisplay):
         # Crossfade-Reichweite (83.3): FULL = alle Layer; MOUTH_ONLY ist der
         # §5/§6.1-Fallback, falls der volle Crossfade auf dem RPi5 < 30 FPS fällt.
         self._crossfade_scope = crossfade_scope
+        # M3-Opt-in (elder-berry#1657): Saleria-V2-Kopf-Rig fuer Zustaende mit
+        # passendem V2-Layersatz; alles andere zeichnet weiter der Bestand.
+        self._rig_v2 = rig_v2
+        # M4-Opt-in (#1732/#1740): bewegliche Arme im V2-Rig (impliziert V2).
+        self._rig_arm = rig_arm
+        # Vom REST-Thread angeforderte Gesten, vom Render-Thread abgeholt
+        # (Liste: rechts und links kurz nacheinander geht nicht verloren).
+        self._pending_gestures: list[str] = []
 
         self._renderer: LayeredSpriteRenderer | None = None
         self._thread: threading.Thread | None = None
@@ -153,6 +211,14 @@ class RPi5AvatarDisplay(AvatarDisplay):
             # Inline-Random fällt.
             self._audio_meta = audio_meta if is_speaking else None
 
+    def trigger_gesture(self, gesture: str) -> bool:
+        """Merkt eine Geste für den Render-Thread vor (nur mit ``--rig-arm``)."""
+        if not self._rig_arm:
+            return False
+        with self._lock:
+            self._pending_gestures.append(gesture)
+        return True
+
     def get_state(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -163,47 +229,51 @@ class RPi5AvatarDisplay(AvatarDisplay):
 
     # -- Render-Loop (läuft im Thread) ----------------------------------------
 
+    def _create_renderer(self) -> LayeredSpriteRenderer:
+        """Bestandsrenderer oder RigRenderer mit V2-Kopf-Rig.
+
+        V2, wenn ``--rig-v2`` gesetzt ist (erzwingt) oder die wirksame
+        Avatar-Config ``renderer: v2`` enthält (#1704). Sonst Bestand.
+        ``--rig-arm`` (#1732) erzwingt V2 mit beweglichen Armen.
+        """
+        from elder_berry.avatar.avatar_config_loader import (
+            RENDERER_V2,
+            configured_renderer,
+        )
+
+        reason = None
+        if self._rig_arm:
+            reason = "--rig-arm"
+        elif self._rig_v2:
+            reason = "--rig-v2"
+        elif configured_renderer(self._assets_dir) == RENDERER_V2:
+            reason = "avatar_config renderer: v2"
+        if reason is not None:
+            from elder_berry.avatar.rig_renderer import RigRenderer
+
+            logger.info("Avatar: RigRenderer (V2-Kopf-Rig, %s)", reason)
+            return RigRenderer(
+                assets_dir=self._assets_dir,
+                crossfade_scope=self._crossfade_scope,
+                arm=self._rig_arm,
+            )
+        logger.info("Avatar: LayeredSpriteRenderer (Bestand, renderer: legacy)")
+        return LayeredSpriteRenderer(
+            assets_dir=self._assets_dir,
+            crossfade_scope=self._crossfade_scope,
+        )
+
     def _render_loop(self) -> None:
         """Hauptschleife: PyGame init → render @ 30 FPS → shutdown."""
         try:
-            self._renderer = LayeredSpriteRenderer(
-                assets_dir=self._assets_dir,
-                crossfade_scope=self._crossfade_scope,
-            )
+            self._renderer = self._create_renderer()
             self._renderer.initialize(
                 width=self._width,
                 height=self._height,
                 fullscreen=self._fullscreen,
                 rotation=self._rotation,
             )
-            # Phase 83.2: Semantik-Layer zwischen Snapshot-State und Renderer.
-            # Der Controller leitet weiterhin an den Renderer weiter (Verhalten
-            # identisch); die StateMachine teilt sich die Emotion-Map des
-            # Renderers, damit current_layers dieselben Keys auflöst.
-            # Phase 83.6: IdleBehaviorPolicy aus derselben geladenen Avatar-Config
-            # (idle_actions + can_blink) + Default-Stubs (NoopAttention → UNKNOWN,
-            # casual Briefing). Damit zieht nur die Idle/Blink-Logik um; das
-            # sichtbare Verhalten bleibt identisch.
-            idle_policy = IdleBehaviorPolicy(
-                idle_actions=[
-                    IdleAction(name=name, eye_left=eye_l, eye_right=eye_r, mouth=mouth)
-                    for name, eye_l, eye_r, mouth in self._renderer.idle_actions
-                ],
-                can_blink={
-                    emotion: layers.can_blink
-                    for emotion, layers in self._renderer.emotion_map.items()
-                },
-                attention_provider=NoopAttentionProvider(),
-                briefing_provider=CasualBriefingModeProvider(),
-                available_components=self._renderer.component_keys,
-            )
-            controller = AvatarController(
-                renderer=self._renderer,
-                state_machine=AvatarStateMachine(
-                    emotion_map=self._renderer.emotion_map
-                ),
-                idle_policy=idle_policy,
-            )
+            controller = build_controller(self._renderer)
             with self._lock:
                 initial_emotion = self._emotion
                 initial_conf = self._emotion_confidence
@@ -224,6 +294,12 @@ class RPi5AvatarDisplay(AvatarDisplay):
                     emotion_int = self._emotion_intensity
                     speaking = self._speaking
                     audio_meta = self._audio_meta
+                    gestures = self._pending_gestures
+                    self._pending_gestures = []
+                start = getattr(self._renderer, "start_gesture", None)
+                if start is not None:
+                    for gesture in gestures:
+                        start(gesture)
 
                 # Controller statt direkter Renderer-Aufrufe. set_emotion nur bei
                 # Änderung des (Emotion, Confidence)-Paares weiterreichen: ein

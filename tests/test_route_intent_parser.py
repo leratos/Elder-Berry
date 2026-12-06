@@ -493,3 +493,25 @@ class TestDTOs:
         )
         assert intent.waypoints == ()
         assert intent.arrival_time_text == ""
+
+
+# ---------------------------------------------------------------------------
+# E3 (Journal elder-berry#1506): Schema erfuellt Structured-Output-Regeln
+# ---------------------------------------------------------------------------
+
+
+def _object_nodes(node, path="$"):
+    if isinstance(node, dict):
+        if node.get("type") == "object":
+            yield path, node
+        for key, child in (node.get("properties") or {}).items():
+            yield from _object_nodes(child, f"{path}.{key}")
+        if "items" in node:
+            yield from _object_nodes(node["items"], f"{path}[]")
+
+
+def test_schema_has_additional_properties_false_everywhere():
+    nodes = list(_object_nodes(ROUTE_EXTRACT_TOOL["input_schema"]))
+    assert nodes
+    missing = [path for path, n in nodes if n.get("additionalProperties") is not False]
+    assert missing == []

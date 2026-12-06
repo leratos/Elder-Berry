@@ -18,6 +18,7 @@ from elder_berry.comms.commands.note_commands import (
     NOTE_DELETE_PATTERN,
     NOTE_GET_FACT_PATTERN,
     NOTE_LIST_PATTERN,
+    NOTE_SEARCH_NL_PATTERN,
     NOTE_SEARCH_PATTERN,
     NOTE_SET_FACT_PATTERN,
     NoteCommandHandler,
@@ -381,6 +382,45 @@ class TestExecuteSearch:
         result = handler.execute("note_search", "notizen suche X")
         assert not result.success
 
+    # #1589 E3 (R2): Suchverb vorne
+    @pytest.mark.parametrize(
+        "text,query",
+        [
+            ("suche notiz zu Heizung", "Heizung"),
+            ("finde meine notizen über Urlaub", "Urlaub"),
+            ("such mal die notiz von gestern", "gestern"),
+            ("suche notizen mit Passwort", "Passwort"),
+            ("suche notizen für Urlaub", "Urlaub"),
+        ],
+    )
+    def test_search_natural_form(self, handler, notes, text, query):
+        notes.search.return_value = [_note(1, "Heizung entlueften", "Haus")]
+        result = handler.execute("note_search", text)
+        assert result.success
+        notes.search.assert_called_once_with(query, limit=20)
+
+
+class TestNoteSearchNaturalPattern:
+    """#1589 E3: NOTE_SEARCH_NL_PATTERN verlangt eine Praeposition."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "suche notiz zu Heizung",
+            "finde notizen ueber urlaub",
+            "suche die notiz von max",
+        ],
+    )
+    def test_matches(self, text):
+        assert NOTE_SEARCH_NL_PATTERN.match(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["suche notizbuch app", "suche notiz app android", "notizen suche Vermieter"],
+    )
+    def test_no_match(self, text):
+        assert NOTE_SEARCH_NL_PATTERN.match(text) is None
+
 
 # ---------------------------------------------------------------------------
 # execute() -- notiz löschen (delete_note)
@@ -530,3 +570,27 @@ class TestFormatNoteShort:
         result = _format_note_short(note)
         assert result.endswith("...")
         assert result.startswith("#3 ")
+
+
+# ---------------------------------------------------------------------------
+# #1644 R-E3: Ergebnisstatus statt Fehleralarm
+# ---------------------------------------------------------------------------
+
+
+def test_note_add_missing_text_is_needs_input(handler):
+    result = handler.execute("note_add", "notiz")
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+def test_note_search_missing_query_is_needs_input(handler):
+    result = handler.execute("note_search", "notizen")
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+def test_note_search_no_hits_is_not_found(handler, notes):
+    notes.search.return_value = []
+    result = handler.execute("note_search", "notizen suche Vermieter")
+    assert result.success is True
+    assert result.kind == "not_found"

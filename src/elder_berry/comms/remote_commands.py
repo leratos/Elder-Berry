@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
+    FILLER_SUFFIX_RE,
     CommandHandler,
     CommandMatchCandidate,
     CommandResult,
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
     )
     from elder_berry.tools.nearby_draft_store import NearbyDraftStore
     from elder_berry.tools.nearby_place_search import NearbyPlaceSearch
+    from elder_berry.tools.route_place_resolver import RoutePlaceResolver
     from elder_berry.tools.route_planner import RoutePlanner
     from elder_berry.tools.route_session_store import RouteSessionStore
     from elder_berry.tools.web_fetcher import WebFetcher
@@ -148,16 +150,9 @@ _FILLER_PREFIXES: tuple[str, ...] = (
     "mal",
 )
 
-# Trailing Füllwörter (neutrale Hilfsverben, die nach einem Command folgen
-# können, ohne seine Bedeutung zu verändern). Konservativ gehalten.
-_FILLER_SUFFIXES: tuple[str, ...] = (
-    "bitte",
-    "mal",
-    "zeigen",
-    "anzeigen",
-    "ausgeben",
-    "checken",
-)
+# Trailing Füllwörter: seit PR #426 als FILLER_SUFFIXES/FILLER_SUFFIX_RE in
+# commands/base.py, damit lesende Handler wie die Terminliste dieselbe Liste
+# nutzen koennen (strip_filler_suffix).
 
 # Vorkompilierter Regex: entfernt einen Füllwort-Prefix inkl. optionalem Komma.
 _FILLER_PREFIX_RE = re.compile(
@@ -165,10 +160,7 @@ _FILLER_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_FILLER_SUFFIX_RE = re.compile(
-    r"[,\s]*\b(?:" + "|".join(re.escape(s) for s in _FILLER_SUFFIXES) + r")$",
-    re.IGNORECASE,
-)
+_FILLER_SUFFIX_RE = FILLER_SUFFIX_RE
 
 
 def _strip_fillers(text: str) -> str:
@@ -233,6 +225,77 @@ def _strip_filler_prefix(text: str) -> str:
         prev = current
         current = _FILLER_PREFIX_RE.sub("", current).strip()
     return current or text.strip()
+
+
+# ---------------------------------------------------------------------------
+# #1589 E1: Routing-Regel "Websuche tritt bei Fachobjekten zurueck"
+# ---------------------------------------------------------------------------
+# web_search ist ein pattern_match (Konfidenz 90) und schlaegt damit jeden
+# Fachhandler-pattern_search (70) und jedes Keyword (45/30). Die negativen
+# Lookaheads in WEB_SEARCH_PATTERN schuetzen nur die Wortposition direkt
+# nach dem Verb und werden von Fuellwoertern ("such mal die Mail von X"),
+# Plural ("mails von") oder "mail mit" umgangen (Preflight #1583).
+# Die Regel wirkt deshalb auf die bereits extrahierte Websuche-Query:
+# beginnt sie (nach Fuellwoertern, Artikel/Possessiv und optionalem
+# Adjektiv) mit einem Fachobjekt UND hat der SUCH-Command dieser Domaene
+# einen eigenen Kandidaten, entfaellt web_search aus der Kandidatenliste.
+# Bewusst der Such-Command, nicht nur irgendein Kandidat desselben Plugins:
+# sonst gewinnt z.B. das Listen-Keyword "notizen" bei "suche notizen fuer
+# Urlaub" und ignoriert den Suchbegriff (Codex-Review PR #425).
+
+#: Fachobjekt-Regex -> (Such-Command der Fachdomaene, Praeposition/Satzende
+#: nach dem Objekt erforderlich). Rezept (R1 in #1589) braucht keine
+#: Praeposition ("suche rezept lasagne", "such mal Rezept"); "cocktail"
+#: bewusst MIT Praeposition, damit "suche cocktail bars leipzig" Websuche
+#: bleibt. Termin (#1644 T-E4, Entscheidung cd #1636) ebenfalls ohne
+#: Praeposition ("suche termin mutter"); "terminplaner"/"terminvereinbarung"
+#: bleiben wegen der Wortgrenze Websuche, explizit per google/"im internet".
+_WEB_SEARCH_YIELD_OBJECTS: tuple[tuple[str, str, bool], ...] = (
+    (r"mails?|e-?mails?", "mail_search", True),
+    (r"rezepte?|kochbuch", "recipe_lookup", False),
+    (r"cocktails?", "recipe_lookup", True),
+    (r"termine?", "termin_search", False),
+    (r"notiz(?:en)?", "note_search", True),
+    (r"kontakte?", "contact_search", True),
+)
+_WEB_SEARCH_YIELD_FILLERS: tuple[str, ...] = ("mal", "mir", "bitte", "nach", "in")
+_WEB_SEARCH_YIELD_DETERMINERS: tuple[str, ...] = (
+    "der", "die", "das", "den", "dem",
+    "ein", "eine", "einen", "einem", "einer",
+    "mein", "meine", "meinen", "meinem", "meiner",
+)  # fmt: skip
+_WEB_SEARCH_YIELD_PREPOSITIONS: tuple[str, ...] = (
+    "von", "vom", "mit", "nach", "zu", "zum", "zur",
+    "fuer", "für", "ueber", "über", "aus", "am",
+)  # fmt: skip
+#: Explizite Websuche: diese Verben bzw. Marker setzen die Regel aus.
+_WEB_SEARCH_EXPLICIT_VERB_RE = re.compile(r"^(?:google|recherchiere)\b", re.IGNORECASE)
+_WEB_SEARCH_EXPLICIT_MARKER_RE = re.compile(
+    r"\b(?:im\s+internet|online|im\s+web)\b", re.IGNORECASE
+)
+
+
+def _build_web_search_yield_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
+    """Kompiliert je Fachobjekt einen Regex gegen die Websuche-Query."""
+    prefix = (
+        r"^(?:(?:" + "|".join(_WEB_SEARCH_YIELD_FILLERS) + r")\s+)*"
+        r"(?:(?:" + "|".join(_WEB_SEARCH_YIELD_DETERMINERS) + r")\s+)?"
+        r"(?:\w+\s+)?"  # optionales Adjektiv ("ein gutes Rezept")
+    )
+    tail_prep = r"(?:\s+(?:" + "|".join(_WEB_SEARCH_YIELD_PREPOSITIONS) + r")\b|\s*$)"
+    rules: list[tuple[re.Pattern[str], str]] = []
+    for obj, search_command, needs_prep in _WEB_SEARCH_YIELD_OBJECTS:
+        tail = tail_prep if needs_prep else r"\b"
+        rules.append(
+            (
+                re.compile(prefix + r"(?:" + obj + r")" + tail, re.IGNORECASE),
+                search_command,
+            )
+        )
+    return tuple(rules)
+
+
+_WEB_SEARCH_YIELD_RULES = _build_web_search_yield_rules()
 
 
 # Aggregierte Keyword-Map (aus allen Handlern zusammengeführt).
@@ -304,6 +367,7 @@ class RemoteCommandHandler:
         route_planner: RoutePlanner | None = None,
         multi_stop_route_planner: GoogleMapsRoutePlanner | None = None,
         route_session_store: RouteSessionStore | None = None,
+        route_place_resolver: RoutePlaceResolver | None = None,
         nearby_place_search: NearbyPlaceSearch | None = None,
         nearby_draft_store: NearbyDraftStore | None = None,
         pending_store: PendingConfirmationStore | None = None,
@@ -348,6 +412,7 @@ class RemoteCommandHandler:
                 route_planner=route_planner,
                 multi_stop_route_planner=multi_stop_route_planner,
                 route_session_store=route_session_store,
+                route_place_resolver=route_place_resolver,
                 nearby_place_search=nearby_place_search,
                 nearby_draft_store=nearby_draft_store,
                 web_fetcher=web_fetcher,
@@ -659,6 +724,69 @@ class RemoteCommandHandler:
                             )
                             existing_commands.add(command)
 
+        return self._apply_web_search_yield(candidates, normalized)
+
+    def _web_search_query(self, candidate: CommandMatchCandidate) -> str | None:
+        """Extrahiert die Websuche-Query aus einem web_search-Pattern-Kandidaten.
+
+        Nutzt das Pattern des Kandidaten selbst (ueber ``pattern_name``),
+        damit der Orchestrator keine Handler-Konstanten importiert.
+        Keyword-Kandidaten haben keine Query -> None.
+        """
+        if candidate.pattern_name is None:
+            return None
+        handler = self._handler_by_plugin_name.get(candidate.plugin_name)
+        if handler is None:
+            return None
+        for spec in iter_pattern_specs(handler):
+            if spec.name != candidate.pattern_name:
+                continue
+            m = spec.pattern.match(candidate.matched_text)
+            if m is None:
+                return None
+            groups = [g for g in m.groups() if g]
+            return groups[-1].strip() if groups else None
+        return None
+
+    def _apply_web_search_yield(
+        self, candidates: list[CommandMatchCandidate], normalized: str
+    ) -> list[CommandMatchCandidate]:
+        """#1589 E1: Websuche tritt bei Fachobjekten zurueck.
+
+        Entfernt alle web_search-Kandidaten, wenn
+        - die Websuche nicht explizit ist (Verb google/recherchiere oder
+          Marker "im internet"/"online"/"im web" setzen die Regel aus),
+        - die von web_search extrahierte Query mit einem Fachobjekt beginnt
+          (``_WEB_SEARCH_YIELD_RULES``) und
+        - der Such-Command der Fachdomaene (z.B. ``note_search``, nicht das
+          Listen-Keyword ``notizen``) selbst Kandidat ist.
+        Ohne Such-Kandidat bleibt die Websuche (sonst ginge der Satz ans LLM
+        oder an einen Command, der den Suchbegriff ignoriert).
+        """
+        web = [c for c in candidates if c.command == "web_search"]
+        if not web:
+            return candidates
+        if _WEB_SEARCH_EXPLICIT_VERB_RE.match(normalized):
+            return candidates
+        if _WEB_SEARCH_EXPLICIT_MARKER_RE.search(normalized):
+            return candidates
+
+        query = next(
+            (q for q in (self._web_search_query(c) for c in web) if q),
+            None,
+        )
+        if not query:
+            return candidates
+
+        candidate_commands = {c.command for c in candidates}
+        for rule, search_command in _WEB_SEARCH_YIELD_RULES:
+            if search_command in candidate_commands and rule.match(query):
+                logger.info(
+                    "Routing-Regel web_search_yield: Websuche tritt zugunsten "
+                    "von '%s' zurueck",
+                    search_command,
+                )
+                return [c for c in candidates if c.command != "web_search"]
         return candidates
 
     def _plugin_info_for(self, handler: CommandHandler) -> tuple[str, int]:
@@ -811,6 +939,40 @@ class RemoteCommandHandler:
             success=False,
             text=f"Unbekannter Command: {command}",
         )
+
+    def complete_deferred(self, command: str, result: CommandResult) -> CommandResult:
+        """#1689 E8: Zurueckgestellte Aktion sofort ausfuehren.
+
+        Fuer alle Pfade AUSSER der direkt getippten Nutzernachricht (LLM-
+        remote_command, Multi-Line, Aktionssequenz, Task-Chain): Dort war die
+        Aktion bereits gewollt, eine Rueckfrage "Soll ich ...?" ohne
+        PendingInitiative liefe ins Leere. Ausgefuehrt wird genau einmal die
+        eindeutige Form aus ``proposed_command``; sie muss auf denselben
+        Command routen und darf nicht erneut zurueckgestellt werden.
+        """
+        if result.action_deferred is not True or not result.proposed_command:
+            return result
+        proposed = result.proposed_command
+        if self.parse_command(proposed) != command:
+            logger.warning(
+                "Zurueckgestellte Aktion '%s' routet nicht auf denselben Command",
+                command,
+            )
+            return CommandResult(
+                command=command,
+                success=False,
+                text="Das konnte ich gerade nicht eindeutig ausführen.",
+            )
+        final = self.execute(command, proposed)
+        if final.action_deferred:
+            # Darf nie passieren (eindeutige Form); kein zweiter Versuch.
+            logger.error("Aktion '%s' trotz eindeutiger Form zurueckgestellt", command)
+            return CommandResult(
+                command=command,
+                success=False,
+                text="Das konnte ich gerade nicht eindeutig ausführen.",
+            )
+        return final
 
     def suggest_command(self, text: str) -> str | None:
         """Did-you-mean Vorschlag wenn parse_command fehlgeschlagen ist.

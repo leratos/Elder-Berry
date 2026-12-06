@@ -26,6 +26,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: #1644 G-E3 (Doppelungsschutz): Kalender, die bei einem kuenftigen
+#: Mehrkalender-Lesen NICHT mitgelesen werden duerfen. ``contact_birthdays``
+#: ist der von Nextcloud aus den Kontakten erzeugte Kalender
+#: "Kontakt-Geburtstage" -- dieselben Geburtstage zeigt die Terminliste
+#: bereits aus dem ContactStore (``elder_berry.tools.birthdays``). Heute
+#: liest der Client nur EINEN Kalender ("Persönlich"/"Personal"), die
+#: Konstante greift also erst, wenn sich das aendert.
+EXCLUDED_CALENDAR_IDS = frozenset({"contact_birthdays"})
+
 
 class CalDAVCalendarClient:
     """CalDAV Calendar Client für Nextcloud.
@@ -147,13 +156,22 @@ class CalDAVCalendarClient:
         query: str,
         days: int = 30,
         max_results: int = 10,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> list[CalendarEvent]:
         """Sucht Termine per Volltextsuche (clientseitig).
 
+        #1644 T-E3: Jedes Wort der Query muss vorkommen (UND), nicht die
+        ganze Phrase am Stueck ("zahnarzt mutter" findet "Mutter: Zahnarzt").
+
         Args:
             query: Suchbegriff (durchsucht Titel, Beschreibung, Ort).
-            days: Zeitraum in Tagen ab jetzt.
+            days: Zeitraum in Tagen ab jetzt (nur ohne ``start``/``end``).
             max_results: Maximale Anzahl Ergebnisse.
+            start: Beginn des Zeitraums (timezone-aware, #1676 E2).
+                Ohne Angabe: jetzt.
+            end: Ende des Zeitraums (timezone-aware). Ohne Angabe:
+                ``start`` + ``days``.
 
         Returns:
             Liste passender CalendarEvents.
@@ -161,17 +179,17 @@ class CalDAVCalendarClient:
 
         def _op() -> list[CalendarEvent]:
             cal = self._get_calendar()
-            now = datetime.now(timezone.utc)
-            end = now + timedelta(days=days)
+            range_start = start or datetime.now(timezone.utc)
+            range_end = end or range_start + timedelta(days=days)
 
             results = cal.search(
-                start=now,
-                end=end,
+                start=range_start,
+                end=range_end,
                 event=True,
                 expand=True,
             )
 
-            query_lower = query.lower()
+            words = query.lower().split()
             events = []
             for item in results:
                 try:
@@ -185,7 +203,7 @@ class CalDAVCalendarClient:
                 if event.location:
                     searchable += " " + event.location.lower()
 
-                if query_lower in searchable:
+                if words and all(w in searchable for w in words):
                     events.append(event)
 
             events.sort(key=lambda e: e.start)

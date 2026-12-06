@@ -197,6 +197,9 @@ def test_stamm_wiring_unchanged(stamm_wiring):
         "fullscreen": True,
         "rotation": 180,
         "crossfade_scope": CrossfadeScope.FULL,
+        # Saleria V2 (#434/#436 auf main): ohne --rig-v2/--rig-arm aus.
+        "rig_v2": False,
+        "rig_arm": False,
     }
     assert by_name["Camera"][1] == {"resolution": (1920, 1080)}
     assert by_name["Turntable"][1] == {"step_delay_ms": 2.0}

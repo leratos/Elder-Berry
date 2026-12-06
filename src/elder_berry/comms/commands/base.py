@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from elder_berry.core.log_redaction import LogRedactor
+
 if TYPE_CHECKING:
     from elder_berry.actions.base import ActionController
     from elder_berry.actions.computer_use import ComputerUseController
@@ -52,6 +54,7 @@ if TYPE_CHECKING:
     )
     from elder_berry.tools.nearby_draft_store import NearbyDraftStore
     from elder_berry.tools.nearby_place_search import NearbyPlaceSearch
+    from elder_berry.tools.route_place_resolver import RoutePlaceResolver
     from elder_berry.tools.route_planner import RoutePlanner
     from elder_berry.tools.route_session_store import RouteSessionStore
     from elder_berry.tools.stirling_pdf import StirlingPDFClient
@@ -59,6 +62,57 @@ if TYPE_CHECKING:
     from elder_berry.tools.web_fetcher import WebFetcher
 
 logger = logging.getLogger(__name__)
+
+ResultKind = Literal["error", "needs_input", "not_found", "denied"]
+"""Art eines Command-Ergebnisses (#1644 R-E1).
+
+Nur fuer ``success=False`` relevant: ``error`` ist ein echter Fehler und
+loest wie bisher ein ERROR-Log (und damit den Matrix-Alarm) aus. Die
+uebrigen Werte sind erwartbare Nutzerfaelle und werden nur auf INFO
+geloggt:
+
+- ``needs_input``: Rueckfrage bzw. fehlender Parameter
+- ``not_found``: Suche ohne Treffer
+- ``denied``: bewusst abgelehnt (Policy)
+"""
+
+#: Fuellwoerter am Satzende, die der Router fuer die Erkennung entfernt
+#: ("termine woche bitte" -> "termine woche"). Lesende Handler duerfen sie
+#: per :func:`strip_filler_suffix` ebenfalls ignorieren; schreibende
+#: Handler (clip:, notiz:, ...) NICHT, sonst wird User-Content verstuemmelt
+#: (siehe remote_commands._strip_filler_prefix).
+FILLER_SUFFIXES: tuple[str, ...] = (
+    "bitte",
+    "mal",
+    "zeigen",
+    "anzeigen",
+    "ausgeben",
+    "checken",
+)
+
+FILLER_SUFFIX_RE = re.compile(
+    r"[,\s]*\b(?:" + "|".join(re.escape(s) for s in FILLER_SUFFIXES) + r")$",
+    re.IGNORECASE,
+)
+
+
+def strip_filler_suffix(text: str) -> str:
+    """Entfernt Satzzeichen und Suffix-Fuellwoerter am Ende (iterativ).
+
+    Nur fuer lesende Commands (z.B. Terminliste), siehe FILLER_SUFFIXES.
+    """
+    prev = None
+    current = text.strip().rstrip("?!.").strip()
+    while prev != current:
+        prev = current
+        current = FILLER_SUFFIX_RE.sub("", current).strip().rstrip("?!.").strip()
+    return current or text.strip()
+
+
+RESULT_KIND_ERROR: ResultKind = "error"
+RESULT_KIND_NEEDS_INPUT: ResultKind = "needs_input"
+RESULT_KIND_NOT_FOUND: ResultKind = "not_found"
+RESULT_KIND_DENIED: ResultKind = "denied"
 
 
 @dataclass
@@ -112,6 +166,27 @@ class CommandResult:
     """Phase 80: Listen-Typ fuer den ConversationListStore-Key
     (z.B. ``"search"``, ``"mail_inbox"``, ``"note_search"``). None wenn
     ``list_items`` ungesetzt ist."""
+
+    proposed_command: str | None = None
+    """#1661: Unverbindlicher Folge-Vorschlag als Command-String (z.B.
+    ``"mail suche Amazon"``). ``handle_remote_command`` legt ihn nach dem
+    Senden von ``text`` als ``PendingInitiative`` ab: eine kurze Bestaetigung
+    fuehrt ihn ueber den normalen Command-Pfad aus (nur Commands aus
+    ``SAFE_PROPOSABLE_COMMANDS``), jede andere Nachricht verwirft ihn.
+    Anders als ``pending_confirmation`` blockiert er nichts."""
+
+    action_deferred: bool = False
+    """#1689 E8: Der Command hat NICHTS ausgefuehrt, ``proposed_command`` IST
+    die eigentliche Aktion (in einer eindeutigen Form, die nie erneut
+    zurueckgestellt wird). Nur eine direkt getippte Nutzernachricht macht
+    daraus einen Vorschlag; LLM-, Sequenz- und Ketten-Pfade fuehren die
+    Aktion sofort aus (``RemoteCommandHandler.complete_deferred``)."""
+
+    kind: ResultKind = RESULT_KIND_ERROR
+    """#1644 R-E1: Art des Ergebnisses bei ``success=False``. Default
+    ``error`` (wie bisher: ERROR-Log + Matrix-Alarm). Rueckfragen,
+    leere Suchen und Policy-Ablehnungen setzen einen der anderen Werte
+    und werden dann nur auf INFO geloggt (siehe :data:`ResultKind`)."""
 
 
 @dataclass
@@ -255,7 +330,9 @@ def user_friendly_error(exc: Exception, context: str = "") -> str:
     """
     prefix = f"{context}: " if context else ""
     exc_type = type(exc).__name__
-    exc_str = str(exc)
+    # #1513: str(httpx.HTTPStatusError) enthaelt die volle URL inkl. API-Key
+    # (Google Directions/Geocoding) -- dieser Text geht als Antwort nach Matrix.
+    exc_str = LogRedactor.redact(str(exc))
 
     # --- Netzwerk / Verbindung ---
     if isinstance(exc, ConnectionError) or "ConnectionRefused" in exc_type:
@@ -302,7 +379,7 @@ def user_friendly_error(exc: Exception, context: str = "") -> str:
 
     # --- Dateisystem ---
     if isinstance(exc, FileNotFoundError):
-        return f"❌ {prefix}Datei nicht gefunden: {exc}"
+        return f"❌ {prefix}Datei nicht gefunden: {exc_str}"
 
     if isinstance(exc, PermissionError):
         return f"❌ {prefix}Keine Berechtigung für diese Datei/diesen Ordner."
@@ -312,7 +389,7 @@ def user_friendly_error(exc: Exception, context: str = "") -> str:
 
     # --- Daten / Parsing ---
     if isinstance(exc, (ValueError, KeyError)):
-        return f"❌ {prefix}Ungültige Daten: {exc}"
+        return f"❌ {prefix}Ungültige Daten: {exc_str}"
 
     # --- Fallback: kurze Beschreibung ohne Stacktrace ---
     short = exc_str if len(exc_str) <= 120 else exc_str[:117] + "..."
@@ -438,6 +515,9 @@ class HandlerContext:
     route_planner: RoutePlanner | None = None
     multi_stop_route_planner: GoogleMapsRoutePlanner | None = None
     route_session_store: RouteSessionStore | None = None
+    # #1556 E1: Ortsaufloesung freier Routenziele (Places searchText mit
+    # Bias um den Start). In start_saleria mit dem geteilten Geocoder gebaut.
+    route_place_resolver: RoutePlaceResolver | None = None
     # Phase 97 (Umkreissuche). Beide werden in start_saleria bei vorhandenem
     # google_maps_api_key gebaut; der NearbyIntentParser entsteht in der
     # Handler-Factory aus anthropic_client (wie RouteIntentParser).

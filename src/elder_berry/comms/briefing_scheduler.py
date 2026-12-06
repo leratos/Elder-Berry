@@ -27,9 +27,11 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Callable
 
+from elder_berry.tools.birthdays import days_until_birthday, format_birthday_entry
+
 if TYPE_CHECKING:
     from elder_berry.tools.carddav_sync import CardDAVSyncClient
-    from elder_berry.tools.contact_store import Contact, ContactStore
+    from elder_berry.tools.contact_store import ContactStore
     from elder_berry.tools.email_client import IMAPEmailClient
     from elder_berry.tools.google_calendar import GoogleCalendarClient
     from elder_berry.tools.reminder_store import ReminderStore
@@ -259,18 +261,18 @@ class BriefingScheduler:
             if today_contacts:
                 lines.append("🎂 Geburtstage heute:")
                 for c in today_contacts:
-                    lines.append(f"  {self._format_birthday_entry(c, now)}")
+                    lines.append(f"  {format_birthday_entry(c, now.date())}")
             if tomorrow_contacts:
                 lines.append("🎂 Geburtstage morgen:")
                 for c in tomorrow_contacts:
-                    lines.append(f"  {self._format_birthday_entry(c, now)}")
+                    lines.append(f"  {format_birthday_entry(c, now.date())}")
             if week_contacts:
                 lines.append("🎂 Geburtstage diese Woche:")
                 for c in week_contacts:
-                    days_until = self._days_until_birthday(c, now.date())
+                    days_until = days_until_birthday(c, now.date())
                     suffix = f" (in {days_until} Tagen)" if days_until else ""
                     lines.append(
-                        f"  {self._format_birthday_entry(c, now)}{suffix}",
+                        f"  {format_birthday_entry(c, now.date())}{suffix}",
                     )
 
             return ["\n".join(lines)] if lines else []
@@ -332,37 +334,6 @@ class BriefingScheduler:
                 )
         except Exception as e:
             logger.debug("Auto-Sync vor Briefing fehlgeschlagen: %s", e)
-
-    @staticmethod
-    def _format_birthday_entry(contact: Contact, now: datetime) -> str:
-        """Formatiert einen Geburtstags-Eintrag mit Alter und Gruppe."""
-        parts = [contact.name]
-        if contact.birthday and not contact.birthday.startswith("0000"):
-            try:
-                birth_year = int(contact.birthday[:4])
-                age = now.year - birth_year
-                parts.append(f"(wird {age})")
-            except (ValueError, IndexError):
-                pass
-        if contact.categories:
-            cats = contact.get_categories_list()
-            if cats:
-                parts.append(f"[{cats[0]}]")
-        return " ".join(parts)
-
-    @staticmethod
-    def _days_until_birthday(contact: Contact, today: date) -> int:
-        """Tage bis zum nächsten Geburtstag."""
-        if not contact.birthday:
-            return 0
-        mm_dd = contact.birthday[-5:]
-        try:
-            bday_this_year = date.fromisoformat(f"{today.year}-{mm_dd}")
-            if bday_this_year < today:
-                bday_this_year = bday_this_year.replace(year=today.year + 1)
-            return (bday_this_year - today).days
-        except ValueError:
-            return 0
 
     @staticmethod
     def _days_until_date(date_str: str, today: date) -> int:

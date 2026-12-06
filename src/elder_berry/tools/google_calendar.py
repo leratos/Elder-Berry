@@ -202,13 +202,19 @@ class GoogleCalendarClient:
         query: str,
         days: int = 30,
         max_results: int = 10,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> list[CalendarEvent]:
         """Sucht Termine per Volltextsuche.
 
         Args:
             query: Suchbegriff (durchsucht Titel, Beschreibung, Ort).
-            days: Zeitraum in Tagen ab jetzt.
+            days: Zeitraum in Tagen ab jetzt (nur ohne ``start``/``end``).
             max_results: Maximale Anzahl Ergebnisse.
+            start: Beginn des Zeitraums (timezone-aware, #1676 E2).
+                Ohne Angabe: jetzt.
+            end: Ende des Zeitraums (timezone-aware). Ohne Angabe:
+                ``start`` + ``days``.
 
         Returns:
             Liste passender CalendarEvents.
@@ -216,9 +222,10 @@ class GoogleCalendarClient:
 
         def _op() -> list[CalendarEvent]:
             service = self._get_service()
-            now = datetime.now(timezone.utc)
-            time_min = now.isoformat()
-            time_max = (now + timedelta(days=days)).isoformat()
+            range_start = start or datetime.now(timezone.utc)
+            range_end = end or range_start + timedelta(days=days)
+            time_min = range_start.isoformat()
+            time_max = range_end.isoformat()
 
             result = (
                 service.events()

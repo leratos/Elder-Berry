@@ -1358,6 +1358,15 @@ class TestCmdHilfe:
         # Andere Kategorien sollen nicht enthalten sein
         assert "pdf ocr" not in result.text.lower()
 
+    def test_hilfe_kalender_lists_new_forms(self):
+        """PR #429 Codex P1: neue Formen (#1676/#1684/#1689) in der Hilfe."""
+        handler = RemoteCommandHandler()
+        text = handler.execute("hilfe:kalender", "hilfe kalender").text or ""
+        assert "termin eintragen:" in text
+        assert "termine nächste woche" in text
+        assert "termine mit <Name>" in text
+        assert "am wochenende" in text
+
     def test_hilfe_unknown_category(self):
         handler = RemoteCommandHandler()
         result = handler.execute("hilfe:?quatsch", "hilfe quatsch")
@@ -1603,7 +1612,7 @@ class TestCalendarCommands:
 
     def test_execute_termine_today(self):
         mock_cal = MagicMock()
-        mock_cal.get_today.return_value = []
+        mock_cal.get_events_range.return_value = []
         mock_cal.format_events.return_value = "Keine Termine."
 
         handler = RemoteCommandHandler(calendar=mock_cal)
@@ -1611,7 +1620,7 @@ class TestCalendarCommands:
 
         assert result.success is True
         assert "heute" in result.text.lower()
-        mock_cal.get_today.assert_called_once()
+        mock_cal.get_events_range.assert_called_once()
 
     def test_execute_termine_morgen(self):
         mock_cal = MagicMock()
@@ -1698,7 +1707,10 @@ class TestCalendarCommands:
         call_kwargs = mock_cal.create_event.call_args.kwargs
         assert call_kwargs["start"].month == 3
         assert call_kwargs["start"].day == 30
-        assert call_kwargs["start"].year == date.today().year
+        # #1735 D1: TT.MM ohne Jahr = naechstes Vorkommen (wie die Suche)
+        today = date.today()
+        expected = today.year if date(today.year, 3, 30) >= today else today.year + 1
+        assert call_kwargs["start"].year == expected
 
     def test_execute_termin_create_invalid_date(self):
         mock_cal = MagicMock()
@@ -1868,7 +1880,7 @@ class TestTerminDeleteCommand:
 
         mock_cal = MagicMock()
         events = self._make_events(2)
-        mock_cal.get_today.return_value = events
+        mock_cal.get_events_range.return_value = events
         mock_cal.format_events.return_value = "2 Termine"
 
         handler = RemoteCommandHandler(calendar=mock_cal)
@@ -2920,11 +2932,46 @@ class TestWebSearchParseCommand:
 
     def test_such_mal_recognized(self):
         handler = RemoteCommandHandler()
-        assert handler.parse_command("such mal Rezept") == "web_search"
+        assert handler.parse_command("such mal Python Tutorial") == "web_search"
 
     def test_keyword_such_mir(self):
         handler = RemoteCommandHandler()
-        assert handler.parse_command("such mir bitte ein gutes Rezept") == "web_search"
+        assert (
+            handler.parse_command("such mir bitte ein gutes Tutorial") == "web_search"
+        )
+
+    # #1589 R1 (Entscheidung Lera 2026-12-03): Allgemeine Rezept-
+    # Formulierungen ohne explizite Websuche gehen ins KOCHBUCH. Frueher
+    # legten die beiden Tests oben mit "Rezept" web_search fest -- das lief
+    # ohne ctx, also ohne Rezept-Handler, und bildete die Produktion nicht
+    # ab (#1583 F5). Deshalb hier mit einem ctx, der den Rezept-Handler laedt.
+    @staticmethod
+    def _handler_with_recipe() -> RemoteCommandHandler:
+        from elder_berry.comms.commands.base import HandlerContext
+
+        handler = RemoteCommandHandler(
+            ctx=HandlerContext(secret_store=MagicMock(), search_client=MagicMock())
+        )
+        assert handler.get_handler("recipe") is not None
+        return handler
+
+    def test_such_mal_rezept_goes_to_cookbook(self):
+        handler = self._handler_with_recipe()
+        assert handler.parse_command("such mal Rezept") == "recipe_lookup"
+
+    def test_such_mir_gutes_rezept_goes_to_cookbook(self):
+        handler = self._handler_with_recipe()
+        assert (
+            handler.parse_command("such mir bitte ein gutes Rezept") == "recipe_lookup"
+        )
+
+    def test_explicit_web_recipe_stays_web_search(self):
+        handler = self._handler_with_recipe()
+        assert handler.parse_command("google Lasagne Rezept") == "web_search"
+        assert (
+            handler.parse_command("suche im internet nach Lasagne Rezept")
+            == "web_search"
+        )
 
     def test_keyword_google_mal(self):
         handler = RemoteCommandHandler()

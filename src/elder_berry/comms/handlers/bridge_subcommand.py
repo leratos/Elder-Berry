@@ -63,6 +63,17 @@ class SubCommandMixin(BridgeHandlerBase):
                 ),
                 timeout=60.0,
             )
+            if result.action_deferred is True:
+                # #1689 E8: in Sequenzen keine Rueckfrage, sofort ausfuehren
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        self._remote_commands.complete_deferred,
+                        parsed_cmd,
+                        result,
+                    ),
+                    timeout=60.0,
+                )
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 "action_sequence step %d ('%s') fehlgeschlagen: %s",
@@ -144,6 +155,17 @@ class SubCommandMixin(BridgeHandlerBase):
                     ),
                     timeout=60.0,
                 )
+                if result.action_deferred is True:
+                    # #1689 E8: LLM-Multi-Line -> sofort ausfuehren
+                    result = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            None,
+                            self._remote_commands.complete_deferred,
+                            parsed_cmd,
+                            result,
+                        ),
+                        timeout=60.0,
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "Multi-Line-Command '%s' fehlgeschlagen: %s",

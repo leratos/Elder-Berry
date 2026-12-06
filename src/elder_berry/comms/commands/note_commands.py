@@ -85,6 +85,19 @@ NOTE_SEARCH_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# #1589 E3 (R2): Suchverb vorne -- "suche notiz zu Heizung",
+# "finde meine notizen ueber Urlaub", "such mal die notiz von gestern",
+# "suche notizen für Urlaub" (fuer/für ergaenzt nach Codex-Review PR #425).
+# Als pattern_search (70); die Praeposition ist Pflicht, damit
+# "suche notizbuch app" o.ae. nicht hier landet.
+NOTE_SEARCH_NL_PATTERN = re.compile(
+    r"^(?:bitte\s+)?(?:such(?:e)?|finde?)\s+"
+    r"(?:(?:mal|mir|bitte)\s+)*"
+    r"(?:(?:die|der|den|meine|meinen)\s+)?"
+    r"notiz(?:en)?\s+(?:zu|zum|zur|ueber|über|mit|von|fuer|für)\s+(.+)$",
+    re.IGNORECASE,
+)
+
 # "notizen liste" / "notizen liste Einkauf"
 NOTE_LIST_PATTERN = re.compile(
     r"^(?:bitte\s+)?notize?n?\s+liste(?:\s+(?P<category>[\wÄÖÜäöüß\-]+))?\s*$",
@@ -194,6 +207,8 @@ class NoteCommandHandler(CommandHandler):
             (NOTE_LIST_PATTERN, "note_list", False, False),
             (NOTE_DELETE_PATTERN, "note_delete", False, False),
             (NOTE_SEARCH_PATTERN, "note_search", False, False),
+            # #1589 E3: "suche notiz zu X" als pattern_search (70).
+            (NOTE_SEARCH_NL_PATTERN, "note_search", False, True),
             (NOTE_DELETE_FACT_PATTERN, "note_delete_fact", False, False),
             (NOTE_ADD_PATTERN, "note_add", False, False),
             (NOTE_GET_FACT_PATTERN, "note_get_fact", False, False),
@@ -207,7 +222,7 @@ class NoteCommandHandler(CommandHandler):
             "vergiss <schlüssel>: Fakt löschen",
             "notiz: <text> / notiz <Kategorie>: <text>: Notiz speichern",
             "notizen / notizen liste <Kategorie>: Notizen anzeigen",
-            "notizen suche <begriff>: Notizen durchsuchen",
+            "notizen suche <begriff>: Notizen durchsuchen (auch 'suche notiz zu <begriff>')",
             "notizen kategorien: Kategorien-Übersicht",
             "notiz löschen #<id>: Notiz löschen",
         ]
@@ -395,6 +410,7 @@ class NoteCommandHandler(CommandHandler):
                     "Text fehlt. Beispiel: notiz: Vermieter heißt Müller "
                     "oder notiz Einkauf: Milch kaufen"
                 ),
+                kind="needs_input",
             )
 
         content = match.group("content").strip()
@@ -425,10 +441,13 @@ class NoteCommandHandler(CommandHandler):
 
         match = NOTE_SEARCH_PATTERN.match(raw_text.strip())
         if not match:
+            match = NOTE_SEARCH_NL_PATTERN.match(raw_text.strip())
+        if not match:
             return CommandResult(
                 command="note_search",
                 success=False,
                 text="Suchbegriff fehlt. Beispiel: notizen suche Vermieter",
+                kind="needs_input",
             )
 
         query = match.group(1).strip()
@@ -442,6 +461,7 @@ class NoteCommandHandler(CommandHandler):
                 command="note_search",
                 success=True,
                 text=f"Keine Notizen gefunden für: '{query}'",
+                kind="not_found",
             )
 
         lines = [f"🔍 **{len(results)} Treffer** für '{query}':"]
@@ -581,6 +601,7 @@ Notizen (Nextcloud Notes):
   notizen                             -- Alle Notizen anzeigen (max 20)
   notizen liste <Kategorie>           -- Notizen einer Kategorie
   notizen suche <Begriff>             -- Notizen durchsuchen
+  suche notiz zu <Begriff>            -- ebenso
   notizen kategorien                  -- Kategorien-Uebersicht
   notiz loeschen #<id>                -- Notiz per ID loeschen
   Tipp: Hashtags (#dringend) direkt in den Text -- per Suche auffindbar."""

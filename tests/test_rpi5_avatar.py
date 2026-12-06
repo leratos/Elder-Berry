@@ -708,3 +708,196 @@ class TestIdleBlinkForwarding:
             assert controller.current_idle_blink.called
             update_calls = renderer.update.call_args_list
             assert any(c.kwargs.get("idle_blink") is overrides for c in update_calls)
+
+
+# ---------------------------------------------------------------------------
+# M3-Opt-in: V2-Kopf-Rig (elder-berry#1657)
+# ---------------------------------------------------------------------------
+
+
+class TestRigOptIn:
+    def test_default_uses_layered_renderer(self, layered_assets):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+            patch(
+                "elder_berry.avatar.avatar_config_loader.configured_renderer",
+                return_value="legacy",
+            ),
+        ):
+            avatar = RPi5AvatarDisplay(fullscreen=False, assets_dir=layered_assets)
+            assert avatar._create_renderer() is MockR.return_value
+        MockRig.assert_not_called()
+
+    def test_rig_v2_uses_rig_renderer(self, layered_assets):
+        from elder_berry.avatar.layered_renderer import CrossfadeScope
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False,
+                assets_dir=layered_assets,
+                crossfade_scope=CrossfadeScope.MOUTH_ONLY,
+                rig_v2=True,
+            )
+            assert avatar._create_renderer() is MockRig.return_value
+        MockR.assert_not_called()
+        MockRig.assert_called_once_with(
+            assets_dir=layered_assets,
+            crossfade_scope=CrossfadeScope.MOUTH_ONLY,
+            arm=False,
+        )
+
+    def test_rig_arm_uses_rig_renderer_with_arm(self, layered_assets):
+        """``--rig-arm`` erzwingt V2 mit beweglichen Armen (#1732)."""
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False, assets_dir=layered_assets, rig_arm=True
+            )
+            assert avatar._create_renderer() is MockRig.return_value
+        MockR.assert_not_called()
+        assert MockRig.call_args.kwargs["arm"] is True
+
+
+class TestGestureTrigger:
+    """``trigger_gesture`` merkt die Geste für den Render-Thread vor (#1732)."""
+
+    def test_without_arm_not_accepted(self):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        avatar = RPi5AvatarDisplay(fullscreen=False)
+        assert avatar.trigger_gesture("wave") is False
+        assert avatar._pending_gestures == []
+
+    def test_with_arm_queued(self):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        avatar = RPi5AvatarDisplay(fullscreen=False, rig_arm=True)
+        assert avatar.trigger_gesture("wave") is True
+        assert avatar.trigger_gesture("wave_left") is True
+        # Kurz nacheinander: keine Geste geht verloren (#1740).
+        assert avatar._pending_gestures == ["wave", "wave_left"]
+
+    def test_render_loop_forwards_gesture_once(self, mock_pygame):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        avatar = RPi5AvatarDisplay(fullscreen=False, rig_arm=True)
+        renderer = MagicMock()
+        calls = {"n": 0}
+
+        def running() -> bool:
+            calls["n"] += 1
+            return calls["n"] <= 2
+
+        renderer.is_running.side_effect = running
+        avatar.trigger_gesture("wave")
+        avatar.trigger_gesture("wave_left")
+        with (
+            patch.object(avatar, "_create_renderer", return_value=renderer),
+            patch("elder_berry.robot.rpi5_avatar.build_controller"),
+        ):
+            avatar._render_loop()
+        assert [c.args for c in renderer.start_gesture.call_args_list] == [
+            ("wave",),
+            ("wave_left",),
+        ]
+        assert avatar._pending_gestures == []
+
+
+class TestIdleBrowsWiring:
+    """Die Brauen-Pose je Idle-Aktion erreicht die IdleBehaviorPolicy (#1696)."""
+
+    def test_idle_actions_get_brows_from_renderer(self, mock_pygame, layered_assets):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.AvatarController") as MockCtrl,
+            patch("elder_berry.robot.rpi5_avatar.IdleBehaviorPolicy") as MockPolicy,
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+        ):
+            controller = MagicMock()
+            controller.current_transition.return_value = _no_transition()
+            controller.current_idle_blink.return_value = IdleBlinkOverrides()
+            MockCtrl.return_value = controller
+            renderer = MagicMock()
+            renderer.is_running.return_value = True
+            renderer.idle_actions = [
+                ("brow_raise", None, None, None),
+                ("soft_close", "eye_left_close", "eye_right_close", None),
+            ]
+            renderer.idle_action_brows = {"brow_raise": "brow_raise"}
+            MockR.return_value = renderer
+
+            avatar = RPi5AvatarDisplay(fullscreen=False, assets_dir=layered_assets)
+            avatar.start()
+            time.sleep(0.2)
+            avatar.stop()
+
+        actions = MockPolicy.call_args.kwargs["idle_actions"]
+        assert [(a.name, a.brows) for a in actions] == [
+            ("brow_raise", "brow_raise"),
+            ("soft_close", None),
+        ]
+
+
+class TestRendererFromConfig:
+    """``renderer: v2`` in der Avatar-Config aktiviert das Rig (#1704)."""
+
+    @pytest.mark.parametrize(
+        ("flag", "configured", "expect_rig"),
+        [
+            (False, "legacy", False),
+            (False, "v2", True),
+            (True, "legacy", True),
+            (True, "v2", True),
+        ],
+    )
+    def test_selection(self, layered_assets, flag, configured, expect_rig):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+            patch(
+                "elder_berry.avatar.avatar_config_loader.configured_renderer",
+                return_value=configured,
+            ),
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False, assets_dir=layered_assets, rig_v2=flag
+            )
+            renderer = avatar._create_renderer()
+        if expect_rig:
+            assert renderer is MockRig.return_value
+            MockR.assert_not_called()
+        else:
+            assert renderer is MockR.return_value
+            MockRig.assert_not_called()
+
+
+def test_renderer_selection_uses_assets_dir(layered_assets):
+    """Die Auswahl liest die Config des Asset-Packs (#1704, Codex P2)."""
+    from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+    with (
+        patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer"),
+        patch("elder_berry.avatar.rig_renderer.RigRenderer"),
+        patch(
+            "elder_berry.avatar.avatar_config_loader.configured_renderer",
+            return_value="legacy",
+        ) as configured,
+    ):
+        RPi5AvatarDisplay(
+            fullscreen=False, assets_dir=layered_assets
+        )._create_renderer()
+    configured.assert_called_once_with(layered_assets)

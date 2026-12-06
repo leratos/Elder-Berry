@@ -284,6 +284,41 @@ class TestSearchEvents:
         results = client.search_events("yoga")
         assert len(results) == 1
 
+    def test_search_events_words_and_not_phrase(self):
+        """#1644 T-E3: jedes Wort muss vorkommen, nicht die Phrase am Stueck."""
+        client, cal = _client_with_calendar()
+        cal.search.return_value = [
+            _make_caldav_event(_make_ical(summary="Mutter: Zahnarzt", uid="m1")),
+            _make_caldav_event(_make_ical(summary="Zahnarzt", uid="z1")),
+        ]
+        results = client.search_events("zahnarzt mutter")
+        assert [r.summary for r in results] == ["Mutter: Zahnarzt"]
+
+    def test_search_events_empty_query_finds_nothing(self):
+        client, cal = _client_with_calendar()
+        cal.search.return_value = [
+            _make_caldav_event(_make_ical(summary="Meeting", uid="m1")),
+        ]
+        assert client.search_events("   ") == []
+
+    def test_search_events_uses_given_range(self):
+        """#1676 E2: optionaler Zeitraum statt jetzt+days."""
+        client, cal = _client_with_calendar()
+        cal.search.return_value = []
+        start = datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc)
+        end = start + timedelta(days=1)
+        client.search_events("lisa", start=start, end=end)
+        kwargs = cal.search.call_args.kwargs
+        assert (kwargs["start"], kwargs["end"]) == (start, end)
+
+    def test_search_events_default_window_unchanged(self):
+        client, cal = _client_with_calendar()
+        cal.search.return_value = []
+        client.search_events("lisa", days=90)
+        kwargs = cal.search.call_args.kwargs
+        assert kwargs["end"] - kwargs["start"] == timedelta(days=90)
+        assert abs(kwargs["start"] - datetime.now(timezone.utc)) < timedelta(minutes=1)
+
 
 # ── Event erstellen ──────────────────────────────────────────────────
 

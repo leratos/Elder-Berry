@@ -37,7 +37,10 @@ from elder_berry.comms.handlers.bridge_llmflow import LlmFlowMixin
 from elder_berry.comms.handlers.bridge_picks import PickDispatchMixin
 from elder_berry.comms.handlers.bridge_subcommand import SubCommandMixin
 from elder_berry.comms.pending_confirmation import PendingAction
-from elder_berry.comms.pending_initiative import PendingInitiativeStore
+from elder_berry.comms.pending_initiative import (
+    PendingInitiative,
+    PendingInitiativeStore,
+)
 
 if TYPE_CHECKING:
     from elder_berry.comms.audio_pipeline import AudioPipeline
@@ -59,6 +62,14 @@ if TYPE_CHECKING:
     from elder_berry.comms.commands.base import CommandResult
 
 logger = logging.getLogger(__name__)
+
+#: #1589 E5: Sichtbare Meldung, wenn ein vom LLM ausgeloester Command
+#: fallthrough liefert und der Rekursions-Guard den zweiten LLM-Lauf
+#: verhindert. Bewusst ohne Nutzertext/Command-Namen.
+LLM_COMMAND_FALLTHROUGH_NOTICE = (
+    "Das konnte ich gerade nicht direkt ausführen. "
+    "Magst du es noch einmal etwas anders formulieren?"
+)
 
 
 class BridgeMessageHandler(
@@ -179,14 +190,35 @@ class BridgeMessageHandler(
                 timeout=timeout,
             )
 
+            # #1689 E8: Zurueckgestellte Aktion (z.B. mehrdeutiges Termin-
+            # Anlegen) ist nur fuer direkt getippte Nachrichten ein Vorschlag.
+            # LLM-initiiert bzw. bestaetigte Initiative: sofort ausfuehren.
+            if result.action_deferred is True and msg.sender in self._in_llm_command:
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        self._remote_commands.complete_deferred,
+                        command,
+                        result,
+                    ),
+                    timeout=timeout,
+                )
+
             # Fallthrough: Command erkannt aber nichts gefunden → LLM
             # ABER: nicht wenn wir bereits aus einem LLM-initiierten Command
             # kommen (verhindert Endlosrekursion LLM→Command→fallthrough→LLM)
             if result.fallthrough:
                 if msg.sender in self._in_llm_command:
+                    # #1589 E5: Guard bleibt (keine Rekursion), aber nicht
+                    # mehr still -- sonst sieht der Nutzer nur die
+                    # angekuendigte LLM-Antwort ohne Ergebnis (#1583 F4c).
                     logger.warning(
-                        "Fallthrough '%s' blockiert (LLM-initiiert, Rekursions-Guard)",
+                        "Fallthrough '%s' blockiert (LLM-initiiert, "
+                        "Rekursions-Guard) -- Hinweis an Nutzer gesendet",
                         command,
+                    )
+                    await self._channel.send_text(
+                        msg.room_id, LLM_COMMAND_FALLTHROUGH_NOTICE
                     )
                     return
                 logger.debug("Command '%s' fallthrough → LLM", command)
@@ -252,6 +284,18 @@ class BridgeMessageHandler(
             if result.text:
                 await self._channel.send_text(msg.room_id, result.text)
 
+            # #1661: Unverbindlicher Folge-Vorschlag des Commands -> Phase-89-
+            # Initiative (nicht blockierend; Ausfuehrung/Allowlist im
+            # Bridge-Intercept, siehe bridge._execute_confirmed_initiative).
+            if result.proposed_command:
+                self._pending_initiative.set(
+                    msg.sender,
+                    PendingInitiative(
+                        proposed_command=result.proposed_command,
+                        question=result.text or "",
+                    ),
+                )
+
             # Command-Ergebnis in Chat-History speichern
             if result.success and result.text:
                 history_content = result.history_text or result.text
@@ -259,8 +303,18 @@ class BridgeMessageHandler(
                 self._chat_history.add(msg.sender, "assistant", history_content)
 
             # Fehlgeschlagene Commands loggen (nicht bei Fallthrough –
-            # das ist kein Fehler, sondern bewusste Delegation ans LLM)
-            if not result.success and not result.fallthrough:
+            # das ist kein Fehler, sondern bewusste Delegation ans LLM).
+            # #1644 R-E2: Nur echte Fehler (kind="error") auf ERROR und damit
+            # in den Matrix-Alarm. Rueckfragen, leere Suchen und Ablehnungen
+            # sind erwartbar -> INFO ohne Nutzertext.
+            if not result.success and not result.fallthrough and result.kind != "error":
+                logger.info(
+                    "Command '%s' ohne Ergebnis (%s)",
+                    command,
+                    result.kind,
+                    extra={"sender": msg.sender, "handler": f"command:{command}"},
+                )
+            elif not result.success and not result.fallthrough:
                 logger.error(
                     "Command '%s' fehlgeschlagen: %s",
                     command,
@@ -428,6 +482,11 @@ class BridgeMessageHandler(
         # (default_user_id), wird die Freitext-Antwort ("zu Fuss"/"Leipzig")
         # als fehlendes Feld gedeutet -- VOR dem LLM (Early-Intercept).
         if await self._maybe_continue_nearby_draft(msg):
+            return
+        # #1355 E3/E4: nackte Zahl / "Treffer N" / "#N" deterministisch auf
+        # die juengste aktive Liste bzw. den Mail-UID-Pfad -- kein LLM-Raten
+        # des list_type (Live-Befund #1515: route_poi_pick als nearby geraten).
+        if await self._maybe_dispatch_list_index(msg):
             return
 
         tmp_wav: Path | None = None

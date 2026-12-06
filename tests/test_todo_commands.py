@@ -663,3 +663,16 @@ class TestCmdFilterDueDate:
         r = handler.execute("todo_filter", "todos diese woche")
         assert r.success
         assert "Keine Aufgaben fällig diese Woche" in r.text
+
+
+# ── #1644 R-E3: Ergebnisstatus statt Fehleralarm ──
+
+
+@pytest.mark.parametrize("text", ["todo"])
+def test_todo_add_missing_text_is_needs_input(
+    handler: TodoCommandHandler, text: str
+) -> None:
+    result = handler.execute("todo_add", text)
+    assert result.success is False
+    assert "Text fehlt" in (result.text or "")
+    assert result.kind == "needs_input"

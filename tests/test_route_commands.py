@@ -9,6 +9,7 @@ import pytest
 
 from elder_berry.comms.commands.route_commands import (
     ROUTE_FROM_TO_PATTERN,
+    ROUTE_FROM_TO_ROUTEWORD_PATTERN,
     ROUTE_PLAN_PATTERN,
     RouteCommandHandler,
     parse_arrival_time,
@@ -129,6 +130,63 @@ class TestPatterns:
         assert m is not None
         assert m.group(1).strip() == "lisa"
 
+    # #1589 E4: zum/zur, verblos am Satzanfang, "fahr (mich)" (R3)
+    @pytest.mark.parametrize(
+        "text,dest",
+        [
+            ("Route zum Glashaus", "Glashaus"),
+            ("Route zur Karl-Tauchnitz-Straße 26", "Karl-Tauchnitz-Straße 26"),
+            ("Route nach Berlin", "Berlin"),
+            ("die Route zum Glashaus", "Glashaus"),
+            ("Fahrt zur Arbeit", "Arbeit"),
+            ("Navigation zum Bahnhof", "Bahnhof"),
+            ("navigiere zum Glashaus", "Glashaus"),
+            ("wie komme ich zur Arbeit", "Arbeit"),
+            ("wie fahre ich zum Bahnhof", "Bahnhof"),
+            ("plane route zum Glashaus", "Glashaus"),
+            ("fahr mich zum Bahnhof", "Bahnhof"),
+            ("fahr zum Bahnhof", "Bahnhof"),
+            ("fahre mich nach Leipzig", "Leipzig"),
+        ],
+    )
+    def test_route_plan_new_forms(self, text: str, dest: str) -> None:
+        m = ROUTE_PLAN_PATTERN.search(text)
+        assert m is not None
+        assert m.group(1).strip() == dest
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # "weg" bewusst nicht im verblosen Zweig
+            "was ist der weg zum erfolg",
+            "weg zum erfolg",
+            # verbloser Zweig nur am Satzanfang
+            "erinnere mich an die route zum bahnhof",
+            "verschiebe termin von 10 zur besprechung",
+        ],
+    )
+    def test_route_plan_no_match(self, text: str) -> None:
+        assert ROUTE_PLAN_PATTERN.search(text) is None
+
+    def test_from_to_routeword_extracts_names(self) -> None:
+        m = ROUTE_FROM_TO_ROUTEWORD_PATTERN.search("Route von Lisa zum Glashaus")
+        assert m is not None
+        assert m.group(1).strip() == "Lisa"
+        assert m.group(2).strip() == "Glashaus"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # zum/zur ohne Routenwort -> keine Route (#1583 F6)
+            "verschiebe termin von 10 zur besprechung",
+            "notiz: von montag zum dienstag umziehen",
+            "mail von lisa zum geburtstag",
+        ],
+    )
+    def test_from_to_routeword_requires_route_word(self, text: str) -> None:
+        assert ROUTE_FROM_TO_ROUTEWORD_PATTERN.search(text) is None
+        assert ROUTE_FROM_TO_PATTERN.search(text) is None
+
 
 # ---------------------------------------------------------------------------
 # parse_arrival_time
@@ -185,6 +243,38 @@ class TestParseArrivalTime:
 
 
 class TestExecute:
+    # #1589 E4: Der Re-Parse in _cmd_route_plan versteht die neuen Formen
+    # (vorher fallthrough -> LLM, #1583 F1/F4).
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Route zum Glashaus",
+            "wie komme ich zur Arbeit",
+            "fahr mich zum Bahnhof",
+            "Route nach Berlin",
+        ],
+    )
+    def test_route_plan_new_forms_no_fallthrough(
+        self,
+        handler: RouteCommandHandler,
+        route_planner: MagicMock,
+        text: str,
+    ) -> None:
+        result = handler.execute("route_plan", text)
+        assert result.fallthrough is False
+        assert result.success
+        route_planner.get_route.assert_called_once()
+
+    def test_route_from_to_with_zum(
+        self,
+        handler: RouteCommandHandler,
+        route_planner: MagicMock,
+    ) -> None:
+        result = handler.execute("route_from_to", "Route von Lisa zum Glashaus")
+        assert result.fallthrough is False
+        assert result.success
+        route_planner.get_route.assert_called_once()
+
     def test_plan_route_to_contact(
         self,
         handler: RouteCommandHandler,

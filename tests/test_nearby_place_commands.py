@@ -502,3 +502,17 @@ class TestCoverageBranches:
         h = _handler(_FakeParser(draft=draft), _FakeSearch(candidates=[closed]))
         res = h.execute("nearby_place", _NEARBY_TEXT)
         assert "geschlossen" in (res.text or "")
+
+
+class TestListPrompt:
+    """#1560 E5: Liste bietet die Auswahl per Nummer oder Name an."""
+
+    def test_list_offers_number_or_name(self) -> None:
+        search = _FakeSearch(candidates=[_cand("Bar A", "a"), _cand("Bar B", "b", 800)])
+        res = _handler(_FakeParser(draft=_draft()), search).execute(
+            "nearby_place", _NEARBY_TEXT,
+        )
+        assert res.list_type == "nearby_place_pick"
+        text = res.text or ""
+        assert "Welchen nehmen? Nummer oder Name." in text
+        assert "Treffer 1" not in text

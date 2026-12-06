@@ -125,7 +125,8 @@ Konsequenzen, die bei Änderungen an Tool-Clients zu beachten sind:
 |---|---|---|
 | `Assistant` | `core.assistant` | Orchestrator: LLM → Aktion → TTS → Avatar → Memory |
 | `LLMRouter` | `llm.router` | Anthropic (primär) → Ollama (Fallback) |
-| `AnthropicClient` | `llm.anthropic_client` | Claude Sonnet 4.6, primäres LLM-Backend |
+| `AnthropicClient` | `llm.anthropic_client` | Claude (Modell per `ANTHROPIC_MODEL`), primäres LLM-Backend |
+| — | `llm.anthropic_model` | Zentrale Anthropic-Modellauflösung, Default und Computer-Use-Pin |
 | `SecretStore` | `core.secret_store` | Fernet-verschlüsselter Credential-Speicher |
 | `AudioRouter` | `core.audio_router` | Thread-safe Audio-Routing (matrix_only / matrix_and_local) |
 | `TTSRouter` | `core.tts_router` | ElevenLabs (primär) → CoquiTTS → WindowsTTS (Notfall) |
@@ -216,6 +217,56 @@ Konsequenzen, die bei Änderungen an Tool-Clients zu beachten sind:
 | `ProposalsAPI` | `web.proposals_api` | Dashboard-API für Plugin-Vorschläge (Phase 78) |
 | `PluginsAPI` | `web.plugins_api` | Dashboard-API für Plugin-Inspector (Phase 77.5) |
 | `WebFetcher` | `tools.web_fetcher` | SSRF-Schutz (private/loopback/metadata-IPs geblockt), 5 MB Stream-Cap (Phase 65 + 70 H3) |
+
+### LLM-Modellwahl (Anthropic)
+
+Alle Anthropic-Aufrufe (`AnthropicClient`: Chat via `LLMRouter`,
+`tool_call`, `describe_image`, DocumentClassifier; `ClaudeAgent`;
+Setup-Wizard-Verbindungstest) lösen ihr Modell zentral in
+`llm/anthropic_model.py` auf:
+
+1. explizites `model`-Argument
+2. Umgebungsvariable `ANTHROPIC_MODEL`
+3. `DEFAULT_ANTHROPIC_MODEL` (derzeit `claude-sonnet-5-5`)
+
+Beim Start steht im Log einmal je Kombination
+`Anthropic-Modell: <name> (Quelle: argument|env|default)`.
+
+**Computer-Use ist gepinnt** auf `COMPUTER_USE_MODEL` (`claude-sonnet-4-6`),
+unabhängig von `ANTHROPIC_MODEL`: Die 5.x-Modelle lehnen den Tooltyp
+`computer_20251124` ab. Die Migration auf `computer_toolset_20260801` ist
+Etappe E4 (Journal elder-berry#1505).
+
+Vorgesehen sind die 5.x-Modelle (z.B. `claude-opus-5-5`), `claude-sonnet-4-6`
+und Opus ab 4.5 (Stand E3, Journal elder-berry#1506). Damit diese ohne
+Codeänderung laufen:
+
+- `tool_call` (Route-/Nearby-Parser) nutzt Structured Outputs
+  (`output_config.format` mit dem `input_schema` des Tools) statt
+  erzwungenem `tool_choice`, das die 5.x-Modelle ablehnen. Schemas brauchen
+  `additionalProperties: false` auf allen Objekt-Ebenen.
+- `output_config.effort`: `low` für `generate`, `describe_image`,
+  `tool_call`; `medium` für `ClaudeAgent`. Für Modelle, die effort ablehnen
+  (Haiku 4.5, Sonnet 4.5, Opus/Sonnet 4.0, Opus 4.1, 3.x), wird der
+  Parameter weggelassen (`supports_effort()`, Ausnahmeliste). Ob deren
+  Structured Outputs für die Route-/Nearby-Schemas reichen, ist nicht
+  geprüft.
+- `max_tokens` zählt Thinking mit: `generate` 8192, `tool_call` /
+  `describe_image` / `ClaudeAgent` 4096. Die Texte werden nur aus
+  `text`-Blöcken gelesen (Thinking-Blöcke werden übersprungen).
+- Werte stehen zentral in `llm/anthropic_model.py`.
+
+Rootserver (keine `.env`): per systemd-Drop-in setzen.
+
+```bash
+sudo systemctl edit elder-berry
+# [Service]
+# Environment=ANTHROPIC_MODEL=claude-opus-5-5
+sudo systemctl restart elder-berry
+journalctl -u elder-berry -n 200 | grep -E "Anthropic-Modell|LLM-Backend"
+```
+
+Lokal (Tower/Laptop): `ANTHROPIC_MODEL=...` in `.env`.
 
 ## Projektstruktur
 

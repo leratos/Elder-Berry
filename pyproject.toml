@@ -10,17 +10,23 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "psutil>=7.2.2",
-    "httpx>=0.28.1",
+    "httpx>=0.29.0",
     "python-dotenv>=1.2.4",
     "PyYAML>=6.0.3",
     "cryptography>=50.0.2",
-    "anthropic>=2.7.0",
+    "anthropic>=2.11.0",
     "tzdata>=2026.6",
     # 0.136.3 ausgeschlossen: MAL-2026-4750 -- diese Version fuegte den
     # undokumentierten Typosquat-Dep ``fastar>=0.9.0`` in die ``[standard]``-
     # Extras-Liste ein. Lockfile pinnt schon auf 0.136.1, der CI-Audit
     # (`pip install -e .` ohne Lock) wuerde sonst aber 0.136.3 ziehen.
-    "fastapi!=0.136.3,>=0.162.2",
+    "fastapi!=0.136.3,>=0.165.0",
+    # opentelemetry-api ist seit FastAPI 0.165 eine Pflicht-Abhaengigkeit
+    # (native Telemetrie, ohne Obergrenze). 1.46.0 aendert die Signatur von
+    # _logs.get_logger(); FastAPI 0.165.0/0.165.1 rufen sie mit den alten
+    # Argumenten auf -> TypeError in JEDEM Request (elder-berry#1713).
+    # Obergrenze entfernen, sobald FastAPI das Zusammenspiel behebt.
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.54.0",
     "bcrypt>=5.0.0",    # Phase 58: Dashboard-Login (PW-Hash, Tower + CI)
     "keyring>=25.7.0",  # Phase 65 (M-1): Fernet-Masterkey im OS-Keyring
@@ -39,7 +45,7 @@ windows = [
 tts-neural = [
     "coqui-tts>=0.28.0",
     "sounddevice>=0.5.6",
-    "numpy>=2.5.3",
+    "numpy>=2.5.5",
 ]
 avatar = [
     "pygame>=2.6.1",
@@ -61,9 +67,9 @@ frame = [
 ]
 robot = []
 agent = [
-    "python-multipart>=0.0.33",
+    "python-multipart>=0.0.34",
     "sounddevice>=0.5.6",
-    "numpy>=2.5.3",
+    "numpy>=2.5.5",
 ]
 matrix = [
     "matrix-nio>=0.26.0",
@@ -92,7 +98,7 @@ memory = [
 stt = [
     "faster-whisper>=1.2.1",
     "sounddevice>=0.5.6",
-    "numpy>=2.5.3",
+    "numpy>=2.5.5",
 ]
 tools = [
     "google-api-python-client>=2.201.0",
@@ -134,10 +140,10 @@ harmony = [
 tower = [
     "matrix-nio>=0.26.0",
     "aiofiles>=24.1.0",
-    "python-multipart>=0.0.33",
+    "python-multipart>=0.0.34",
     "coqui-tts>=0.28.0",
     "sounddevice>=0.5.6",
-    "numpy>=2.5.3",
+    "numpy>=2.5.5",
     "faster-whisper>=1.2.1",
     "pyautogui>=0.9.54",
     "PyGetWindow>=0.0.9",
@@ -186,7 +192,7 @@ server = [
 dev = [
     "pytest-timeout>=2.4.0",
     "pytest-cov>=7.1.0",  # Phase 74: Coverage-Messung fuer Codecov-Upload
-    "pip-tools>=7.6.2",  # Phase 65 (M-3): Lockfile-Generierung via pip-compile
+    "pip-tools>=7.7.0",  # Phase 65 (M-3): Lockfile-Generierung via pip-compile
     "mypy>=2.3.1",      # Phase 76: Type-Checking core/
     "types-PyYAML",    # Stubs fuer YAML-Konfiguration
     "types-psutil",    # Stubs fuer system/info.py + startup_summary.py

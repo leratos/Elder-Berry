@@ -421,7 +421,10 @@ async def avatar(emotion: str = "neutral"):
         ) as tmp:
             tmp_path = Path(tmp.name)
 
-        renderer.render_to_file(tmp_path, emo)
+        # #1704: V2-Rig oder Bestand je nach ``renderer`` der Avatar-Config.
+        from elder_berry.avatar.selfie import render_selfie
+
+        render_selfie(tmp_path, emo, renderer)
         png_bytes = tmp_path.read_bytes()
         return Response(content=png_bytes, media_type="image/png")
     except Exception as e:

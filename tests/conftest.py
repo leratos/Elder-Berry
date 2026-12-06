@@ -91,3 +91,16 @@ def _disable_external_plugin_loaders(request, monkeypatch):
         return
     monkeypatch.setattr(plugin_registry, "_load_user_directory", _empty_plugin_iter)
     monkeypatch.setattr(plugin_registry, "_load_entry_points", _empty_plugin_iter)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_anthropic_model_env(monkeypatch):
+    """Sandbox: ANTHROPIC_MODEL aus Shell/.env darf Tests nicht beeinflussen.
+
+    Tests, die die Variable brauchen, setzen sie per monkeypatch.setenv.
+    Das Einmal-Logging der Modellaufloesung wird pro Test zurueckgesetzt.
+    """
+    from elder_berry.llm.anthropic_model import reset_resolution_log
+
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    reset_resolution_log()

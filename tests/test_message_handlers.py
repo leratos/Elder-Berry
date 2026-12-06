@@ -170,6 +170,51 @@ class TestHandleRemoteCommand:
 
         run_async(_test())
 
+    def test_llm_initiated_fallthrough_sends_visible_notice(
+        self, handler, channel, remote_commands, caplog
+    ):
+        """#1589 E5: Rekursions-Guard bleibt, aber der Nutzer bekommt eine
+        sichtbare Meldung statt eines stillen Abbruchs (#1583 F4c)."""
+        import logging
+
+        from elder_berry.comms.message_handlers import LLM_COMMAND_FALLTHROUGH_NOTICE
+
+        async def _test():
+            from elder_berry.comms.commands.base import CommandResult
+
+            remote_commands.execute.return_value = CommandResult(
+                command="route_plan",
+                success=False,
+                text=None,
+                fallthrough=True,
+            )
+            handler.handle_assistant_message = AsyncMock()
+            msg = _make_msg("wie komme ich zum Geheimort")
+            handler._in_llm_command.add(msg.sender)
+            try:
+                with caplog.at_level(
+                    logging.WARNING, logger="elder_berry.comms.message_handlers"
+                ):
+                    await handler.handle_remote_command(msg, "route_plan")
+            finally:
+                handler._in_llm_command.discard(msg.sender)
+
+            # Keine Rekursion ins LLM
+            handler.handle_assistant_message.assert_not_called()
+            # Sichtbare Meldung mit echten Umlauten
+            channel.send_text.assert_called_once()
+            sent = channel.send_text.call_args[0][1]
+            assert sent == LLM_COMMAND_FALLTHROUGH_NOTICE
+            assert "ausführen" in sent
+            # WARNING nennt den Command, aber keinen Nutzertext
+            warnings = [
+                r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+            ]
+            assert any("route_plan" in w for w in warnings)
+            assert not any("Geheimort" in w for w in warnings)
+
+        run_async(_test())
+
     def test_command_with_image(self, handler, channel, remote_commands, tmp_path):
         async def _test():
             from elder_berry.comms.commands.base import CommandResult
@@ -280,6 +325,66 @@ class TestHandleRemoteCommand:
             msg = _make_msg("schick mir test.pdf")
             await handler.handle_remote_command(msg, "send_file")
             channel.send_file.assert_called_once()
+
+        run_async(_test())
+
+    @pytest.mark.parametrize("kind", ["needs_input", "not_found", "denied"])
+    def test_expected_failure_kinds_log_info_not_error(
+        self, handler, channel, remote_commands, caplog, kind
+    ):
+        """#1644 R-E2: Rueckfragen/leere Suchen/Ablehnungen sind keine
+        Fehler -> kein ERROR-Record (kein Matrix-Alarm), INFO ohne
+        Nutzertext."""
+        import logging
+
+        async def _test():
+            from elder_berry.comms.commands.base import CommandResult
+
+            remote_commands.execute.return_value = CommandResult(
+                command="recipe_lookup",
+                success=False,
+                text="Bitte ein Rezept nennen (Geheimtext)",
+                kind=kind,
+            )
+            msg = _make_msg("such mal Rezept")
+            with caplog.at_level(
+                logging.DEBUG, logger="elder_berry.comms.message_handlers"
+            ):
+                await handler.handle_remote_command(msg, "recipe_lookup")
+
+            # Nutzer bekommt die Rueckfrage wie bisher
+            channel.send_text.assert_called_once()
+            assert "Bitte ein Rezept nennen" in channel.send_text.call_args[0][1]
+            assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+            infos = [
+                r.getMessage() for r in caplog.records if r.levelno == logging.INFO
+            ]
+            assert any("recipe_lookup" in m and kind in m for m in infos)
+            assert not any("Geheimtext" in m for m in infos)
+
+        run_async(_test())
+
+    def test_error_kind_still_logs_error(
+        self, handler, channel, remote_commands, caplog
+    ):
+        """#1644 R-E2: Default kind='error' -> ERROR wie bisher."""
+        import logging
+
+        async def _test():
+            from elder_berry.comms.commands.base import CommandResult
+
+            result = CommandResult(command="harmony", success=False, text="Hub weg")
+            assert result.kind == "error"
+            remote_commands.execute.return_value = result
+            with caplog.at_level(
+                logging.DEBUG, logger="elder_berry.comms.message_handlers"
+            ):
+                await handler.handle_remote_command(_make_msg("tv an"), "harmony")
+
+            errors = [
+                r.getMessage() for r in caplog.records if r.levelno == logging.ERROR
+            ]
+            assert errors == ["Command 'harmony' fehlgeschlagen: Hub weg"]
 
         run_async(_test())
 
@@ -399,6 +504,48 @@ class TestHandlePendingConfirm:
             pending.clear.assert_called_once()
             calls = [c[0][1] for c in channel.send_text.call_args_list]
             assert any("fehlgeschlagen" in c for c in calls)
+
+        run_async(_test())
+
+    def test_proposed_command_becomes_initiative_not_confirmation(
+        self, handler, channel, pending, remote_commands
+    ):
+        """#1661: CommandResult.proposed_command -> PendingInitiative
+        (nicht blockierend), KEINE pending_confirmation."""
+        from elder_berry.comms.commands.base import CommandResult
+
+        async def _test():
+            remote_commands.execute.return_value = CommandResult(
+                command="mail_search",
+                success=True,
+                text="Keine Mail von 'Amazon' ... Soll ich im ganzen Text suchen?",
+                proposed_command="mail suche Amazon",
+                kind="not_found",
+            )
+            msg = _make_msg("such mal die Mail von Amazon")
+            await handler.handle_remote_command(msg, "mail_search")
+
+            channel.send_text.assert_called_once()
+            pending.set.assert_not_called()
+            initiative = handler._pending_initiative.get(msg.sender)
+            assert initiative is not None
+            assert initiative.proposed_command == "mail suche Amazon"
+            assert "im ganzen Text" in initiative.question
+
+        run_async(_test())
+
+    def test_without_proposed_command_no_initiative(
+        self, handler, channel, remote_commands
+    ):
+        from elder_berry.comms.commands.base import CommandResult
+
+        async def _test():
+            remote_commands.execute.return_value = CommandResult(
+                command="mail_search", success=True, text="3 Treffer"
+            )
+            msg = _make_msg("suche mails von Lisa")
+            await handler.handle_remote_command(msg, "mail_search")
+            assert handler._pending_initiative.get(msg.sender) is None
 
         run_async(_test())
 

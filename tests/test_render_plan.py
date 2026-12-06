@@ -222,3 +222,28 @@ class TestTransitionState:
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
             ts.in_transition = True  # type: ignore[misc]
+
+
+class TestBrowFields:
+    """Brauen-Felder für das V2-Rig (#1696); der Bestand ignoriert sie."""
+
+    def test_defaults_none(self):
+        plan = RenderPlan.compose(_base())
+        assert plan.brow_pose is None
+        assert plan.idle_brows is None
+
+    def test_compose_sets_brow_fields(self):
+        plan = RenderPlan.compose(_base(), brow_pose="angry", idle_brows="brow_raise")
+        assert plan.brow_pose == "angry"
+        assert plan.idle_brows == "brow_raise"
+
+    def test_compose_on_plan_keeps_brow_pose(self):
+        """Overrides auf einen Basis-Plan (Crossfade) übernehmen dessen Pose."""
+        base = RenderPlan.compose(_base(), brow_pose="sad")
+        assert RenderPlan.compose(base, idle_brows="surprise").brow_pose == "sad"
+        assert RenderPlan.compose(base, brow_pose="angry").brow_pose == "angry"
+
+    def test_with_alpha_keeps_brows(self):
+        plan = RenderPlan.compose(_base(), brow_pose="sad", idle_brows="surprise")
+        faded = plan.with_alpha(10)
+        assert (faded.brow_pose, faded.idle_brows) == ("sad", "surprise")

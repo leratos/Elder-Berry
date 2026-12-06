@@ -160,3 +160,101 @@ class TestLoadAvatarConfigResolution:
         broken = tmp_path / "broken.yaml"
         broken.write_text("not: [valid: yaml: {{", encoding="utf-8")
         assert load_avatar_config(broken) is None
+
+
+def test_idle_action_brows_parsed(tmp_path) -> None:
+    """``brows`` einer Idle-Aktion (V2-Rig, #1696) wird gelesen, sonst None."""
+    data = {
+        **_MINIMAL_CONFIG,
+        "idle_actions": [
+            {"name": "brow_raise", "brows": "brow_raise", "duration": 1.4},
+            {"name": "soft_close", "eye_left": "a", "eye_right": "b"},
+        ],
+    }
+    path = tmp_path / "avatar_config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    config = load_avatar_config(path)
+    assert config is not None
+    raise_action, close_action = config.idle_actions
+    assert raise_action.brows == "brow_raise"
+    assert raise_action.eye_left is None
+    assert close_action.brows is None
+
+
+class TestRendererSwitch:
+    """``renderer: legacy | v2`` (elder-berry#1704)."""
+
+    def _load(self, tmp_path, value):
+        data = dict(_MINIMAL_CONFIG)
+        if value is not None:
+            data["renderer"] = value
+        path = tmp_path / "avatar_config.yaml"
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return load_avatar_config(path)
+
+    def test_missing_is_legacy(self, tmp_path) -> None:
+        assert self._load(tmp_path, None).renderer == "legacy"
+
+    @pytest.mark.parametrize(("value", "expected"), [("v2", "v2"), (" V2 ", "v2")])
+    def test_v2(self, tmp_path, value, expected) -> None:
+        assert self._load(tmp_path, value).renderer == expected
+
+    def test_unknown_value_is_legacy_with_warning(self, tmp_path, caplog) -> None:
+        assert self._load(tmp_path, "v3").renderer == "legacy"
+        assert "unbekannter renderer" in caplog.text
+
+    def test_tracked_default_is_v2(self) -> None:
+        """M2-Freigabe (2026-12-04): V2 ist getrackter Standard."""
+        config = load_avatar_config(acl.DEFAULT_CONFIG_PATH)
+        assert config is not None and config.renderer == "v2"
+
+    def test_configured_renderer_follows_user_override(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        user = tmp_path / "user.yaml"
+        user.write_text(
+            yaml.safe_dump({**_MINIMAL_CONFIG, "renderer": "v2"}), encoding="utf-8"
+        )
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        assert acl.configured_renderer() == "v2"
+        user.unlink()
+        assert acl.configured_renderer() == "v2"  # DEFAULT-Chain (getrackt)
+
+    def test_configured_renderer_without_any_config(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", tmp_path / "none_user.yaml")
+        monkeypatch.setattr(acl, "DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        assert acl.configured_renderer() == "legacy"
+
+
+class TestEffectiveConfigPrecedence:
+    """Pack-Config vor USER → DEFAULT, wie im Bestandsrenderer (#1704, Codex P2)."""
+
+    def _write(self, path, renderer):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump({**_MINIMAL_CONFIG, "renderer": renderer}), encoding="utf-8"
+        )
+
+    def test_pack_config_wins_over_user(self, tmp_path, monkeypatch) -> None:
+        user = tmp_path / "user.yaml"
+        self._write(user, "legacy")
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        pack = tmp_path / "pack"
+        self._write(pack / "avatar_config.yaml", "v2")
+        assert acl.configured_renderer(pack) == "v2"
+        assert acl.configured_renderer() == "legacy"
+
+    def test_pack_without_config_uses_chain(self, tmp_path, monkeypatch) -> None:
+        user = tmp_path / "user.yaml"
+        self._write(user, "v2")
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        assert acl.configured_renderer(tmp_path / "empty_pack") == "v2"
+
+    def test_default_pack_dir_uses_chain(self, tmp_path, monkeypatch) -> None:
+        """Der getrackte Ordner selbst zählt nicht als Pack (USER gilt)."""
+        user = tmp_path / "user.yaml"
+        self._write(user, "v2")
+        monkeypatch.setattr(acl, "USER_CONFIG_PATH", user)
+        assert acl.configured_renderer(acl.DEFAULT_CONFIG_PATH.parent) == "v2"

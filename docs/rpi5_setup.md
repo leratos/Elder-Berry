@@ -170,6 +170,79 @@ sudo systemctl status elder-berry    # Status prüfen
 sudo journalctl -u elder-berry -f    # Live-Logs
 ```
 
+### V2-Kopf-Rig (Opt-in) und Rückweg
+
+Das Saleria-V2-Rig läuft mit `--rig-v2` (elder-berry#1662, #1701) oder mit
+`renderer: v2` in der wirksamen Avatar-Config (#1704, siehe
+`docs/saleria_v2.md`). Seit der M2-Freigabe ist `renderer: v2` getrackter
+Standard; das Flag ist dann nicht mehr nötig und erzwingt V2 unabhängig von
+der Config (also auch gegen einen Rückweg per `renderer: legacy`). Falls doch
+gewünscht, am besten per Drop-in, damit die Basis-Unit unverändert bleibt:
+
+```bash
+sudo systemctl edit elder-berry
+```
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/home/pi/Elder-Berry/.venv/bin/python scripts/start_rpi5.py --rig-v2
+```
+
+**Rückweg zum Bestandsrenderer:** nur die beiden `ExecStart`-Zeilen aus dem
+Drop-in entfernen (`sudo systemctl edit elder-berry`), weitere Einträge wie
+`Environment=ELDER_BERRY_ROBOT_TOKEN=...` stehen lassen, dann
+`sudo systemctl restart elder-berry`. `systemctl revert` entfernt das ganze
+Drop-in inklusive Token.
+
+### Display-Messung: Rig gegen Bestand (60 s)
+
+Spielt eine feste Szene über den echten Ausgabepfad ab (Fullscreen, Rotation
+180°, 30-FPS-Begrenzung) und gibt Frames, effektive FPS, p95-Frame-Intervall,
+Budgetüberschreitungen und die Kompositionszeit aus (elder-berry#1703). Das
+Display gehört nur einem Prozess, darum den Dienst vorher stoppen. Seine
+Einstellungen (Drop-in, Token) bleiben dabei unberührt.
+
+```bash
+sudo systemctl stop elder-berry
+cd /home/pi/Elder-Berry
+export SDL_VIDEODRIVER=kmsdrm
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --benchmark-out ~/bench_bestand.json
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --rig-v2 --benchmark-out ~/bench_rig.json
+sudo systemctl start elder-berry
+```
+
+Beide Läufe nutzen dieselbe Szene (Seed 1703, 3 s Aufwärmen, dann 60 s:
+neutral → Sprechen → Emotionswechsel → neutral). Abnahme: Der Rig-Lauf
+erreicht bei gleicher Begrenzung die FPS des Bestands, und `Rückfall-Frames`
+ist 0. Einen auffälligen Ausreißer einmal wiederholen.
+
+**Bewegliche Arme (elder-berry#1732/#1740):** gleiche Szene, zusätzlich winkt
+Saleria: bei 6 s rechts (Idle), bei 20 s links (Sprechen), bei 30,5 s beide
+(Emotionswechsel) und bei 50 s beide (neutral). Vergleich gegen das Kopf-Rig
+ohne Arme:
+
+```bash
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --rig-v2 --benchmark-out ~/bench_rig.json
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --rig-arm --benchmark-out ~/bench_arm.json
+```
+
+Der Bericht weist `Arm-Frames` aus, also Frames mit mindestens einem bewegten
+Arm (rund 390 bei 13 s Bewegung und 30 FPS). Abnahme: Der Arm-Lauf hält die FPS des Kopf-Rigs,
+`Rückfall-Frames` ist 0, und Budgetüberschreitungen treten nicht häufiger auf.
+
+**Sichtprobe am Display:** `--rig-arm` vorübergehend per Drop-in setzen (wie
+`--rig-v2` oben, Token stehen lassen) und den Dienst neu starten. Danach über
+den Tunnel winken lassen:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/avatar/gesture   -H "Content-Type: application/json"   -H "X-Saleria-Robot-Token: $ELDER_BERRY_ROBOT_TOKEN"   -d '{"gesture": "wave"}'
+```
+
+`"wave"` winkt rechts, `"wave_left"` links und `"wave_both"` mit beiden Armen.
+
+Rückweg: `--rig-arm` aus dem Drop-in entfernen und den Dienst neu starten.
+
 ---
 
 ## Tower-Verbindung

@@ -587,3 +587,22 @@ class TestAvatarEndpoint:
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "image/png"
         assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+class TestAvatarSelfieSwitch:
+    def test_avatar_endpoint_uses_render_selfie(self, client):
+        """Der Tower-Weg nutzt denselben V2/Bestand-Schalter (#1704)."""
+
+        def _write(path, emotion, renderer):
+            Path(path).write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+        with (
+            patch("elder_berry.avatar.layered_renderer.LayeredSpriteRenderer"),
+            patch(
+                "elder_berry.avatar.selfie.render_selfie", side_effect=_write
+            ) as selfie_call,
+        ):
+            resp = client.get("/avatar", params={"emotion": "angry"})
+        assert resp.status_code == 200
+        assert resp.content.startswith(b"\x89PNG")
+        assert selfie_call.call_args.args[1].value == "angry"

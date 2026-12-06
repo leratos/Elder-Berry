@@ -445,3 +445,130 @@ class TestUnknownCommand:
     def test_unknown(self, handler):
         result = handler.execute("unknown", "unknown")
         assert result.success is False
+
+
+# ---------------------------------------------------------------------------
+# #1644 R-E3: Ergebnisstatus statt Fehleralarm
+# ---------------------------------------------------------------------------
+
+
+def test_mail_search_missing_query_is_needs_input(handler):
+    result = handler.execute("mail_search", "suche")
+    assert result.success is False
+    assert result.kind == "needs_input"
+
+
+# ---------------------------------------------------------------------------
+# #1644 M: Such-Semantik ("von X" = Absender, Umfangszeile, Rueckfrage)
+# ---------------------------------------------------------------------------
+
+from elder_berry.comms.commands.mail_commands import (  # noqa: E402
+    fulltext_search_command,
+    parse_mail_search,
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("such mal die Mail von Amazon", ("", "Amazon", "")),
+        ("suche mails von Lisa", ("", "Lisa", "")),
+        ("suche die mail mit Rechnung von Alux", ("", "Alux", "Rechnung")),
+        ("suche mail mit Rechnung", ("", "", "Rechnung")),
+        ("suche mail zu Rechnung", ("", "", "Rechnung")),
+        ("suche mail ueber Rechnung", ("", "", "Rechnung")),
+        ("suche mail über die Heizung", ("", "", "Heizung")),
+        ("suche mails nach Rechnung", ("", "", "Rechnung")),
+        ("suche in meinen mails nach Rechnung", ("", "", "Rechnung")),
+        ("mail suche Rechnung", ("Rechnung", "", "")),
+        ("mails suche von Amazon", ("", "Amazon", "")),
+        ("suche die mail von Lisa mit dem Foto", ("", "Lisa", "Foto")),
+        ("suche mail von der Sparkasse", ("", "Sparkasse", "")),
+        ("suche mail von Ursula von der Leyen", ("", "Ursula von der Leyen", "")),
+        ("suche die e-mail von Max?", ("", "Max", "")),
+        ("mail suche Rechnung von Alux", ("Rechnung", "Alux", "")),
+    ],
+)
+def test_parse_mail_search(text, expected):
+    assert parse_mail_search(text) == expected
+
+
+def test_parse_mail_search_no_match():
+    assert parse_mail_search("wie ist das wetter") is None
+
+
+class TestMailSearchSemantics:
+    def test_sender_search_calls_client_with_sender(self, handler, email_client):
+        handler.execute("mail_search", "such mal die Mail von Amazon")
+        email_client.search.assert_called_once_with(
+            "", max_results=10, days=90, sender="Amazon", content=None
+        )
+
+    def test_mixed_search(self, handler, email_client):
+        handler.execute("mail_search", "suche die mail mit Rechnung von Alux")
+        email_client.search.assert_called_once_with(
+            "", max_results=10, days=90, sender="Alux", content="Rechnung"
+        )
+
+    def test_scope_line_names_search_space(self, handler, email_client):
+        result = handler.execute("mail_search", "suche mails von Amazon")
+        first = (result.text or "").splitlines()[0]
+        assert first == "Suche 'Amazon' (Absender) – Posteingang, 90 Tage: 1 Treffer:"
+
+    def test_scope_line_cap_hint(self, handler, email_client):
+        email_client.search.return_value = [
+            _make_mail(msg_id=str(i)) for i in range(10)
+        ]
+        result = handler.execute("mail_search", "suche mail mit Rechnung")
+        first = (result.text or "").splitlines()[0]
+        assert first == (
+            "Suche 'Rechnung' (Betreff/Text) – Posteingang, 90 Tage: "
+            "10 Treffer (zeige die 10 neuesten):"
+        )
+
+    def test_sender_zero_hits_proposes_fulltext(self, handler, email_client):
+        """#1661: Vorschlag (PendingInitiative) statt pending_confirmation."""
+        email_client.search.return_value = []
+        result = handler.execute("mail_search", "such mal die Mail von Amazon")
+        assert result.success is True
+        assert result.kind == "not_found"
+        assert result.pending_confirmation is False
+        assert result.pending_data is None
+        assert result.proposed_command == "mail suche Amazon"
+        assert result.text == (
+            "Keine Mail von 'Amazon' im Posteingang der letzten 90 Tage. "
+            "Soll ich im ganzen Text suchen?"
+        )
+
+    def test_content_zero_hits_no_question(self, handler, email_client):
+        email_client.search.return_value = []
+        result = handler.execute("mail_search", "suche mail mit Rechnung")
+        assert result.pending_confirmation is False
+        assert result.proposed_command is None
+        assert result.kind == "not_found"
+        assert "Keine Mails gefunden" in (result.text or "")
+
+    def test_hits_carry_no_proposal(self, handler, email_client):
+        result = handler.execute("mail_search", "suche mails von Amazon")
+        assert result.proposed_command is None
+
+    @pytest.mark.parametrize(
+        ("sender", "command"),
+        [
+            ("Amazon", "mail suche Amazon"),
+            ("Ursula von der Leyen", "mail suche Ursula Leyen"),
+            ("der Sparkasse", "mail suche Sparkasse"),
+        ],
+    )
+    def test_fulltext_command_has_no_sender_binding(self, sender, command):
+        """Der Vorschlag parst als freie Suche, nicht wieder als Absender."""
+        assert fulltext_search_command(sender) == command
+        assert parse_mail_search(command) == (command[len("mail suche ") :], "", "")
+
+    def test_fulltext_command_runs_free_search(self, handler, email_client):
+        result = handler.execute("mail_search", "mail suche Ursula Leyen")
+        email_client.search.assert_called_once_with(
+            "Ursula Leyen", max_results=10, days=90, sender=None, content=None
+        )
+        assert result.list_type == "mail_inbox"
+        assert "(Betreff/Absender/Text)" in (result.text or "")
