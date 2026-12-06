@@ -115,6 +115,7 @@ class ConfirmationHandler(
             await self._execute_filing_confirm(msg, action)
         elif action.action_type in (
             "bulk_delete_events",
+            "delete_event_duplicate",
             "bulk_delete_todos",
             "bulk_delete_reminders",
         ):

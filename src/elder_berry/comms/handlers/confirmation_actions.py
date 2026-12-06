@@ -119,7 +119,11 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
         msg: IncomingMessage,
         action: PendingAction,
     ) -> None:
-        """Führt eine bestätigte Bulk-Löschung aus (Termine/Todos/Erinnerungen)."""
+        """Führt eine bestätigte Löschung aus (Termine/Todos/Erinnerungen).
+
+        Neben den Bulk-Löschungen auch ``delete_event_duplicate`` (#1769 D4):
+        die zweite Kopie eines Termins nach der Duplikat-Rückfrage.
+        """
         self._p._pending.clear(msg.sender)
         self._p._chat_history.add(msg.sender, "user", "ja")
 
@@ -144,6 +148,21 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
                     None,
                     handler.execute_delete_all_events,
                     event_ids,
+                )
+
+            elif action.action_type == "delete_event_duplicate":
+                handler = getattr(rc, "_calendar", None)
+                if not handler:
+                    await self._p._channel.send_text(
+                        msg.room_id,
+                        "❌ Kalender nicht verfügbar.",
+                    )
+                    return
+                result = await loop.run_in_executor(
+                    None,
+                    handler.execute_delete_event_confirmed,
+                    str(action.data.get("event_id", "")),
+                    str(action.data.get("summary", "")),
                 )
 
             elif action.action_type == "bulk_delete_todos":

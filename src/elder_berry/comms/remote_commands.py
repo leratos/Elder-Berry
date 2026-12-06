@@ -952,6 +952,13 @@ class RemoteCommandHandler:
         """
         if result.action_deferred is not True or not result.proposed_command:
             return result
+        if result.deferred_skip_text:
+            # #1769 D2: bewusst nicht ausfuehren (z.B. Termin-Duplikat)
+            return CommandResult(
+                command=command,
+                success=True,
+                text=result.deferred_skip_text,
+            )
         proposed = result.proposed_command
         if self.parse_command(proposed) != command:
             logger.warning(
