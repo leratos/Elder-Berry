@@ -1406,3 +1406,85 @@ def test_1735_format_help_is_needs_input():
     assert result.success is False
     assert result.kind == "needs_input"
     assert "14 uhr" in (result.text or "")
+
+
+# #1735 D4: Vergangenheit -> Vorschlag mit Hinweis, eindeutige Form legt an
+
+
+def test_1735_today_future_time_is_immediate():
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", "termin Zahnarzt heute 18:00")
+    assert result.action_deferred is False
+    cal.create_event.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("text", "question", "proposed"),
+    [
+        (
+            "termin Zahnarzt heute 08:00",
+            "Soll ich 'Zahnarzt' am So 06.12. um 08:00 "
+            "(liegt in der Vergangenheit) eintragen?",
+            "termin eintragen: Zahnarzt 2026-12-06 08:00",
+        ),
+        (
+            "termin Zahnarzt 01.12.2026 10:00",
+            "Soll ich 'Zahnarzt' am Di 01.12. um 10:00 "
+            "(liegt in der Vergangenheit) eintragen?",
+            "termin eintragen: Zahnarzt 2026-12-01 10:00",
+        ),
+        (
+            "termin Urlaub 01.12.2026",
+            "Soll ich 'Urlaub' am Di 01.12. ganztägig "
+            "(liegt in der Vergangenheit) eintragen?",
+            "termin eintragen: Urlaub 2026-12-01",
+        ),
+        (
+            "termin mit Lisa heute um 9",
+            "Soll ich 'mit Lisa' am So 06.12. um 09:00 "
+            "(liegt in der Vergangenheit) eintragen?",
+            "termin eintragen: mit Lisa 2026-12-06 09:00",
+        ),
+    ],
+)
+def test_1735_past_is_proposal_with_hint(text, question, proposed):
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", text)
+    assert result.action_deferred is True
+    assert result.text == question
+    assert result.proposed_command == proposed
+    cal.create_event.assert_not_called()
+
+
+def test_1735_all_day_today_is_not_past():
+    _, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", "termin Urlaub heute")
+    assert result.text == "Soll ich 'Urlaub' am So 06.12. ganztägig eintragen?"
+
+
+def test_1735_explicit_past_form_creates_without_new_proposal():
+    """Bestaetigter Vorschlag ("ja"): legt an, kein erneuter Vorschlag."""
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute(
+        "termin_create", "termin eintragen: Zahnarzt 2026-12-06 08:00"
+    )
+    assert result.action_deferred is False
+    assert cal.create_event.call_args.kwargs["start"] == datetime(2026, 12, 6, 8, 0)
+
+
+def test_1735_past_proposal_then_ja_creates_once():
+    """Vorschlag -> proposed_command ausfuehren -> genau eine Anlage."""
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    cal = MagicMock()
+    cal.create_event.return_value = _make_event("Zahnarzt", "p1")
+    rc = RemoteCommandHandler(ctx=HandlerContext(calendar=cal))
+    text = "termin Zahnarzt 01.12.2026 10:00"
+    first = rc.execute("termin_create", text)
+    assert first.action_deferred is True
+    proposed = first.proposed_command
+    assert proposed and rc.parse_command(proposed) == "termin_create"
+    second = rc.execute("termin_create", proposed)
+    assert second.action_deferred is False
+    cal.create_event.assert_called_once()

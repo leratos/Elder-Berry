@@ -590,21 +590,24 @@ class CalendarCommandHandler(CommandHandler):
         day: date,
         time_str: str | None,
         recurrence_str: str | None,
+        in_past: bool = False,
     ) -> CommandResult:
         """#1689 E8: Rueckfrage statt sofortigem Anlegen (PendingInitiative).
 
         "ja" fuehrt die eindeutige Form aus, jede andere Nachricht verwirft
         den Vorschlag (Bridge, #1661/#1669). LLM- und Sequenz-Pfade legen
-        sofort an (``action_deferred``, siehe CommandResult).
+        sofort an (``action_deferred``, siehe CommandResult). ``in_past``
+        ergaenzt den Hinweis aus #1735 D4.
         """
         today = self._clock().astimezone(BERLIN).date()
         when = f"um {time_str}" if time_str else "ganztägig"
         recurrence = f" ({recurrence_str})" if recurrence_str else ""
         label = day_range(day, today).label
+        past = " (liegt in der Vergangenheit)" if in_past else ""
         return CommandResult(
             command="termin_create",
             success=True,
-            text=f"Soll ich '{title}' {label} {when}{recurrence} eintragen?",
+            text=f"Soll ich '{title}' {label} {when}{recurrence}{past} eintragen?",
             proposed_command=termin_create_explicit_command(
                 title, day, time_str, recurrence_str
             ),
@@ -669,12 +672,20 @@ class CalendarCommandHandler(CommandHandler):
             hour, minute = time_str.split(":")
             start = date_parsed.replace(hour=int(hour), minute=int(minute))
 
+        # #1735 D4: Zeitpunkt vor jetzt (Berlin) bzw. ganztaegig vor heute
+        now_local = self._clock().astimezone(BERLIN).replace(tzinfo=None)
+        in_past = day < today if all_day else start < now_local
+
         # #1689 E8: Mehrdeutiges Anlegen (ganztaegig oder Titel mit
-        # Praeposition, z.B. "termin mit Lisa morgen") nur als Vorschlag.
+        # Praeposition, z.B. "termin mit Lisa morgen") nur als Vorschlag,
+        # ebenso ein Zeitpunkt in der Vergangenheit (#1735 D4). Die
+        # eindeutige Form "termin eintragen:" legt immer an (keine Schleife).
         explicit = bool(_TERMIN_EXPLICIT_PREFIX.match(raw_text.strip()))
-        if not explicit and (all_day or _title_starts_with_preposition(title)):
+        if not explicit and (
+            all_day or in_past or _title_starts_with_preposition(title)
+        ):
             return self._termin_create_proposal(
-                title, date_parsed.date(), time_str, recurrence_str
+                title, day, time_str, recurrence_str, in_past=in_past
             )
 
         recurrence = _parse_recurrence(recurrence_str) if recurrence_str else None
@@ -1100,7 +1111,7 @@ HELP_SECTION_CALENDAR = """Kalender:
     / am wochenende -- Suche bzw. Liste fuer diesen Zeitraum
   zeig mir termine der naechsten (N) tage -- Terminliste
   termin: Titel morgen 14:00 -- Termin erstellen (ohne Uhrzeit oder mit
-    'mit/beim/zum ...' am Anfang: erst Rueckfrage)
+    'mit/beim/zum ...' am Anfang oder in der Vergangenheit: erst Rueckfrage)
     Datum: heute, morgen, (am) Freitag, naechsten Freitag, (am) 24.12.
     Uhrzeit: 14:00, 14 uhr, um 14, um 9:30, 14.30 uhr
   termin eintragen: Titel 2026-12-24 (14:00) -- sofort, ohne Rueckfrage
