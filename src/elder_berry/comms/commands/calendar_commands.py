@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 from elder_berry.comms.commands.base import (
     CommandHandler,
     CommandPlugin,
+    RESULT_KIND_NEEDS_INPUT,
+    RESULT_KIND_NOT_FOUND,
     CommandResult,
     HandlerContext,
     strip_filler_suffix,
@@ -225,6 +227,21 @@ TERMIN_DELETE_PATTERN = re.compile(
     r")",
     re.IGNORECASE,
 )
+
+# #1756 D1c: Ein Loesch-Ziel ohne Titel-Treffer gilt nur dann als Event-ID,
+# wenn es wie eine aussieht: ein Token ohne Leerraum, mind. 8 Zeichen, mit
+# mind. einer Ziffer, nur ID-Zeichen. Enger als der fruehere Fallback
+# "len > 3" (der schickte jedes unbekannte Wort ans Backend; CalDAV meldet
+# eine unbekannte UID idempotent als geloescht), aber weiter als reines
+# UUID-Muster: Google-Event-IDs (base32hex) und UIDs fremder CalDAV-Clients
+# ("...@google.com", Outlook-Hex) sind keine UUIDs.
+_EVENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._-]{7,}")
+
+
+def _looks_like_event_id(token: str) -> bool:
+    """True, wenn ``token`` als Event-ID an das Backend gehen darf (#1756)."""
+    return bool(_EVENT_ID_RE.fullmatch(token)) and any(c.isdigit() for c in token)
+
 
 # Regex für Termin-Suche: "termin suche Zahnarzt", "suche den termin Zahnarzt"
 # #1644 T-E1: Plural "termine" und Fuellwoerter (mal/mir/bitte, den/die/
@@ -699,7 +716,10 @@ class CalendarCommandHandler(CommandHandler):
                 all_day=all_day,
                 recurrence=recurrence,
             )
-            text = f"Termin erstellt: {event.format_short()}"
+            # #1758 F12: Datum sichtbar machen ("nächsten Sonntag" -> welcher
+            # Tag?), Label wie im Vorschlag aus date_resolution.
+            label = day_range(day, today).label
+            text = f"Termin erstellt {label}: {event.format_short()}"
             if recurrence:
                 text += f" (wiederholt: {recurrence_str})"
             return CommandResult(
@@ -851,6 +871,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_delete",
                 success=False,
                 text="Format: termin löschen <ID> oder lösche den 2. termin",
+                kind=RESULT_KIND_NEEDS_INPUT,
             )
 
         target = (
@@ -888,6 +909,7 @@ class CalendarCommandHandler(CommandHandler):
                 success=False,
                 text=f"Welchen? Es gibt {len(self._last_events)} Termine.\n"
                 "Sag z.B. 'lösche den 1. termin' oder 'lösche alle termine'.",
+                kind=RESULT_KIND_NEEDS_INPUT,
             )
 
         # Index-basiert: "1", "2.", "den 1.", "den ersten"
@@ -895,18 +917,40 @@ class CalendarCommandHandler(CommandHandler):
         if index is not None:
             return self._delete_event_by_index(index)
 
-        # Titel-Suche in letzten Events (bevorzugt, wenn Events vorhanden)
+        # #1756 D1: (a) exakte Event-ID aus dem letzten Ergebnis. Die ID
+        # wird ohne Fuellwort-Bereinigung verglichen; "#" aus der Anzeige
+        # "[#<id>]" ist erlaubt.
+        id_target = target.lstrip("#")
+        cached = next(
+            (e for e in self._last_events if e.event_id and e.event_id == id_target),
+            None,
+        )
+        if cached is not None:
+            return self._delete_event_by_id(cached.event_id, cached.summary)
+
+        # (b) Titel-Suche in den letzten Events (inkl. "Mehrere Treffer")
         if self._last_events:
-            return self._delete_event_by_title(target)
+            by_title = self._delete_event_by_title(target)
+            if by_title.success or by_title.kind != RESULT_KIND_NOT_FOUND:
+                return by_title
 
-        # Fallback: Direkte Event-ID (z.B. "abc123def")
-        if len(target) > 3:
-            return self._delete_event_by_id(target)
+        # (c) kein Titel-Treffer, Ziel sieht aus wie eine Event-ID
+        if _looks_like_event_id(id_target):
+            return self._delete_event_by_id(id_target)
 
+        # (d) nichts gefunden -- erwartbar, kein Alarm (#1756 D2)
+        if self._last_events:
+            text = f"Kein Termin mit '{target}' in den letzten Ergebnissen gefunden."
+        else:
+            text = (
+                f"Kein Termin mit '{target}' gefunden. "
+                "Frag erst nach Terminen, z.B. 'termin suche <Titel>'."
+            )
         return CommandResult(
             command="termin_delete",
             success=False,
-            text="Keine Termine zum Löschen. Frag erst nach Terminen.",
+            text=text,
+            kind=RESULT_KIND_NOT_FOUND,
         )
 
     def _delete_all_events(self) -> CommandResult:
@@ -916,6 +960,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_delete",
                 success=False,
                 text="Keine Termine zum Löschen. Frag erst nach Terminen.",
+                kind=RESULT_KIND_NOT_FOUND,
             )
 
         count = len(self._last_events)
@@ -971,6 +1016,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_delete",
                 success=False,
                 text="Keine Termine zum Löschen. Frag erst nach Terminen.",
+                kind=RESULT_KIND_NOT_FOUND,
             )
 
         if index < 1 or index > len(self._last_events):
@@ -978,6 +1024,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_delete",
                 success=False,
                 text=f"Index {index} ungültig. Es gibt {len(self._last_events)} Termine.",
+                kind=RESULT_KIND_NEEDS_INPUT,
             )
 
         event = self._last_events[index - 1]
@@ -1003,8 +1050,10 @@ class CalendarCommandHandler(CommandHandler):
                 text=user_friendly_error(e, "Termin löschen"),
             )
 
-    def _delete_event_by_id(self, event_id: str) -> CommandResult:
-        """Löscht einen Termin direkt per Google Event-ID."""
+    def _delete_event_by_id(
+        self, event_id: str, summary: str | None = None
+    ) -> CommandResult:
+        """Löscht einen Termin direkt per Event-ID (Google-ID bzw. CalDAV-UID)."""
         assert self._calendar is not None  # caller filtered
         try:
             self._calendar.delete_event(event_id)
@@ -1013,7 +1062,9 @@ class CalendarCommandHandler(CommandHandler):
             return CommandResult(
                 command="termin_delete",
                 success=True,
-                text=f"Termin gelöscht (ID: {event_id}).",
+                text=f"Termin gelöscht: {summary}"
+                if summary
+                else f"Termin gelöscht (ID: {event_id}).",
             )
         except Exception as e:
             return CommandResult(
@@ -1030,6 +1081,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_delete",
                 success=False,
                 text="Keine Termine zum Löschen. Frag erst nach Terminen.",
+                kind=RESULT_KIND_NOT_FOUND,
             )
 
         lower = title.lower()
@@ -1042,6 +1094,7 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_delete",
                 success=False,
                 text=f"Kein Termin mit '{title}' in den letzten Ergebnissen gefunden.",
+                kind=RESULT_KIND_NOT_FOUND,
             )
 
         if len(matches) > 1:
@@ -1051,6 +1104,7 @@ class CalendarCommandHandler(CommandHandler):
                 success=False,
                 text=f"Mehrere Treffer für '{title}':\n{names}\n"
                 "Bitte genauer angeben oder Index nutzen (z.B. lösche den 1. termin).",
+                kind=RESULT_KIND_NEEDS_INPUT,
             )
 
         event = matches[0]

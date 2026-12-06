@@ -1503,3 +1503,139 @@ def test_1735_past_proposal_then_ja_creates_once():
     second = rc.execute("termin_create", proposed)
     assert second.action_deferred is False
     cal.create_event.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# #1756 F11: termin_delete per Event-ID trotz gefuelltem _last_events
+# ---------------------------------------------------------------------------
+
+_ID_A = "5ab846d8-dc2d-4336-8ba3-ea5ac848f111"
+_ID_B = "05326c66-2297-4397-ae7b-5f36cbc3713e"
+
+
+def _delete_handler(*events):
+    cal = MagicMock()
+    handler = CalendarCommandHandler(calendar=cal)
+    handler._last_events = list(events)
+    return cal, handler
+
+
+def test_1756_delete_by_cached_id():
+    """D1a: exakte ID aus _last_events wird geloescht, nicht als Titel gesucht."""
+    cal, handler = _delete_handler(_make_event("Testtermin", _ID_A))
+    result = handler.execute("termin_delete", f"lösche termin {_ID_A}")
+    assert result.success is True, result.text
+    cal.delete_event.assert_called_once_with(_ID_A)
+    assert result.text == "Termin gelöscht: Testtermin"
+    assert handler._last_events == []  # D3
+
+
+def test_1756_delete_by_cached_id_with_hash_prefix():
+    """Die Anzeige "[#<id>]" darf mit "#" uebernommen werden."""
+    cal, handler = _delete_handler(_make_event("Testtermin", _ID_A))
+    result = handler.execute("termin_delete", f"termin löschen #{_ID_A}")
+    assert result.success is True, result.text
+    cal.delete_event.assert_called_once_with(_ID_A)
+
+
+def test_1756_delete_by_uncached_id():
+    """D1c: ID nicht im Cache, kein Titel-Treffer -> direkt ans Backend."""
+    cal, handler = _delete_handler(_make_event("Testtermin", _ID_A))
+    result = handler.execute("termin_delete", f"lösche termin {_ID_B}")
+    assert result.success is True, result.text
+    cal.delete_event.assert_called_once_with(_ID_B)
+    assert [e.event_id for e in handler._last_events] == [_ID_A]
+
+
+def test_1756_two_ids_in_sequence_like_llm_multiline():
+    """Live-Fall #1756: Suche fand A, das LLM loescht A und B nacheinander."""
+    cal, handler = _delete_handler(_make_event("Testtermin", _ID_A))
+    first = handler.execute("termin_delete", f"lösche termin {_ID_A}")
+    second = handler.execute("termin_delete", f"lösche termin {_ID_B}")
+    assert first.success is True and second.success is True
+    assert [c.args[0] for c in cal.delete_event.call_args_list] == [_ID_A, _ID_B]
+
+
+def test_1756_title_delete_unchanged():
+    cal, handler = _delete_handler(
+        _make_event("Zahnarzt", "evt1"), _make_event("Meeting", "evt2")
+    )
+    result = handler.execute("termin_delete", "lösche termin zahnarzt")
+    assert result.success is True
+    cal.delete_event.assert_called_once_with("evt1")
+
+
+def test_1756_title_multiple_matches_is_question():
+    cal, handler = _delete_handler(
+        _make_event("Testtermin", _ID_A), _make_event("Testtermin", _ID_B)
+    )
+    result = handler.execute("termin_delete", "lösche termin testtermin")
+    assert result.success is False
+    assert result.text.startswith("Mehrere Treffer für 'testtermin'")
+    assert result.kind == "needs_input"
+    cal.delete_event.assert_not_called()
+
+
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("target", ["gibtsnicht", "Steuerberater", "abc1"])
+def test_1756_unknown_target_is_not_found_without_backend_call(cached, target, caplog):
+    """D2: unbekannter Titel bzw. kein ID-Muster -> not_found, kein ERROR-Log."""
+    events = [_make_event("Zahnarzt", "evt1")] if cached else []
+    cal, handler = _delete_handler(*events)
+    with caplog.at_level("DEBUG"):
+        result = handler.execute("termin_delete", f"lösche termin {target}")
+    assert result.success is False
+    assert result.kind == "not_found"
+    assert f"Kein Termin mit '{target}'" in result.text
+    cal.delete_event.assert_not_called()
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_1756_backend_error_stays_error():
+    """D2: echte Backend-Fehler beim Loeschen bleiben kind=error."""
+    cal, handler = _delete_handler(_make_event("Testtermin", _ID_A))
+    cal.delete_event.side_effect = RuntimeError("Server 500")
+    result = handler.execute("termin_delete", f"lösche termin {_ID_A}")
+    assert result.success is False
+    assert result.kind == "error"
+    assert [e.event_id for e in handler._last_events] == [_ID_A]
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        (_ID_A, True),
+        ("3fq7l2m1k8o0abcdef12345678", True),  # Google base32hex
+        ("040000008200E00074C5B7101A82E008", True),  # Outlook-UID
+        ("abc123@google.com", True),
+        ("gibtsnicht", False),  # keine Ziffer
+        ("abc1", False),  # zu kurz
+        ("zahn arzt 2026", False),  # Leerraum
+        ("", False),
+    ],
+)
+def test_1756_looks_like_event_id(token, expected):
+    from elder_berry.comms.commands.calendar_commands import _looks_like_event_id
+
+    assert _looks_like_event_id(token) is expected
+
+
+# ---------------------------------------------------------------------------
+# #1758 F12: Bestaetigung von termin_create nennt das Datum
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("termin Testtermin am nächsten Sonntag um 9", "am So 13.12."),
+        ("termin Testtermin morgen 14 uhr", "am Mo 07.12."),
+        ("termin Testtermin heute 18:00", "am So 06.12."),
+        ("termin Testtermin 05.01.2027 10:00", "am Di 05.01.2027"),
+    ],
+)
+def test_1758_create_confirmation_names_date(text, label):
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", text)
+    assert result.action_deferred is False, result.text
+    assert result.text == f"Termin erstellt {label}: Zahnarzt (id=c1)"
