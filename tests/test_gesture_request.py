@@ -15,6 +15,12 @@ def test_default_is_wave() -> None:
     assert GestureRequest().gesture == "wave"
 
 
+@pytest.mark.parametrize("name", ["wave", "wave_left", "wave_both"])
+def test_known_gestures(name) -> None:
+    """Rechter, linker und beide Bildarme (#1740)."""
+    assert GestureRequest(gesture=name).gesture == name
+
+
 def test_unknown_gesture_rejected() -> None:
     with pytest.raises(ValidationError):
         GestureRequest(gesture="dance")  # type: ignore[arg-type]

@@ -147,10 +147,11 @@ def parse_args() -> argparse.Namespace:
         "--rig-arm",
         action="store_true",
         help=(
-            "Opt-in: V2-Rig mit beweglichem rechten Bildarm (elder-berry#1732, "
-            "impliziert --rig-v2). Taste W oder POST /avatar/gesture "
-            '{"gesture": "wave"} winkt. Mit --benchmark-scene winkt die '
-            "Messszene zu festen Zeiten. Default aus."
+            "Opt-in: V2-Rig mit beiden beweglichen Bildarmen (elder-berry#1740, "
+            "impliziert --rig-v2). Tasten W/Q/Leertaste winken rechts/links/beide, "
+            "P schaltet die Armhaltung; POST /avatar/gesture mit "
+            '{"gesture": "wave" | "wave_left" | "wave_both"}. Mit '
+            "--benchmark-scene winkt die Messszene zu festen Zeiten. Default aus."
         ),
     )
     parser.add_argument(

@@ -103,7 +103,7 @@ def _report(**overrides) -> BenchmarkReport:
     values = dict(
         mode="rig-v2",
         commit="abc1234",
-        manifest_version="saleria-v2-armprobe-03",
+        manifest_version="saleria-v2-armprobe-links-01",
         width=720,
         height=1280,
         rotation=180,
@@ -138,7 +138,7 @@ class TestReport:
     def test_lines_mention_key_figures(self) -> None:
         text = "\n".join(_report().lines())
         assert "rig-v2 @ abc1234" in text
-        assert "saleria-v2-armprobe-03" in text
+        assert "saleria-v2-armprobe-links-01" in text
         assert "1800 Frames" in text
         assert "Rückfall-Frames 0" in text
         assert "p95 34.00" in text
@@ -201,7 +201,7 @@ def test_short_run_over_real_path(old_assets: Path, rig: bool) -> None:
     assert report.driver == "dummy"
     assert report.rotation == 180
     if rig:
-        assert report.manifest_version == "saleria-v2-armprobe-03"
+        assert report.manifest_version == "saleria-v2-armprobe-links-01"
         assert report.rig_frames == report.frames
         assert report.fallback_frames == 0
     else:
@@ -234,5 +234,10 @@ def test_short_run_with_arm_waves(old_assets: Path) -> None:
 def test_gesture_times_scale() -> None:
     from elder_berry.robot.display_benchmark import gesture_times
 
-    assert gesture_times(60.0) == [6.0, 20.0, 30.5, 50.0]
-    assert gesture_times(30.0) == [3.0, 10.0, 15.25, 25.0]
+    assert gesture_times(60.0) == [
+        (6.0, "wave"),
+        (20.0, "wave_left"),
+        (30.5, "wave_both"),
+        (50.0, "wave_both"),
+    ]
+    assert [at for at, _ in gesture_times(30.0)] == [3.0, 10.0, 15.25, 25.0]

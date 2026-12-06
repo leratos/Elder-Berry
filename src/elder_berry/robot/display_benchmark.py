@@ -68,13 +68,18 @@ _SCENE_60S: tuple[tuple[float, str | None, bool | None], ...] = (
     (45.0, "neutral", None),
 )
 # Winken (Sekunde bei 60 s); je 3,45 s laut Manifest (#1732).
-_GESTURES_60S: tuple[float, ...] = (6.0, 20.0, 30.5, 50.0)
+_GESTURES_60S: tuple[tuple[float, str], ...] = (
+    (6.0, "wave"),
+    (20.0, "wave_left"),
+    (30.5, "wave_both"),
+    (50.0, "wave_both"),
+)
 SCENE_DESCRIPTION = (
     "0-15 s neutral/Idle/Blink; 15-30 s Sprechen (synthetische Kurve); "
     "30-45 s cheerful/angry/sad/thoughtful je 4 s (thoughtful 3 s); "
     "45-60 s neutral"
 )
-GESTURE_DESCRIPTION = "Winken bei 6/20/30,5/50 s"
+GESTURE_DESCRIPTION = "Winken rechts 6 s, links 20 s, beide 30,5/50 s"
 AUDIO_SOURCE = "synthetisch: |sin(2π·4 Hz·t)| mit Pause 0,3 s je 2 s, 50-ms-Buckets"
 
 
@@ -84,10 +89,10 @@ def scene_events(duration_s: float) -> list[tuple[float, str | None, bool | None
     return [(at * scale, emotion, speak) for at, emotion, speak in _SCENE_60S]
 
 
-def gesture_times(duration_s: float) -> list[float]:
-    """Startzeiten des Winkens, proportional auf ``duration_s`` skaliert."""
+def gesture_times(duration_s: float) -> list[tuple[float, str]]:
+    """Startzeiten und Namen der Gesten, proportional auf ``duration_s`` skaliert."""
     scale = duration_s / 60.0
-    return [at * scale for at in _GESTURES_60S]
+    return [(at * scale, name) for at, name in _GESTURES_60S]
 
 
 def synthetic_track(seconds: float) -> AmplitudeTrack:
@@ -320,8 +325,8 @@ def run_display_benchmark(
                 elif speaking is False:
                     controller.set_speaking(False)
                 next_event += 1
-            while next_gesture < len(gestures) and gestures[next_gesture] <= elapsed:
-                renderer.start_gesture()  # type: ignore[attr-defined]
+            while next_gesture < len(gestures) and gestures[next_gesture][0] <= elapsed:
+                renderer.start_gesture(gestures[next_gesture][1])  # type: ignore[attr-defined]
                 next_gesture += 1
             frame()
         measured = time.monotonic() - start

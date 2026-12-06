@@ -121,10 +121,11 @@ class RPi5AvatarDisplay(AvatarDisplay):
         # M3-Opt-in (elder-berry#1657): Saleria-V2-Kopf-Rig fuer Zustaende mit
         # passendem V2-Layersatz; alles andere zeichnet weiter der Bestand.
         self._rig_v2 = rig_v2
-        # M4-Opt-in (#1732): bewegliche Arme im V2-Rig (impliziert V2).
+        # M4-Opt-in (#1732/#1740): bewegliche Arme im V2-Rig (impliziert V2).
         self._rig_arm = rig_arm
-        # Vom REST-Thread angeforderte Geste, vom Render-Thread abgeholt.
-        self._pending_gesture: str | None = None
+        # Vom REST-Thread angeforderte Gesten, vom Render-Thread abgeholt
+        # (Liste: rechts und links kurz nacheinander geht nicht verloren).
+        self._pending_gestures: list[str] = []
 
         self._renderer: LayeredSpriteRenderer | None = None
         self._thread: threading.Thread | None = None
@@ -215,7 +216,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
         if not self._rig_arm:
             return False
         with self._lock:
-            self._pending_gesture = gesture
+            self._pending_gestures.append(gesture)
         return True
 
     def get_state(self) -> dict[str, Any]:
@@ -293,11 +294,11 @@ class RPi5AvatarDisplay(AvatarDisplay):
                     emotion_int = self._emotion_intensity
                     speaking = self._speaking
                     audio_meta = self._audio_meta
-                    gesture = self._pending_gesture
-                    self._pending_gesture = None
-                if gesture is not None:
-                    start = getattr(self._renderer, "start_gesture", None)
-                    if start is not None:
+                    gestures = self._pending_gestures
+                    self._pending_gestures = []
+                start = getattr(self._renderer, "start_gesture", None)
+                if start is not None:
+                    for gesture in gestures:
                         start(gesture)
 
                 # Controller statt direkter Renderer-Aufrufe. set_emotion nur bei

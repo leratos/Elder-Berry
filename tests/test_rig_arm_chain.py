@@ -21,13 +21,13 @@ def spec():
 
 class TestKinematics:
     def test_rest_keeps_pivots(self, spec) -> None:
-        chain = spec.chain
+        chain = spec.chains["arm_right"]
         joints, absolute = chain.solve(REST)
         assert joints == (chain.shoulder, chain.elbow, chain.wrist)
         assert absolute == (0.0, 0.0, 0.0)
 
     def test_shoulder_carries_elbow_and_wrist(self, spec) -> None:
-        chain = spec.chain
+        chain = spec.chains["arm_right"]
         (_, elbow, wrist), absolute = chain.solve(ArmPose(angles=(-10.0, 0.0, 0.0)))
         ex, ey = rotate((chain.elbow[0] - 590, chain.elbow[1] - 371), -10)
         assert elbow == pytest.approx((590 + ex, 371 + ey))
@@ -39,13 +39,15 @@ class TestKinematics:
         assert absolute == (-10.0, -10.0, -10.0)
 
     def test_projection_shortens_forearm(self, spec) -> None:
-        chain = spec.chain
+        chain = spec.chains["arm_right"]
         (_, elbow, wrist), _ = chain.solve(ArmPose(forearm_length=0.5))
         full = math.dist(chain.elbow, chain.wrist)
         assert math.dist(elbow, wrist) == pytest.approx(full / 2)
 
     def test_angles_clamped_to_limits(self, spec) -> None:
-        _, absolute = spec.chain.solve(ArmPose(angles=(-90.0, 30.0, 40.0)))
+        _, absolute = spec.chains["arm_right"].solve(
+            ArmPose(angles=(-90.0, 30.0, 40.0))
+        )
         assert absolute == (-20.0, -20.0, -15.0)  # Grenzen −20/0/5
 
 
