@@ -11,6 +11,9 @@ Szene (Zeiten bei 60 s, bei anderer Dauer proportional):
 - 15–30 s: Sprechen mit fester synthetischer Lautstärkekurve (Lip-Sync)
 - 30–45 s: Emotionswechsel cheerful → angry → sad → thoughtful
 - 45–60 s: Rückkehr zu Neutral
+- mit beweglichen Armen (``--rig-arm``, #1732) zusätzlich Winken bei 6 s
+  (Idle), 20 s (Sprechen), 30,5 s (Emotionswechsel) und 50 s; ohne Arme sind
+  diese Ereignisse wirkungslos, die Szene bleibt sonst gleich
 
 Reproduzierbar: Blink/Idle laufen mit festem Seed, die Mundfolge kommt aus
 einer festen Kurve (kein Zufall), die Kopfneigung im Rig aus der Sinus-
@@ -18,7 +21,8 @@ Automatik. Vor der Messung läuft eine Aufwärmphase (Neutral), die nicht zählt
 
 Kennzahlen je Lauf: Frames, effektive FPS, Frame-Intervall (Mittel/p95/Max),
 Kompositionszeit vor dem Present (Mittel/p95/Max) und Budgetüberschreitungen.
-Im Rig-Modus zusätzlich Rig- und Rückfall-Frames.
+Im Rig-Modus zusätzlich Rig- und Rückfall-Frames, mit Armen die Frames mit
+bewegtem Arm.
 """
 
 from __future__ import annotations
@@ -63,11 +67,14 @@ _SCENE_60S: tuple[tuple[float, str | None, bool | None], ...] = (
     (42.0, "thoughtful", None),
     (45.0, "neutral", None),
 )
+# Winken (Sekunde bei 60 s); je 3,45 s laut Manifest (#1732).
+_GESTURES_60S: tuple[float, ...] = (6.0, 20.0, 30.5, 50.0)
 SCENE_DESCRIPTION = (
     "0-15 s neutral/Idle/Blink; 15-30 s Sprechen (synthetische Kurve); "
     "30-45 s cheerful/angry/sad/thoughtful je 4 s (thoughtful 3 s); "
     "45-60 s neutral"
 )
+GESTURE_DESCRIPTION = "Winken bei 6/20/30,5/50 s"
 AUDIO_SOURCE = "synthetisch: |sin(2π·4 Hz·t)| mit Pause 0,3 s je 2 s, 50-ms-Buckets"
 
 
@@ -75,6 +82,12 @@ def scene_events(duration_s: float) -> list[tuple[float, str | None, bool | None
     """Szenen-Ereignisse, proportional auf ``duration_s`` skaliert."""
     scale = duration_s / 60.0
     return [(at * scale, emotion, speak) for at, emotion, speak in _SCENE_60S]
+
+
+def gesture_times(duration_s: float) -> list[float]:
+    """Startzeiten des Winkens, proportional auf ``duration_s`` skaliert."""
+    scale = duration_s / 60.0
+    return [at * scale for at in _GESTURES_60S]
 
 
 def synthetic_track(seconds: float) -> AmplitudeTrack:
@@ -129,6 +142,7 @@ class BenchmarkReport:
     budget_ms: float
     rig_frames: int | None = None
     fallback_frames: int | None = None
+    arm_frames: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -140,6 +154,8 @@ class BenchmarkReport:
             if self.rig_frames is not None
             else ""
         )
+        if self.arm_frames is not None:
+            rig += f", Arm-Frames {self.arm_frames}"
         return [
             f"Modus {self.mode} @ {self.commit}"
             + (f", Manifest {self.manifest_version}" if self.manifest_version else ""),
@@ -215,6 +231,7 @@ def current_commit() -> str:
 def run_display_benchmark(
     *,
     rig: bool,
+    arm: bool = False,
     width: int,
     height: int,
     fullscreen: bool,
@@ -230,6 +247,8 @@ def run_display_benchmark(
 
     Args:
         rig: ``True`` → RigRenderer (wie ``--rig-v2``), sonst Bestand.
+        arm: Bewegliche Arme (wie ``--rig-arm``, impliziert ``rig``); die Szene
+            winkt dann zu festen Zeiten.
         renderer_factory: Nur für Tests; ersetzt den Renderer-Aufbau.
 
     Returns:
@@ -241,10 +260,12 @@ def run_display_benchmark(
 
     if renderer_factory is not None:
         renderer = renderer_factory()
-    elif rig:
+    elif rig or arm:
         from elder_berry.avatar.rig_renderer import RigRenderer
 
-        renderer = RigRenderer(assets_dir=assets_dir, crossfade_scope=crossfade_scope)
+        renderer = RigRenderer(
+            assets_dir=assets_dir, crossfade_scope=crossfade_scope, arm=arm
+        )
     else:
         renderer = LayeredSpriteRenderer(
             assets_dir=assets_dir, crossfade_scope=crossfade_scope
@@ -257,8 +278,10 @@ def run_display_benchmark(
         controller.set_emotion("neutral")
         probe = FrameProbe(renderer, time.perf_counter)
         manifest_version = _manifest_version(renderer)
-        if manifest_version is None and rig:
+        if manifest_version is None and (rig or arm):
             logger.warning("Rig-Modus angefordert, aber V2-Rig nicht geladen")
+        if arm and not getattr(renderer, "arm_active", False):
+            logger.warning("Arme angefordert, aber nicht aktiv (Manifest ohne arms?)")
 
         def frame() -> None:
             probe.start_frame()
@@ -275,6 +298,9 @@ def run_display_benchmark(
 
         rig_start = getattr(renderer, "rig_frames", None)
         fallback_start = getattr(renderer, "fallback_frames", None)
+        arm_start = getattr(renderer, "arm_frames", None) if arm else None
+        gestures = gesture_times(duration_s) if arm else []
+        next_gesture = 0
         events = scene_events(duration_s)
         speak_seconds = events[2][0] - events[1][0]
         track = synthetic_track(speak_seconds)
@@ -294,6 +320,9 @@ def run_display_benchmark(
                 elif speaking is False:
                     controller.set_speaking(False)
                 next_event += 1
+            while next_gesture < len(gestures) and gestures[next_gesture] <= elapsed:
+                renderer.start_gesture()  # type: ignore[attr-defined]
+                next_gesture += 1
             frame()
         measured = time.monotonic() - start
         driver = pygame.display.get_driver() if pygame.display.get_init() else "-"
@@ -304,7 +333,7 @@ def run_display_benchmark(
     intervals = probe.intervals_ms
     compositions = probe.compositions_ms
     report = BenchmarkReport(
-        mode="rig-v2" if rig else "bestand",
+        mode="rig-v2-arm" if arm else ("rig-v2" if rig else "bestand"),
         commit=current_commit(),
         manifest_version=manifest_version,
         width=width,
@@ -317,7 +346,7 @@ def run_display_benchmark(
         seed=seed,
         warmup_s=warmup_s,
         duration_s=round(measured, 3),
-        scene=SCENE_DESCRIPTION,
+        scene=SCENE_DESCRIPTION + ("; " + GESTURE_DESCRIPTION if arm else ""),
         audio_source=AUDIO_SOURCE,
         frames=frames,
         effective_fps=round(frames / measured, 2) if measured > 0 else 0.0,
@@ -340,6 +369,11 @@ def run_display_benchmark(
         fallback_frames=(
             renderer.fallback_frames - fallback_start  # type: ignore[attr-defined]
             if fallback_start is not None
+            else None
+        ),
+        arm_frames=(
+            renderer.arm_frames - arm_start  # type: ignore[attr-defined]
+            if arm_start is not None
             else None
         ),
     )

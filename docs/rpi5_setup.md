@@ -217,6 +217,29 @@ neutral → Sprechen → Emotionswechsel → neutral). Abnahme: Der Rig-Lauf
 erreicht bei gleicher Begrenzung die FPS des Bestands, und `Rückfall-Frames`
 ist 0. Einen auffälligen Ausreißer einmal wiederholen.
 
+**Bewegliche Arme (elder-berry#1732):** gleiche Szene, zusätzlich winkt Saleria
+bei 6, 20, 30,5 und 50 s (Idle, Sprechen, Emotionswechsel, neutral). Vergleich
+gegen das Kopf-Rig ohne Arm:
+
+```bash
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --rig-v2 --benchmark-out ~/bench_rig.json
+.venv/bin/python scripts/start_rpi5.py --benchmark-scene --rig-arm --benchmark-out ~/bench_arm.json
+```
+
+Der Bericht weist `Arm-Frames` aus, also Frames mit bewegtem Arm (rund 400 bei
+4 × 3,45 s und 30 FPS). Abnahme: Der Arm-Lauf hält die FPS des Kopf-Rigs,
+`Rückfall-Frames` ist 0, und Budgetüberschreitungen treten nicht häufiger auf.
+
+**Sichtprobe am Display:** `--rig-arm` vorübergehend per Drop-in setzen (wie
+`--rig-v2` oben, Token stehen lassen) und den Dienst neu starten. Danach über
+den Tunnel winken lassen:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/avatar/gesture   -H "Content-Type: application/json"   -H "X-Saleria-Robot-Token: $ELDER_BERRY_ROBOT_TOKEN"   -d '{"gesture": "wave"}'
+```
+
+Rückweg: `--rig-arm` aus dem Drop-in entfernen und den Dienst neu starten.
+
 ---
 
 ## Tower-Verbindung

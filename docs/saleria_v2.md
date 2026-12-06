@@ -9,9 +9,10 @@ Stand: elder-berry#1704. Gilt für das Display am RPi5 und beide Selfie-Wege
 ## Paket
 
 - Assets: `src/elder_berry/avatar/assets_rig/saleria_v2/`, Version
-  `saleria-v2-brauenprobe-03` (Freigabe Kopf/Brauen #1695, gemeinsamer Körper
-  `relaxed` #1666).
-- Beim Laden prüft der Code die SHA-256 aller 45 Ebenen gegen `manifest.json`.
+  `saleria-v2-armprobe-03`. Darin: Kopf und Brauen (Freigabe #1695), der
+  gemeinsame Körper `relaxed` (#1666) und der bewegliche rechte Bildarm aus
+  Armprobe 03 (#1730, Sichtfreigabe #1731).
+- Beim Laden prüft der Code die SHA-256 aller 50 Ebenen gegen `manifest.json`.
   Bei Abweichung zeichnet der Bestand.
 - Der bisherige Satz unter `src/elder_berry/avatar/assets/` bleibt unverändert
   und ist jederzeit über `renderer: legacy` erreichbar.
@@ -106,6 +107,50 @@ Auf jedem betroffenen Rechner, Ergebnis ins Journal:
 
 Die produktive Aktivierung, also `renderer: v2` als Standard für Display und
 Selfie, legt Lera nach der Geräteabnahme (#1703) gesondert fest.
+
+## Bewegliche Arme (M4, Opt-in)
+
+Stand: elder-berry#1732. Der rechte Arm aus Bildsicht kann winken. Er ist
+**nur am Display und nur per Opt-in** aktiv: `scripts/start_rpi5.py --rig-arm`.
+Das Flag schließt `--rig-v2` ein. Ohne das Flag bleibt alles wie bisher, auch
+beim Standard `renderer: v2`. Das Selfie zeigt nie den Arm.
+
+- Auslösen:
+  - Taste **W** im Fenster
+  - `POST /avatar/gesture` mit `{"gesture": "wave"}` (Robot-Token wie bei
+    `/avatar/emotion`). Ohne `--rig-arm` antwortet die API mit
+    `success: false`.
+- Ablauf: Die Geste dauert 3,45 s:
+  - 0,9 s Heben
+  - 1,65 s Pendeln: drei Winker, an den Rändern weich ein- und ausgeblendet
+  - 0,9 s Senken
+- Gesicht, Kopfneigung, Blinzeln, Lip-Sync und Emotion laufen während der
+  Geste weiter. Eine zweite Geste während einer laufenden wird ignoriert.
+- Ruhepose: Der Arm ist aus Einzelteilen zusammengesetzt. Gegenüber dem
+  bisherigen Körper weichen im Ärmelbereich etwa 154 Pixel leicht ab
+  (Armprobe 03).
+- Aufwand: In Ruhe ist der Arm in den Hintergrund gebacken, der Aufwand pro
+  Frame bleibt wie beim Kopf-Rig. Nur während der Geste wird der größere
+  Ausschnitt `dynamic_rect_xywh` neu komponiert. Am Laptop kostet das etwa
+  1,7 ms mehr pro Frame; die Messung am Pi steht aus.
+- Log:
+  - `V2-Rig geladen: … bewegliche Arme aktiv`
+  - `Geste gestartet: wave (3.45 s)`
+  - ohne `arms`-Abschnitt im Manifest: Warnung, dann das Kopf-Rig ohne Arm
+
+Abnahme am Laptop:
+
+```bash
+python scripts/start_rpi5.py --windowed --rotation 0 --rig-arm
+```
+
+Kriterien:
+- W während echter Sprachausgabe: drei Winker, Blinzeln läuft weiter.
+- Gelenke bleiben geschlossen.
+- Die Hand bleibt im Bild.
+- Danach kehrt der Arm in die Ruhepose zurück.
+
+Messung am Pi: siehe `docs/rpi5_setup.md`.
 
 ## Rückweg nach der Freigabe
 

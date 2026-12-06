@@ -81,6 +81,14 @@ class AvatarDisplay(ABC):
         """Gibt aktuellen Avatar-Zustand zurück."""
         pass
 
+    def trigger_gesture(self, gesture: str) -> bool:
+        """Löst eine Geste aus (elder-berry#1732).
+
+        Default: keine Gesten (``False``). Nur die RPi5-Anzeige mit
+        beweglichen Armen (``--rig-arm``) überschreibt das.
+        """
+        return False
+
 
 class SensorManager(ABC):
     """ABC für Sensor-Abfragen."""

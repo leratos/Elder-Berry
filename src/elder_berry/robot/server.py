@@ -50,6 +50,7 @@ from elder_berry.robot.alexa_skill_handler import (
     AlexaVerificationError,
 )
 from elder_berry.robot.camera_controller import CameraController
+from elder_berry.robot.gesture_request import GestureRequest
 from elder_berry.robot.harmony_adapter import HarmonyAdapter
 from elder_berry.robot.harmony_layout_manager import HarmonyLayoutManager
 from elder_berry.robot.harmony_scene_manager import (
@@ -378,6 +379,25 @@ class RobotServer:
                 )
 
             resp = ApiResponse(success=True, message="Avatar aktualisiert")
+            return asdict(resp)
+
+        @self.app.post("/avatar/gesture")
+        def avatar_gesture(request: GestureRequest) -> dict[str, Any]:
+            # gesture ist ein Literal (Pydantic weist Unbekanntes mit 422 ab).
+            accepted = self._avatar.trigger_gesture(request.gesture)
+            logger.info(
+                "Avatar Geste: %s (%s)",
+                safe_log(request.gesture),
+                "angenommen" if accepted else "nicht verfügbar",
+            )
+            resp = ApiResponse(
+                success=accepted,
+                message=(
+                    "Geste angenommen"
+                    if accepted
+                    else "Geste nicht verfügbar (keine beweglichen Arme aktiv)"
+                ),
+            )
             return asdict(resp)
 
         @self.app.post("/motor/drive")

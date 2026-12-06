@@ -108,6 +108,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
         rotation: int = DEFAULT_ROTATION,
         crossfade_scope: CrossfadeScope = CrossfadeScope.FULL,
         rig_v2: bool = False,
+        rig_arm: bool = False,
     ) -> None:
         self._width = width
         self._height = height
@@ -120,6 +121,10 @@ class RPi5AvatarDisplay(AvatarDisplay):
         # M3-Opt-in (elder-berry#1657): Saleria-V2-Kopf-Rig fuer Zustaende mit
         # passendem V2-Layersatz; alles andere zeichnet weiter der Bestand.
         self._rig_v2 = rig_v2
+        # M4-Opt-in (#1732): bewegliche Arme im V2-Rig (impliziert V2).
+        self._rig_arm = rig_arm
+        # Vom REST-Thread angeforderte Geste, vom Render-Thread abgeholt.
+        self._pending_gesture: str | None = None
 
         self._renderer: LayeredSpriteRenderer | None = None
         self._thread: threading.Thread | None = None
@@ -205,6 +210,14 @@ class RPi5AvatarDisplay(AvatarDisplay):
             # Inline-Random fällt.
             self._audio_meta = audio_meta if is_speaking else None
 
+    def trigger_gesture(self, gesture: str) -> bool:
+        """Merkt eine Geste für den Render-Thread vor (nur mit ``--rig-arm``)."""
+        if not self._rig_arm:
+            return False
+        with self._lock:
+            self._pending_gesture = gesture
+        return True
+
     def get_state(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -220,6 +233,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
 
         V2, wenn ``--rig-v2`` gesetzt ist (erzwingt) oder die wirksame
         Avatar-Config ``renderer: v2`` enthält (#1704). Sonst Bestand.
+        ``--rig-arm`` (#1732) erzwingt V2 mit beweglichen Armen.
         """
         from elder_berry.avatar.avatar_config_loader import (
             RENDERER_V2,
@@ -227,7 +241,9 @@ class RPi5AvatarDisplay(AvatarDisplay):
         )
 
         reason = None
-        if self._rig_v2:
+        if self._rig_arm:
+            reason = "--rig-arm"
+        elif self._rig_v2:
             reason = "--rig-v2"
         elif configured_renderer(self._assets_dir) == RENDERER_V2:
             reason = "avatar_config renderer: v2"
@@ -238,6 +254,7 @@ class RPi5AvatarDisplay(AvatarDisplay):
             return RigRenderer(
                 assets_dir=self._assets_dir,
                 crossfade_scope=self._crossfade_scope,
+                arm=self._rig_arm,
             )
         logger.info("Avatar: LayeredSpriteRenderer (Bestand, renderer: legacy)")
         return LayeredSpriteRenderer(
@@ -276,6 +293,12 @@ class RPi5AvatarDisplay(AvatarDisplay):
                     emotion_int = self._emotion_intensity
                     speaking = self._speaking
                     audio_meta = self._audio_meta
+                    gesture = self._pending_gesture
+                    self._pending_gesture = None
+                if gesture is not None:
+                    start = getattr(self._renderer, "start_gesture", None)
+                    if start is not None:
+                        start(gesture)
 
                 # Controller statt direkter Renderer-Aufrufe. set_emotion nur bei
                 # Änderung des (Emotion, Confidence)-Paares weiterreichen: ein

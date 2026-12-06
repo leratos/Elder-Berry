@@ -110,7 +110,7 @@ class TestV2Path:
         init.assert_not_called()  # kein Mixer/ALSA auf dem Server
         legacy.render_to_file.assert_not_called()
         assert result.render_path == PATH_V2
-        assert result.reason == "saleria-v2-brauenprobe-03"
+        assert result.reason == "saleria-v2-armprobe-03"
         image = pg.image.load(str(target))
         assert image.get_size() == (512, 1024)
         assert pg.image.tobytes(image, "RGB") == self._expected(
