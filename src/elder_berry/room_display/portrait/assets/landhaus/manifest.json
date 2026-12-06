@@ -1,0 +1,121 @@
+{
+  "source": "Silvester_PC_Test_Landhaus_OpenAI.zip (elder-berry#1767, Freigabe #1766)",
+  "source_zip_sha256": "44ffaf119ce0caa30c94d76c7d0c857cdf61eff568a0a861f4c293465a23a953",
+  "size": [
+    1280,
+    720
+  ],
+  "box_convention": "[links, oben, rechts, unten), rechts/unten exklusiv",
+  "files": {
+    "landscape": {
+      "file": "landhaus.png",
+      "sha256": "b4e5ffa53e4dc506955b13c118f7de5fad1db82c611aa3819aa6db96dae46434"
+    },
+    "shock": {
+      "file": "schockbild.jpg",
+      "sha256": "3c36549cd909c4db52186471a02141956d572e6c1e321add4c6793a741bc4e7c"
+    },
+    "demo_portrait": {
+      "file": "demo_portraet.jpg",
+      "sha256": "5839fdc2c120f2d359232e8e979c4c34cd6048e82080e63a1d03f55b17a1d6dd"
+    }
+  },
+  "layers": {
+    "F1": {
+      "file": "f1.png",
+      "box": [
+        624,
+        414,
+        685,
+        500
+      ],
+      "mode": "RGB",
+      "source_sha256": "0e792bc854e126dc93af543b06d80a78e30272d238c7343497a593afc9fa19bb",
+      "sha256": "33ba432197727962095b2299ec271cd0cbb121e4e87364a18537466312087e6b"
+    },
+    "G1": {
+      "file": "g1.png",
+      "box": [
+        839,
+        270,
+        917,
+        355
+      ],
+      "mode": "RGB",
+      "source_sha256": "6f238f0a42dbeaa09b1eb574cc41871f7cd9f77541674394dd288d87de6bde41",
+      "sha256": "0df056bdf9ac1c81fb2f6187a30b557c91a017b834d9bb62ca35e80ea15e1775"
+    },
+    "G2": {
+      "file": "g2.png",
+      "box": [
+        989,
+        402,
+        1057,
+        497
+      ],
+      "mode": "RGB",
+      "source_sha256": "c93771fd2a73ca70e28683e438495394d28c091fc6effe177fd2547e8da04901",
+      "sha256": "820646232f22b4d9ca8470488927340c517cb2c809d3d6215ba4639e82b52885"
+    },
+    "G3": {
+      "file": "g3.png",
+      "box": [
+        624,
+        414,
+        685,
+        500
+      ],
+      "mode": "RGB",
+      "source_sha256": "fb9f6bdf8a9965ce0b2b90ed5db8ff5d31f0bbd666b749b3f6770a96ca87f7d1",
+      "sha256": "a116792d4b30197ec105077019e5fb1db8ee3a4474da4b0bc41d9f1f46e75aa7"
+    },
+    "N1": {
+      "file": "n1.png",
+      "box": [
+        80,
+        560,
+        1200,
+        696
+      ],
+      "mode": "RGBA",
+      "source_sha256": "18f13300fba4a19d002ea38c89bfba7c77c0bdc13bfebb2788f6987980a5a86d",
+      "sha256": "dcac9e3458022b421850a293b5138195c23c1cccdc70b6be270cdcde269abc3b"
+    },
+    "T1": {
+      "file": "t1.png",
+      "box": [
+        774,
+        412,
+        849,
+        532
+      ],
+      "mode": "RGB",
+      "source_sha256": "9a431422f7a9672fd217cf7b1810204b93fec9055088d54b9bad220df4e78fa7",
+      "sha256": "16a61d955a48f0e3f2b6190218ab57fd634d14bbcbd3fb685a35ef544a5f5b79"
+    },
+    "T2": {
+      "file": "t2.png",
+      "box": [
+        774,
+        412,
+        849,
+        532
+      ],
+      "mode": "RGB",
+      "source_sha256": "33fdc7ff5fc5afe1718a191b7af9d632268e58043e462eeb417ac2df1dc2e5f8",
+      "sha256": "0b47f4a97bd1f71d0e78556522fbfe573e5756baabbddaa0a182810469413e09"
+    },
+    "T3": {
+      "file": "t3.png",
+      "box": [
+        774,
+        412,
+        849,
+        532
+      ],
+      "mode": "RGB",
+      "source_sha256": "c1dd4947cfc1f29660f423794de100ea7c2aa356280aa4f7259f644556c2e341",
+      "sha256": "437e7cae980238f77a9a6c28e2083acd3fab9d59314e1ca6298a454ec620be30"
+    }
+  }
+}
