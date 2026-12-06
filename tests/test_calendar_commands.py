@@ -11,7 +11,6 @@ from elder_berry.comms.commands.calendar_commands import (
     TERMIN_SEARCH_PATTERN,
     TERMINE_PATTERN,
     CalendarCommandHandler,
-    _parse_natural_date,
     _parse_recurrence,
 )
 
@@ -94,37 +93,37 @@ class TestTerminCreatePattern:
         """Ohne Uhrzeit = Ganztags-Event (kein Fehler mehr)."""
         m = TERMIN_CREATE_PATTERN.match("termin: Urlaub morgen")
         assert m is not None
-        assert m.group(3) is None  # Keine Uhrzeit
+        assert m.group("time") is None  # Keine Uhrzeit
 
     def test_all_day_with_date(self):
         m = TERMIN_CREATE_PATTERN.match("termin: Urlaub 15.07")
         assert m is not None
-        assert m.group(1).strip() == "Urlaub"
-        assert m.group(3) is None
+        assert m.group("title").strip() == "Urlaub"
+        assert m.group("time") is None
 
     def test_recurrence_yearly(self):
         m = TERMIN_CREATE_PATTERN.match("termin: Geburtstag Lisa 28.09 jährlich")
         assert m is not None
-        assert m.group(3) is None  # Keine Uhrzeit
-        assert m.group(4).lower() == "jährlich"
+        assert m.group("time") is None  # Keine Uhrzeit
+        assert m.group("recurrence").lower() == "jährlich"
 
     def test_recurrence_daily_with_time(self):
         m = TERMIN_CREATE_PATTERN.match(
             "termin: Standup morgen 09:00 täglich wiederholen"
         )
         assert m is not None
-        assert m.group(3) == "09:00"
-        assert m.group(4).lower() == "täglich"
+        assert m.group("time") == "09:00"
+        assert m.group("recurrence").lower() == "täglich"
 
     def test_recurrence_weekly(self):
         m = TERMIN_CREATE_PATTERN.match("termin: Jour fixe 01.04 10:00 wöchentlich")
         assert m is not None
-        assert m.group(4).lower() == "wöchentlich"
+        assert m.group("recurrence").lower() == "wöchentlich"
 
     def test_recurrence_english(self):
         m = TERMIN_CREATE_PATTERN.match("termin: Backup 01.04 yearly")
         assert m is not None
-        assert m.group(4).lower() == "yearly"
+        assert m.group("recurrence").lower() == "yearly"
 
 
 class TestTerminDeletePattern:
@@ -153,43 +152,6 @@ class TestTerminSearchPattern:
     )
     def test_valid(self, text):
         assert TERMIN_SEARCH_PATTERN.search(text) is not None
-
-
-# ---------------------------------------------------------------------------
-# _parse_natural_date
-# ---------------------------------------------------------------------------
-
-
-class TestParseNaturalDate:
-    def test_morgen(self):
-        result = _parse_natural_date("morgen")
-        expected = date.today() + timedelta(days=1)
-        assert result.date() == expected
-
-    def test_uebermorgen(self):
-        result = _parse_natural_date("übermorgen")
-        expected = date.today() + timedelta(days=2)
-        assert result.date() == expected
-
-    def test_iso_format(self):
-        result = _parse_natural_date("2026-03-30")
-        assert result == datetime(2026, 3, 30)
-
-    def test_de_format(self):
-        result = _parse_natural_date("30.03.2026")
-        assert result == datetime(2026, 3, 30)
-
-    def test_de_short(self):
-        result = _parse_natural_date("30.03")
-        assert result.month == 3
-        assert result.day == 30
-
-    def test_invalid(self):
-        assert _parse_natural_date("gestern") is None
-
-    def test_de_format_yy(self):
-        result = _parse_natural_date("30.03.26")
-        assert result.year == 2026
 
 
 # ---------------------------------------------------------------------------
@@ -1262,3 +1224,115 @@ def test_e8_complete_deferred_passes_through_normal_results():
     rc = RemoteCommandHandler()
     normal = CommandResult(command="x", success=True, text="t")
     assert rc.complete_deferred("x", normal) is normal
+
+
+# ---------------------------------------------------------------------------
+# #1735 F9/F10: termin_create mit gemeinsamer Tageslogik und Handler-Uhr
+# ---------------------------------------------------------------------------
+
+_SUN_16 = datetime(2026, 12, 6, 16, 0, tzinfo=BERLIN)  # Sonntag 16:00
+_WED_08 = datetime(2026, 12, 2, 8, 0, tzinfo=BERLIN)  # Mittwoch 08:00
+_FRI_08 = datetime(2026, 12, 4, 8, 0, tzinfo=BERLIN)  # Freitag 08:00
+
+
+def _create_handler(now):
+    cal = MagicMock()
+    cal.create_event.return_value = _make_event("Zahnarzt", "c1")
+    return cal, CalendarCommandHandler(calendar=cal, clock=lambda: now)
+
+
+@pytest.mark.parametrize(
+    ("now", "text", "start"),
+    [
+        # D2 aus #1676: Wochentag = naechstes Vorkommen einschliesslich heute
+        (_WED_08, "termin Zahnarzt am Freitag 10:00", datetime(2026, 12, 4, 10, 0)),
+        (_FRI_08, "termin Zahnarzt am Freitag 10:00", datetime(2026, 12, 4, 10, 0)),
+        (_FRI_08, "termin Zahnarzt freitag 10:00", datetime(2026, 12, 4, 10, 0)),
+        # "nächsten/kommenden" ohne heute
+        (_FRI_08, "termin Zahnarzt nächsten Freitag 10:00", datetime(2026, 12, 11, 10)),
+        (
+            _FRI_08,
+            "termin Zahnarzt kommenden Freitag 10:00",
+            datetime(2026, 12, 11, 10),
+        ),
+        (_SUN_16, "termin Zahnarzt heute 18:00", datetime(2026, 12, 6, 18, 0)),
+        (_SUN_16, "termin Zahnarzt morgen 14:00", datetime(2026, 12, 7, 14, 0)),
+        (_SUN_16, "termin Zahnarzt übermorgen 14:00", datetime(2026, 12, 8, 14, 0)),
+        (_SUN_16, "termin Zahnarzt am 24.12 10:00", datetime(2026, 12, 24, 10, 0)),
+        (_SUN_16, "termin Zahnarzt 24.12. 10:00", datetime(2026, 12, 24, 10, 0)),
+        (_SUN_16, "termin Zahnarzt für morgen 14:00", datetime(2026, 12, 7, 14, 0)),
+        # #1677 D7: TT.MM ohne Jahr, Tag vorbei -> naechstes Jahr
+        (_SUN_16, "termin Zahnarzt 01.12 10:00", datetime(2027, 12, 1, 10, 0)),
+        (_SUN_16, "termin Zahnarzt 2027-01-05 10:00", datetime(2027, 1, 5, 10, 0)),
+        (_SUN_16, "termin Zahnarzt 05.01.27 10:00", datetime(2027, 1, 5, 10, 0)),
+    ],
+)
+def test_1735_create_day_resolution(now, text, start):
+    cal, handler = _create_handler(now)
+    result = handler.execute("termin_create", text)
+    assert result.action_deferred is False, result.text
+    cal.create_event.assert_called_once()
+    kwargs = cal.create_event.call_args.kwargs
+    assert kwargs["start"] == start
+    assert kwargs["summary"] == "Zahnarzt"  # "am"/"für" nicht im Titel
+
+
+def test_1735_midnight_uses_berlin_date():
+    """00:30 Berlin = 23:30 UTC am Vortag: "morgen" ist der Berliner Folgetag."""
+    now_utc = datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)
+    cal, handler = _create_handler(now_utc)
+    handler.execute("termin_create", "termin Zahnarzt morgen 14:00")
+    assert cal.create_event.call_args.kwargs["start"] == datetime(2026, 12, 7, 14, 0)
+
+
+@pytest.mark.parametrize(
+    ("text", "proposed"),
+    [
+        # Ganztaegig = Vorschlag (#1689 E8), Datum schon aufgeloest
+        ("termin Urlaub 01.12", "termin eintragen: Urlaub 2027-12-01"),
+        ("termin Urlaub 24.12.", "termin eintragen: Urlaub 2026-12-24"),
+        ("termin Urlaub am Montag", "termin eintragen: Urlaub 2026-12-07"),
+    ],
+)
+def test_1735_all_day_proposal_has_resolved_date(text, proposed):
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", text)
+    assert result.action_deferred is True
+    assert result.proposed_command == proposed
+    cal.create_event.assert_not_called()
+
+
+def test_1735_invalid_date_does_not_create():
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", "termin Zahnarzt 31.02. 10:00")
+    assert result.success is False
+    assert "31.02" in (result.text or "")
+    cal.create_event.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "command"),
+    [
+        ("termin suche zahnarzt morgen", "termin_search"),
+        ("termin such zahnarzt morgen", "termin_search"),
+        ("termin finde zahnarzt morgen", "termin_search"),
+        ("termin löschen zahnarzt morgen", "termin_delete"),
+        ("termin lösche zahnarzt morgen 14:00", "termin_delete"),
+        ("termin entferne zahnarzt morgen", "termin_delete"),
+        ("termin storniere zahnarzt morgen", "termin_delete"),
+        ("termin Zahnarzt morgen 14:00", "termin_create"),
+        ("termin Suchtraining morgen 14:00", "termin_create"),
+    ],
+)
+def test_1735_search_and_delete_verbs_win(text, command):
+    """D5: Such-/Loeschverb am Titelanfang ist kein Anlegen."""
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    assert RemoteCommandHandler().parse_command(text) == command
+
+
+def test_1735_explicit_form_keeps_verb_title():
+    """B3: die eindeutige Form darf auch mit 'Suche' beginnen."""
+    m = TERMIN_CREATE_PATTERN.match("termin eintragen: Suche Wohnung 2027-01-05 10:00")
+    assert m is not None
+    assert m.group("title") == "Suche Wohnung"

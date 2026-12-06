@@ -31,6 +31,7 @@ from elder_berry.tools.date_resolution import (
     DateRange,
     day_range,
     extract_date_range,
+    resolve_day,
 )
 
 if TYPE_CHECKING:
@@ -75,31 +76,71 @@ TERMINE_LIST_NL_PATTERN = re.compile(
 
 # Regex für Termin-Erstellung (flexibel):
 # "termin: Zahnarzt 2026-03-20 14:00"
-# "termin: Zahnarzt morgen 14:00"
-# "termin: Zahnarzt 30.03 14:00"
-# "termin: Zahnarzt 30.03.2026 14:00"
+# "termin: Zahnarzt morgen 14:00" / "termin Zahnarzt heute 18:00"
+# "termin: Zahnarzt am 30.03 14:00" / "termin: Zahnarzt 30.03.2026 14:00"
+# "termin Zahnarzt am Freitag 10:00" / "... nächsten Freitag 10:00"
 # "termin: Geburtstag Lisa 28.09 jährlich"  (Ganztags + Wiederholung)
-# "termin: Urlaub 15.07"  (Ganztags ohne Uhrzeit)
+# "termin: Urlaub 15.07" / "termin: Urlaub 24.12."  (Ganztags ohne Uhrzeit)
 # Auch ohne Doppelpunkt: "termin Zahnarzt morgen 14:00"
 # Auch mit "erstelle": "erstelle termin Zahnarzt morgen 14:00"
 # #1689 E8: "termin eintragen: <Titel> <YYYY-MM-DD> [HH:MM]" ist die
 # eindeutige Form (bestaetigter Vorschlag) und legt immer sofort an.
+# #1735 D1: Datum wie die Terminsuche (resolve_day), "am"/"für" vor dem
+# Datum gehoert nicht zum Titel. D5: Titel mit Such-/Loeschverb am Anfang
+# ist kein Anlegen ("termin suche zahnarzt morgen" -> termin_search).
+_CREATE_VERB_BLOCK = (
+    r"(?!(?:suche?|such|finde?|l(?:ö|oe)sch(?:e|en)?|entferne?n?|storniere?n?)\b)"
+)
+_CREATE_WEEKDAYS = "montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag"
 TERMIN_CREATE_PATTERN = re.compile(
     r"^(?:bitte\s+)?"
     r"(?:termin\s+eintragen\s*:\s*"  # eindeutige Form (#1689 E8)
-    r"|erstelle?\s+(?:(?:einen?\s+)?termin\s*[:\s]?\s*)"  # "erstelle termin ..."
-    r"|(?:neuer?)\s+termin[:\s]\s*"  # "neuer termin: ..."
-    r"|termin[:\s]\s*)"  # oder "termin: ..."
-    r"(.+?)\s+"  # Titel (non-greedy)
-    r"(morgen|übermorgen|uebermorgen"  # Wort-Datum
-    r"|\d{1,2}\.\d{1,2}(?:\.\d{2,4})?"  # DD.MM oder DD.MM.YY(YY)
-    r"|\d{4}-\d{2}-\d{2})"  # YYYY-MM-DD
-    r"(?:\s+(?:um\s+)?(\d{1,2}:\d{2})(?:\s*uhr)?)?"  # Uhrzeit (optional)
-    r"(?:\s+(jährlich|monatlich|wöchentlich|täglich"  # Wiederholung (optional)
+    r"|(?:erstelle?\s+(?:(?:einen?\s+)?termin\s*[:\s]?\s*)"  # "erstelle termin"
+    r"|neuer?\s+termin[:\s]\s*"  # "neuer termin: ..."
+    r"|termin[:\s]\s*)" + _CREATE_VERB_BLOCK + r")"  # oder "termin: ..."
+    r"(?P<title>.+?)\s+"  # Titel (non-greedy)
+    r"(?:(?:am|f(?:ü|ue)r)\s+)?"  # "am"/"für" gehoert zum Datum
+    r"(?:(?P<rel>heute|morgen|(?:ü|ue)bermorgen)"
+    r"|(?:(?P<wd_prefix>n(?:ä|ae)chsten|kommenden)\s+)?"
+    r"(?P<wd>" + _CREATE_WEEKDAYS + r")"
+    r"|(?P<ddmm>\d{1,2}\.\d{1,2}(?:\.(?:\d{4}|\d{2}))?)\.?"  # TT.MM[.JJ(JJ)][.]
+    r"|(?P<iso>\d{4}-\d{2}-\d{2}))"  # YYYY-MM-DD
+    r"(?:\s+(?:um\s+)?(?P<time>\d{1,2}:\d{2})(?:\s*uhr)?)?"  # Uhrzeit (optional)
+    r"(?:\s+(?P<recurrence>jährlich|monatlich|wöchentlich|täglich"
     r"|yearly|monthly|weekly|daily)"
     r"(?:\s+wiederhol(?:en|end))?)?$",
     re.IGNORECASE,
 )
+
+
+_CREATE_DATE_FORMS = (
+    "Datum-Formate: heute, morgen, übermorgen, (am) Freitag, nächsten Freitag, "
+    "(am) 30.03(.), 30.03.2026, 2026-03-30"
+)
+
+
+def resolve_create_day(match: re.Match[str], today: date) -> date:
+    """#1735 D1: Datum einer TERMIN_CREATE_PATTERN-Fundstelle aufloesen.
+
+    Gleiche Regeln wie die Terminsuche (``resolve_day``): Wochentag und
+    TT.MM ohne Jahr = naechstes Vorkommen einschliesslich heute,
+    "nächsten/kommenden <Wochentag>" ohne heute, mit Jahr wie angegeben.
+
+    Raises:
+        ValueError: ungueltiges Datum (z.B. 31.02.).
+    """
+    if match.group("iso"):
+        return date.fromisoformat(match.group("iso"))
+    if match.group("rel"):
+        return resolve_day(today=today, rel_day=match.group("rel"))
+    if match.group("wd"):
+        return resolve_day(
+            today=today,
+            weekday=match.group("wd"),
+            include_today=not match.group("wd_prefix"),
+        )
+    return resolve_day(today=today, date_str=match.group("ddmm"))
+
 
 #: #1689 E8: Praefix der eindeutigen Anlege-Form (siehe TERMIN_CREATE_PATTERN).
 _TERMIN_EXPLICIT_PREFIX = re.compile(
@@ -209,51 +250,6 @@ def clean_termin_query(query: str) -> str:
 # ------------------------------------------------------------------
 # Helper
 # ------------------------------------------------------------------
-
-
-def _parse_natural_date(date_str: str) -> datetime | None:
-    """Parst natürliche Datumsangaben in ein datetime.date.
-
-    Unterstützt: morgen, übermorgen, DD.MM, DD.MM.YYYY, DD.MM.YY, YYYY-MM-DD.
-    """
-    from datetime import date, timedelta
-
-    lower = date_str.lower().strip()
-
-    if lower == "morgen":
-        d = date.today() + timedelta(days=1)
-        return datetime(d.year, d.month, d.day)
-    if lower in ("übermorgen", "uebermorgen"):
-        d = date.today() + timedelta(days=2)
-        return datetime(d.year, d.month, d.day)
-
-    # YYYY-MM-DD
-    try:
-        return datetime.strptime(lower, "%Y-%m-%d")
-    except ValueError:
-        pass
-
-    # DD.MM.YYYY
-    try:
-        return datetime.strptime(lower, "%d.%m.%Y")
-    except ValueError:
-        pass
-
-    # DD.MM.YY
-    try:
-        return datetime.strptime(lower, "%d.%m.%y")
-    except ValueError:
-        pass
-
-    # DD.MM (aktuelles Jahr anfügen, da strptime ohne Jahr deprecated ab 3.15)
-    if re.match(r"^\d{1,2}\.\d{1,2}$", lower):
-        try:
-            year = date.today().year
-            return datetime.strptime(f"{lower}.{year}", "%d.%m.%Y")
-        except ValueError:
-            pass
-
-    return None
 
 
 def _parse_recurrence(text: str) -> list[str] | None:
@@ -600,24 +596,30 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_create",
                 success=False,
                 text="Format: termin: Titel morgen 14:00\n"
-                "Oder Ganztags: termin: Titel 30.03\n"
-                "Datum-Formate: morgen, übermorgen, 30.03, 30.03.2026, 2026-03-30",
+                "Oder Ganztags: termin: Titel 30.03\n" + _CREATE_DATE_FORMS,
             )
 
-        title = match.group(1).strip()
-        date_str = match.group(2)
-        time_str = match.group(3)  # None wenn keine Uhrzeit
-        recurrence_str = match.group(4)  # None wenn keine Wiederholung
+        title = match.group("title").strip()
+        time_str = match.group("time")  # None wenn keine Uhrzeit
+        recurrence_str = match.group("recurrence")  # None ohne Wiederholung
 
-        # Natürliche Datumsangaben parsen (morgen, DD.MM, etc.)
-        date_parsed = _parse_natural_date(date_str)
-        if not date_parsed:
+        # #1735 D1: gemeinsame Tageslogik, Berliner Datum der Handler-Uhr
+        today = self._clock().astimezone(BERLIN).date()
+        try:
+            day = resolve_create_day(match, today)
+        except ValueError:
+            date_text = (
+                match.group("iso")
+                or match.group("rel")
+                or match.group("ddmm")
+                or " ".join(filter(None, (match.group("wd_prefix"), match.group("wd"))))
+            )
             return CommandResult(
                 command="termin_create",
                 success=False,
-                text=f"Ungültiges Datum: '{date_str}'.\n"
-                "Erlaubt: morgen, übermorgen, 30.03, 30.03.2026, 2026-03-30",
+                text=f"Ungültiges Datum: '{date_text}'.\n" + _CREATE_DATE_FORMS,
             )
+        date_parsed = datetime(day.year, day.month, day.day)
 
         all_day = time_str is None
         if not all_day:
