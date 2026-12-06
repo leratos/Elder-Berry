@@ -1336,3 +1336,73 @@ def test_1735_explicit_form_keeps_verb_title():
     m = TERMIN_CREATE_PATTERN.match("termin eintragen: Suche Wohnung 2027-01-05 10:00")
     assert m is not None
     assert m.group("title") == "Suche Wohnung"
+
+
+@pytest.mark.parametrize(
+    ("text", "start"),
+    [
+        ("termin Zahnarzt morgen 14 uhr", datetime(2026, 12, 7, 14, 0)),
+        ("termin Zahnarzt morgen 14 Uhr", datetime(2026, 12, 7, 14, 0)),
+        ("termin Zahnarzt morgen um 14", datetime(2026, 12, 7, 14, 0)),
+        ("termin Zahnarzt morgen um 14 uhr", datetime(2026, 12, 7, 14, 0)),
+        ("termin Zahnarzt morgen um 9:30", datetime(2026, 12, 7, 9, 30)),
+        ("termin Zahnarzt morgen 14.30 uhr", datetime(2026, 12, 7, 14, 30)),
+        ("termin Zahnarzt morgen um 14.30", datetime(2026, 12, 7, 14, 30)),
+        ("termin Zahnarzt morgen 9:05", datetime(2026, 12, 7, 9, 5)),
+        ("termin Zahnarzt am 24.12. um 9", datetime(2026, 12, 24, 9, 0)),
+        ("termin Zahnarzt morgen 0 uhr", datetime(2026, 12, 7, 0, 0)),
+    ],
+)
+def test_1735_natural_times_create_immediately(text, start):
+    """#1735 D2/F9: natuerliche Uhrzeiten, sofort angelegt."""
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", text)
+    assert result.action_deferred is False, result.text
+    assert cal.create_event.call_args.kwargs["start"] == start
+    assert cal.create_event.call_args.kwargs["all_day"] is False
+    assert cal.create_event.call_args.kwargs["summary"] == "Zahnarzt"
+
+
+def test_1735_time_in_proposal_is_normalized():
+    _, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", "termin mit Lisa morgen um 9")
+    assert result.action_deferred is True
+    assert result.text == "Soll ich 'mit Lisa' am Mo 07.12. um 09:00 eintragen?"
+    assert result.proposed_command == "termin eintragen: mit Lisa 2026-12-07 09:00"
+
+
+def test_1735_dotted_time_without_uhr_is_no_time():
+    """D2: "14.30" ohne uhr/um ist keine Uhrzeit (Kollision mit TT.MM)."""
+    m = TERMIN_CREATE_PATTERN.match("termin Zahnarzt morgen 14.30")
+    assert m is None or m.group("title") != "Zahnarzt"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "termin Zahnarzt morgen 25 uhr",
+        "termin Zahnarzt morgen um 24",
+        "termin Zahnarzt morgen 14:60",
+        "termin Zahnarzt 31.02. 10:00",
+        "termin Zahnarzt 2026-02-30 10:00",
+    ],
+)
+def test_1735_invalid_input_is_needs_input_without_error_log(text, caplog):
+    """D3: Rueckfrage mit kind=needs_input, kein ERROR-Log/Alarm."""
+    import logging
+
+    cal, handler = _create_handler(_SUN_16)
+    with caplog.at_level(logging.WARNING):
+        result = handler.execute("termin_create", text)
+    assert result.success is False
+    assert result.kind == "needs_input"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    cal.create_event.assert_not_called()
+
+
+def test_1735_format_help_is_needs_input():
+    _, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", "termin: Test")
+    assert result.success is False
+    assert result.kind == "needs_input"
+    assert "14 uhr" in (result.text or "")

@@ -105,7 +105,11 @@ TERMIN_CREATE_PATTERN = re.compile(
     r"(?P<wd>" + _CREATE_WEEKDAYS + r")"
     r"|(?P<ddmm>\d{1,2}\.\d{1,2}(?:\.(?:\d{4}|\d{2}))?)\.?"  # TT.MM[.JJ(JJ)][.]
     r"|(?P<iso>\d{4}-\d{2}-\d{2}))"  # YYYY-MM-DD
-    r"(?:\s+(?:um\s+)?(?P<time>\d{1,2}:\d{2})(?:\s*uhr)?)?"  # Uhrzeit (optional)
+    # #1735 D2: Uhrzeit (optional) -- HH:MM [uhr], HH uhr, um HH[:MM] [uhr],
+    # HH.MM uhr, um HH.MM. "HH.MM" allein ist keine Uhrzeit (Kollision TT.MM).
+    r"(?:\s+(?:um\s+(?P<time_um>\d{1,2}(?:[:.]\d{2})?)(?:\s*uhr)?"
+    r"|(?P<time>\d{1,2}:\d{2})(?:\s*uhr)?"
+    r"|(?P<time_uhr>\d{1,2}(?:\.\d{2})?)\s*uhr))?"
     r"(?:\s+(?P<recurrence>jährlich|monatlich|wöchentlich|täglich"
     r"|yearly|monthly|weekly|daily)"
     r"(?:\s+wiederhol(?:en|end))?)?$",
@@ -113,6 +117,28 @@ TERMIN_CREATE_PATTERN = re.compile(
 )
 
 
+def create_time_text(match: re.Match[str]) -> str | None:
+    """#1735 D2: Rohtext der Uhrzeit aus einer TERMIN_CREATE_PATTERN-Fundstelle."""
+    return match.group("time") or match.group("time_um") or match.group("time_uhr")
+
+
+def normalize_create_time(raw: str) -> str:
+    """#1735 D2: "14", "9:30", "14.30" -> "HH:MM".
+
+    Raises:
+        ValueError: Stunde nicht 0-23 oder Minute nicht 0-59 ("25 uhr").
+    """
+    hour_text, _, minute_text = raw.replace(".", ":").partition(":")
+    hour = int(hour_text)
+    minute = int(minute_text) if minute_text else 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Ungueltige Uhrzeit: {raw}")
+    return f"{hour:02d}:{minute:02d}"
+
+
+_CREATE_TIME_FORMS = (
+    "Uhrzeit-Formate: 14:00, 14 uhr, um 14, um 9:30, 14.30 uhr (Stunde 0-23)"
+)
 _CREATE_DATE_FORMS = (
     "Datum-Formate: heute, morgen, übermorgen, (am) Freitag, nächsten Freitag, "
     "(am) 30.03(.), 30.03.2026, 2026-03-30"
@@ -596,11 +622,15 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_create",
                 success=False,
                 text="Format: termin: Titel morgen 14:00\n"
-                "Oder Ganztags: termin: Titel 30.03\n" + _CREATE_DATE_FORMS,
+                "Oder Ganztags: termin: Titel 30.03\n"
+                + _CREATE_DATE_FORMS
+                + "\n"
+                + _CREATE_TIME_FORMS,
+                kind="needs_input",  # #1735 D3: Fehleingabe, kein Alarm
             )
 
         title = match.group("title").strip()
-        time_str = match.group("time")  # None wenn keine Uhrzeit
+        raw_time = create_time_text(match)  # None wenn keine Uhrzeit
         recurrence_str = match.group("recurrence")  # None ohne Wiederholung
 
         # #1735 D1: gemeinsame Tageslogik, Berliner Datum der Handler-Uhr
@@ -618,22 +648,26 @@ class CalendarCommandHandler(CommandHandler):
                 command="termin_create",
                 success=False,
                 text=f"Ungültiges Datum: '{date_text}'.\n" + _CREATE_DATE_FORMS,
+                kind="needs_input",
             )
         date_parsed = datetime(day.year, day.month, day.day)
 
-        all_day = time_str is None
-        if not all_day:
+        # #1735 D2: Uhrzeit auf HH:MM normalisiert ("14 uhr" -> "14:00")
+        time_str: str | None = None
+        start = date_parsed
+        all_day = raw_time is None
+        if raw_time is not None:
             try:
-                hour, minute = time_str.split(":")
-                start = date_parsed.replace(hour=int(hour), minute=int(minute))
-            except (ValueError, IndexError):
+                time_str = normalize_create_time(raw_time)
+            except ValueError:
                 return CommandResult(
                     command="termin_create",
                     success=False,
-                    text=f"Ungültige Uhrzeit: '{time_str}'. Format: HH:MM",
+                    text=f"Ungültige Uhrzeit: '{raw_time}'.\n" + _CREATE_TIME_FORMS,
+                    kind="needs_input",
                 )
-        else:
-            start = date_parsed
+            hour, minute = time_str.split(":")
+            start = date_parsed.replace(hour=int(hour), minute=int(minute))
 
         # #1689 E8: Mehrdeutiges Anlegen (ganztaegig oder Titel mit
         # Praeposition, z.B. "termin mit Lisa morgen") nur als Vorschlag.
@@ -1067,6 +1101,8 @@ HELP_SECTION_CALENDAR = """Kalender:
   zeig mir termine der naechsten (N) tage -- Terminliste
   termin: Titel morgen 14:00 -- Termin erstellen (ohne Uhrzeit oder mit
     'mit/beim/zum ...' am Anfang: erst Rueckfrage)
+    Datum: heute, morgen, (am) Freitag, naechsten Freitag, (am) 24.12.
+    Uhrzeit: 14:00, 14 uhr, um 14, um 9:30, 14.30 uhr
   termin eintragen: Titel 2026-12-24 (14:00) -- sofort, ohne Rueckfrage
   loesche termin <Titel/ID> / loesche alle termine"""
 
