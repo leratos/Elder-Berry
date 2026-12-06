@@ -1707,7 +1707,10 @@ class TestCalendarCommands:
         call_kwargs = mock_cal.create_event.call_args.kwargs
         assert call_kwargs["start"].month == 3
         assert call_kwargs["start"].day == 30
-        assert call_kwargs["start"].year == date.today().year
+        # #1735 D1: TT.MM ohne Jahr = naechstes Vorkommen (wie die Suche)
+        today = date.today()
+        expected = today.year if date(today.year, 3, 30) >= today else today.year + 1
+        assert call_kwargs["start"].year == expected
 
     def test_execute_termin_create_invalid_date(self):
         mock_cal = MagicMock()

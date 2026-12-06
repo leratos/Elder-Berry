@@ -417,6 +417,22 @@ CORPUS: list[tuple[str, str | None, str, str]] = [
     # #1689 E8: eindeutige Anlege-Form des bestaetigten Vorschlags
     ('termin eintragen: mit Lisa 2026-12-05', 'termin_create', 'smoke', '#1689 E8'),
     ('termin eintragen: Zahnarzt 2026-12-05 14:00', 'termin_create', 'smoke', '#1689 E8'),
+    # #1735 F9/F10: termin_create mit natuerlichen Uhrzeiten und Tageslogik
+    ('termin Zahnarzt morgen 14 uhr', 'termin_create', 'smoke', '#1735 D2/F9: vorher keine Route'),
+    ('termin Zahnarzt morgen um 14', 'termin_create', 'smoke', '#1735 D2'),
+    ('termin Zahnarzt morgen um 9:30', 'termin_create', 'smoke', '#1735 D2'),
+    ('termin Zahnarzt morgen 14.30 uhr', 'termin_create', 'smoke', '#1735 D2'),
+    ('termin Zahnarzt am Freitag 10:00', 'termin_create', 'smoke', '#1735 D1: Wochentag'),
+    ('termin Zahnarzt nächsten Freitag 10:00', 'termin_create', 'smoke', '#1735 D1'),
+    ('termin Zahnarzt heute 18:00', 'termin_create', 'smoke', '#1735 D1: heute'),
+    ('termin Urlaub 24.12.', 'termin_create', 'smoke', '#1735 D1: Schlusspunkt'),
+    ('termin Zahnarzt am 24.12 10:00', 'termin_create', 'smoke', '#1735 D1: am nicht im Titel'),
+    ('termin Zahnarzt morgen 25 uhr', 'termin_create', 'smoke', '#1735 D3: Rueckfrage im Handler'),
+    ('termin Zahnarzt 31.02. 10:00', 'termin_create', 'smoke', '#1735 D3: Rueckfrage im Handler'),
+    # #1735 D5: Such-/Loeschverb am Titelanfang ist kein Anlegen (vorher create)
+    ('termin suche zahnarzt morgen', 'termin_search', 'smoke', '#1735 D5: vorher create 90 vs search 70'),
+    ('termin löschen zahnarzt morgen', 'termin_delete', 'smoke', '#1735 D5: vorher create vs delete 90/90'),
+    ('termin löschen zahnarzt morgen 14:00', 'termin_delete', 'smoke', '#1735 D5: legte vorher sofort an'),
     # #1684 E6 Gegenproben: bleiben Terminliste
     ('termine morgen', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
     ('termine der nächsten tage', 'termine', 'smoke', '#1684 E6 Gegenprobe'),

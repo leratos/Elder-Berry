@@ -536,7 +536,7 @@ def _termin_bridge(
     return ch, bridge, store, cal
 
 
-_AMBIGUOUS = "termin mit Lisa 05.12.2026"
+_AMBIGUOUS = "termin mit Lisa 05.12.2099"  # Zukunft: kein D4-Hinweis (#1735)
 
 
 def test_e8_ambiguous_create_stores_proposal_not_event() -> None:
@@ -548,7 +548,7 @@ def test_e8_ambiguous_create_stores_proposal_not_event() -> None:
         assert _texts(ch)[-1].startswith("Soll ich 'mit Lisa' am Sa 05.12.")
         initiative = store.get(USER)
         assert initiative is not None
-        assert initiative.proposed_command == "termin eintragen: mit Lisa 2026-12-05"
+        assert initiative.proposed_command == "termin eintragen: mit Lisa 2099-12-05"
 
     run_async(_test())
 
@@ -604,7 +604,7 @@ def test_e8_nein_cancels() -> None:
 def test_e8_unambiguous_create_is_immediate() -> None:
     async def _test() -> None:
         ch, bridge, store, cal = _termin_bridge()
-        await bridge._handle_message(_make_msg("termin: Zahnarzt 05.12.2026 14:00"))
+        await bridge._handle_message(_make_msg("termin: Zahnarzt 05.12.2099 14:00"))
 
         cal.create_event.assert_called_once()
         assert store.get(USER) is None

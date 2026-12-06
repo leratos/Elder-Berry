@@ -102,7 +102,10 @@ PDF-Verarbeitung (Stirling-PDF):
   zeig mir termine der nächsten (N) tage – Terminliste
   termin: Titel morgen 14:00 – Termin erstellen
   erstelle termin Titel 30.03 10:00 – Termin erstellen (natürliche Sprache)
+    Datum: heute, morgen, (am) Freitag, nächsten Freitag, (am) 24.12.
+    Uhrzeit: 14:00, 14 uhr, um 14, um 9:30, 14.30 uhr
     ohne Uhrzeit oder mit 'mit/beim/zum …' am Anfang: erst Rückfrage
+    Zeitpunkt in der Vergangenheit: erst Rückfrage
   termin eintragen: Titel 2026-12-24 (14:00) – sofort eintragen, ohne Rückfrage
   lösche termin <Titel/ID> – Termin löschen
   lösche den 2. termin – Per Index aus letztem Ergebnis
