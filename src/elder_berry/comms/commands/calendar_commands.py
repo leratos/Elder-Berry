@@ -716,7 +716,10 @@ class CalendarCommandHandler(CommandHandler):
                 all_day=all_day,
                 recurrence=recurrence,
             )
-            text = f"Termin erstellt: {event.format_short()}"
+            # #1758 F12: Datum sichtbar machen ("nächsten Sonntag" -> welcher
+            # Tag?), Label wie im Vorschlag aus date_resolution.
+            label = day_range(day, today).label
+            text = f"Termin erstellt {label}: {event.format_short()}"
             if recurrence:
                 text += f" (wiederholt: {recurrence_str})"
             return CommandResult(

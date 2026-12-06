@@ -1618,3 +1618,24 @@ def test_1756_looks_like_event_id(token, expected):
     from elder_berry.comms.commands.calendar_commands import _looks_like_event_id
 
     assert _looks_like_event_id(token) is expected
+
+
+# ---------------------------------------------------------------------------
+# #1758 F12: Bestaetigung von termin_create nennt das Datum
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("termin Testtermin am nächsten Sonntag um 9", "am So 13.12."),
+        ("termin Testtermin morgen 14 uhr", "am Mo 07.12."),
+        ("termin Testtermin heute 18:00", "am So 06.12."),
+        ("termin Testtermin 05.01.2027 10:00", "am Di 05.01.2027"),
+    ],
+)
+def test_1758_create_confirmation_names_date(text, label):
+    cal, handler = _create_handler(_SUN_16)
+    result = handler.execute("termin_create", text)
+    assert result.action_deferred is False, result.text
+    assert result.text == f"Termin erstellt {label}: Zahnarzt (id=c1)"

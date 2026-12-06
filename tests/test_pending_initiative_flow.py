@@ -525,7 +525,7 @@ def _termin_bridge(
 
     cal = MagicMock()
     created = MagicMock()
-    created.format_short.return_value = "Sa 05.12. mit Lisa"
+    created.format_short.return_value = "ganztags mit Lisa"
     cal.create_event.return_value = created
     cal.get_events_range.return_value = []
     cal.format_events.return_value = "Keine Termine."
@@ -563,7 +563,8 @@ def test_e8_ja_creates_exactly_once_without_new_proposal() -> None:
         cal.create_event.assert_called_once()
         assert cal.create_event.call_args.kwargs["summary"] == "mit Lisa"
         assert store.get(USER) is None  # kein neuer Vorschlag -> keine Schleife
-        assert _texts(ch)[-1] == "Termin erstellt: Sa 05.12. mit Lisa"
+        # #1758 F12: Datum steht in der Bestaetigung
+        assert _texts(ch)[-1] == "Termin erstellt am Sa 05.12.2099: ganztags mit Lisa"
 
         # ein zweites "ja" legt nichts mehr an
         bridge._handler.handle_assistant_message = AsyncMock()
