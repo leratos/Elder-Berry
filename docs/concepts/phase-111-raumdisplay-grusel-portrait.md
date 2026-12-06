@@ -255,8 +255,8 @@ Die Reihenfolge folgt dem kritischen Pfad. Die Szenen brauchen die längste Vorl
 | **E2 Anzeige + Profil** | umgesetzt (#1488): `--profile frame`, `frame_profile.py`, `frame_config.yaml`, `RoomDisplayApp`, `OrientedDisplay`, `ContentMode`, Überblendungen, FPS-Log, CI mit pygame-ce. Abnahme nach M3/M4′ | Rahmen-Pi + Display | 11-27 |
 | **E3 Sensorik** | umgesetzt (#1490): `Apds9960Proximity`, `ProximityAttentionProvider`, Ansicht `naeherung`, `ThermalMonitor`, `Bme280Reader` (D1). Abnahme nach M5 | APDS am Pi | 11-29 |
 | **E4 Kamera** | umgesetzt (Auftrag #1492): Erweiterung `RPi5Camera`, `PhotoPipeline`, `FaceDetector`/`HaarFaceDetector`, Ansicht `kamera`. Der Code erkennt Autofokus und OpenCV zur Laufzeit; die **Umsetzung** hing deshalb nicht an M-E0-3. M-E0-1, M-E0-3, M6 und die D2-Messung gehören vor die **Abnahme** von E4 (#1492) | Kamera am Pi | 11-29 |
-| **E5 Portrait-Modus** | Zustandsmaschine, `PortraitMode` inkl. Kredit-Sperre, `PaintingStore`, Rückfälle, Obergrenze, Löschregel, Wiring; vorher M-E0-4 | alles | 12-03 |
-| **E6 Setup + Betrieb** | Extra `[frame]`, Setup-Doku, `server/elder-berry-frame.service`, `set_frame_api_key.py`, Checklisten; vorher M-E0-2 auf dem Rahmen-Pi | Pi | 12-04 |
+| **E5 Portrait-Modus** | umgesetzt (Auftrag #1767, Branch `feature/phase-111-e5-e6-silvester-rahmen`, gestapelt auf #413): `PortraitStateMachine`, `HouseTimeline`, `HouseAnimation` (textfreie Landhaus-Wartefolge aus #1754/#1757, Freigabe #1766), `PortraitWorker`, `PortraitMode` inkl. Kredit-Sperre und Watchdog, `PaintingStore`, `DemoImageGenerator`, `OpenAIImageGenerator` (direkt, gepuffert) als zweiter wählbarer Anbieter; M-E0-4 offen | alles | 12-03 |
+| **E6 Setup + Betrieb** | umgesetzt (#1767): `docs/rahmen_setup.md`, `docs/rahmen_abnahme.md`, `server/elder-berry-frame.service`, `scripts/set_frame_api_key.py`, `scripts/frame_log_summary.py`; M-E0-2 offen | Pi | 12-04 |
 | **Abnahme Stufe 0** | A1–A12 (§9), Tor nach D5 | Test-Aufbau | **bis 12-06** |
 | E7 (Kann) | Streaming als Überbrückung | – | nach Tor |
 | E8 Stufe 1 | §4.9 | – | nur bei bestandenem Tor |
@@ -264,6 +264,16 @@ Die Reihenfolge folgt dem kritischen Pfad. Die Szenen brauchen die längste Vorl
 **Einordnung cd:** Die Termine sind ambitioniert. Bis zum 12-06 bleiben 20 Tage, der Rahmen ist noch nicht gekauft, und das Pi-Modell der Rahmen-Hardware ist offen (#1445). E2–E4 brauchen einen Test-Aufbau (Pi, Display, Kamera, APDS am Steckbrett), aber **nicht** den fertigen Rahmen. Wie die Abnahme den Rahmen einbezieht, regelt D5.
 
 **PR-Schnitt (D6):** Drei Teil-PRs: (1) E1, (2) E2+E3+E4, (3) E5+E6. Jeder PR hat den Commit-Footer `Journal: elder-berry#<Auftrags-id>`, Review durch Codex, Merge durch Lera. Die Abweichung von der Präzedenz „ein PR pro Phase“ ist bewusst entschieden. **Präzisiert (#1487/#1489):** ein Branch pro Teil-PR. Nach dem Squash-Merge von Teil-PR 1 (#412) wäre ein Weiterarbeiten auf dem alten Branch nur mit Force-Push gegangen; Teil-PR 2 läuft deshalb auf `phase-111-raumdisplay-portrait-tpr2`.
+
+### Stand E5/E6 (#1767) – Abweichungen und Ergänzungen
+
+- **Wartefolge statt Zwei-Phasen-Überbrückung:** `GENERATING` zeigt die textfreie Landhaus-Folge aus #1754 (Blitz, BEMERKT, ANNÄHERUNG, SCHWELLE mit Ereignissen alle 4–8 s). Frühe Antworten laufen im Zeitraffer (≤ 1,5 s) zur Tür, frühestens nach 3 s. Der Rückfall ist Türschlag → Dunkel → Schockbild → Landhaus (2,85 s). Der Teilbild-Effekt (O2) entfällt (#1764).
+- **IDLE_VARIANT** ist die Gestalt im oberen Fenster (G1, #1745) für `idle_variant_s` (Default 4 s), zufällig alle 45–120 s.
+- **Anbieter:** `portrait.provider` in `frame_config.yaml` (`openrouter` | `openai` | `demo`), genau einer pro Rahmen, ohne Weiterleitung. Modell und Parameter bleiben in `scenes.yaml` (`generation` bzw. `generation.openai_direct`). Schlüssel `openai_frame_api_key` getrennt von `openrouter_frame_api_key`.
+- **Wiederscharf:** AWAY ≥ `rearm_away_s` **und** `min_cycle_s` seit der Auslösung **und** Worker frei. Die Zeitlimit-Grenze gilt bis zur Antwort. Eine verspätete Antwort wird verworfen und nicht gespeichert.
+- **Watchdog (neu):** Läuft ein Zyklus länger als Zeitlimit + 30 s, endet der Prozess mit Exit 3, und systemd startet ihn neu. Hintergrund: Die AF-Korrektur aus #1496 fehlt im PR-Kopf (siehe `docs/rahmen_abnahme.md`).
+- **Assets:** nur Box-Ausschnitte, Grundbild, Schockbild und Demo-Porträt im Repo. `scripts/import_landhaus_assets.py` prüft ZIP-Hash und Identität außerhalb der Boxen.
+- **Belichtung:** `camera.exposure_value` (libcamera `ExposureValue`), Default `null`. Der Wert folgt aus dem Pi-Befund.
 
 ### E0 – Preflight-Fragen (erledigt, #1473)
 
