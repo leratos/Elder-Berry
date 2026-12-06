@@ -55,7 +55,8 @@ from elder_berry.avatar.layered_renderer import (
     LayeredSpriteRenderer,
 )
 from elder_berry.avatar.render_plan import OPAQUE_ALPHA, RenderPlan, TransitionState
-from elder_berry.avatar.rig_arm import GESTURE_WAVE, ArmPose, WaveGesture
+from elder_berry.avatar.rig_arm_gesture import GESTURE_WAVE, WaveGesture
+from elder_berry.avatar.rig_arm_pose import ArmPose
 from elder_berry.avatar.rig_brows import (
     BROW_RAISE_POSE,
     BrowPose,
@@ -199,10 +200,18 @@ class RigRenderer(LayeredSpriteRenderer):
         if gesture is None:
             logger.warning("Unbekannte Geste: %s", name)
             return False
+        now = time.monotonic() if now is None else now
+        # Abgelaufene Geste verwerfen: zeichnet zwischendurch der Bestand,
+        # räumt _arm_for_frame sie nicht ab (Codex P2, PR #434).
+        if (
+            self._gesture is not None
+            and now - self._gesture[2] >= self._gesture[1].duration
+        ):
+            self._gesture = None
         if self._gesture is not None:
             logger.info("Geste %s ignoriert: %s läuft noch", name, self._gesture[0])
             return False
-        self._gesture = (name, gesture, time.monotonic() if now is None else now)
+        self._gesture = (name, gesture, now)
         logger.info("Geste gestartet: %s (%.2f s)", name, gesture.duration)
         return True
 

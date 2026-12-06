@@ -51,7 +51,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from elder_berry.avatar.rig_arm import REST, ArmPose, ArmSpec
+from elder_berry.avatar.rig_arm import ArmSpec
+from elder_berry.avatar.rig_arm_piece import ArmPiece
+from elder_berry.avatar.rig_arm_pose import REST, ArmPose
 from elder_berry.avatar.rig_brows import BrowPose, BrowSet, BrowSpec
 
 try:
@@ -608,13 +610,13 @@ class RigScene:
     ) -> None:
         """Bereitet die Armteile im Ausgaberaster vor (wie ``Piece`` in arm.py)."""
         chain = arms.chain
-        self._arm_upper = _ArmPiece(layers[chain.upper], self._scaled(chain.shoulder))
-        self._arm_forearm = _ArmPiece(
+        self._arm_upper = ArmPiece(layers[chain.upper], self._scaled(chain.shoulder))
+        self._arm_forearm = ArmPiece(
             layers[chain.forearm], self._scaled(chain.elbow), chain.forearm_axis
         )
-        self._arm_hand = _ArmPiece(layers[chain.hand], self._scaled(chain.wrist))
+        self._arm_hand = ArmPiece(layers[chain.hand], self._scaled(chain.wrist))
         self._arm_open_hand = (
-            _ArmPiece(layers[chain.open_hand], self._scaled(chain.wrist))
+            ArmPiece(layers[chain.open_hand], self._scaled(chain.wrist))
             if chain.open_hand
             else self._arm_hand
         )
@@ -750,55 +752,3 @@ class RigScene:
     @staticmethod
     def _translucent(size: tuple[int, int]) -> pygame.Surface:
         return pygame.Surface(size, flags=pygame.SRCALPHA, depth=32)
-
-
-class _ArmPiece:
-    """Ein Armteil mit Drehpunkt (Rechenvorschrift ``Piece`` aus arm.py).
-
-    Bei 0° ohne Stauchung wird der Sprite unverändert geblittet. Sonst wird er
-    um den Drehpunkt gepolstert, für die Tiefenprojektion entlang seiner Achse
-    (``axis``) gestaucht und per ``rotozoom`` gedreht.
-    """
-
-    def __init__(
-        self,
-        layer: tuple[pygame.Surface, tuple[int, int]],
-        pivot: tuple[int, int],
-        axis: float = 0.0,
-    ) -> None:
-        image, origin = layer
-        self.image = image
-        px, py = pivot[0] - origin[0], pivot[1] - origin[1]
-        rx = max(px, image.get_width() - px)
-        ry = max(py, image.get_height() - py)
-        self.padded = pygame.Surface((2 * rx, 2 * ry), pygame.SRCALPHA, 32)
-        self.padded.blit(
-            image, (rx - px, ry - py), special_flags=pygame.BLEND_PREMULTIPLIED
-        )
-        self.pivot_local = (px, py)
-        self.axis = axis
-        self.aligned = (
-            pygame.transform.rotozoom(self.padded, axis, 1) if axis else self.padded
-        )
-
-    def place(
-        self,
-        pivot: tuple[float, float],
-        angle: float,
-        width_factor: float = 1.0,
-        length: float = 1.0,
-    ) -> tuple[pygame.Surface, pygame.Rect]:
-        if angle == 0 and width_factor == 1.0 and length == 1.0:
-            x = round(pivot[0]) - self.pivot_local[0]
-            y = round(pivot[1]) - self.pivot_local[1]
-            return self.image, self.image.get_rect(topleft=(x, y))
-        sprite = self.padded
-        if length < 1.0:
-            sprite = self.aligned
-            angle += self.axis
-        width = max(2, 2 * round(sprite.get_width() * width_factor / 2))
-        height = max(2, 2 * round(sprite.get_height() * length / 2))
-        if (width, height) != sprite.get_size():
-            sprite = pygame.transform.smoothscale(sprite, (width, height))
-        turned = pygame.transform.rotozoom(sprite, -angle, 1) if angle else sprite
-        return turned, turned.get_rect(center=(round(pivot[0]), round(pivot[1])))

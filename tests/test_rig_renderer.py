@@ -638,3 +638,21 @@ class TestArmGesture:
             r = make_renderer(arm=True, rig_dir=rig)
         assert r._scene is not None and not r.arm_active
         assert "keinen arms-Abschnitt" in caplog.text
+
+
+def test_expired_gesture_does_not_block_after_fallback(
+    make_renderer, monkeypatch
+) -> None:
+    """Zeichnet nach dem Start nur der Bestand, verfällt die Geste trotzdem (Codex P2)."""
+    clock = {"t": 200.0}
+    monkeypatch.setattr(
+        "elder_berry.avatar.rig_renderer.time.monotonic", lambda: clock["t"]
+    )
+    r = make_renderer(arm=True)
+    assert r.start_gesture("wave") is True
+    clock["t"] = 201.0
+    r.render(replace(NEUTRAL, eye_left=WELCOME_EYES[0], eye_right=WELCOME_EYES[1]))
+    assert r.start_gesture("wave") is False  # läuft noch
+    clock["t"] = 204.0  # 3,45 s vorbei, nur Bestand gezeichnet
+    r.render(replace(NEUTRAL, eye_left=WELCOME_EYES[0], eye_right=WELCOME_EYES[1]))
+    assert r.start_gesture("wave") is True

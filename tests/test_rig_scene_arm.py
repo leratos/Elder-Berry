@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from elder_berry.avatar.rig_arm import REST, ArmPose
+from elder_berry.avatar.rig_arm_pose import REST, ArmPose
 from elder_berry.avatar.rig_scene import DEFAULT_RIG_DIR, RigAssetError, RigManifest
 
 pg = pytest.importorskip("pygame")
