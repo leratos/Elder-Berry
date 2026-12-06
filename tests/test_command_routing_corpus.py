@@ -439,6 +439,10 @@ CORPUS: list[tuple[str, str | None, str, str]] = [
     ('termine nächste woche', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
     ('zeig meine termine', 'termine', 'smoke', '#1684 E6 Gegenprobe'),
     ('lösche termin mit Lisa', 'termin_delete', 'smoke', '#1684 E6 Gegenprobe Delete'),
+    # #1756 F11: Loeschen per Event-ID (LLM-Multi-Line-Pfad)
+    ('lösche termin 5ab846d8-dc2d-4336-8ba3-ea5ac848f111', 'termin_delete', 'smoke', '#1756 F11: UUID'),
+    ('termin löschen 05326c66-2297-4397-ae7b-5f36cbc3713e', 'termin_delete', 'smoke', '#1756 F11: UUID Alt A'),
+    ('lösche termin #5ab846d8-dc2d-4336-8ba3-ea5ac848f111', 'termin_delete', 'smoke', '#1756 F11: ID aus Anzeige [#...]'),
     ('google termin buergeramt', 'web_search', 'smoke', '#1644 T: Gegenprobe Verb google'),
     ('suche nach termin buergeramt im internet', 'web_search', 'smoke', '#1644 T: Gegenprobe Marker im internet'),
     ('zeig meine termine', 'termine', 'smoke', '#1644 T-E6: Terminliste statt contact_lookup'),
