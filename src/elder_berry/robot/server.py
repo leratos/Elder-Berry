@@ -50,6 +50,7 @@ from elder_berry.robot.alexa_skill_handler import (
     AlexaVerificationError,
 )
 from elder_berry.robot.camera_controller import CameraController
+from elder_berry.robot.gesture_request import GestureRequest
 from elder_berry.robot.harmony_adapter import HarmonyAdapter
 from elder_berry.robot.harmony_layout_manager import HarmonyLayoutManager
 from elder_berry.robot.harmony_scene_manager import (
@@ -73,7 +74,6 @@ from elder_berry.robot.schemas import (
     AvatarDecision,
     AvatarRequest,
     DriveRequest,
-    GestureRequest,
     HarmonyActivityRequest,
     HarmonyCommandRequest,
     HarmonySceneStartRequest,

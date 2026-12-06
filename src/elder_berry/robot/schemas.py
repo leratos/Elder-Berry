@@ -65,16 +65,6 @@ class AvatarRequest(BaseModel):
     decision: AvatarDecision | None = None
 
 
-class GestureRequest(BaseModel):
-    """Request: Geste des Avatars auslösen (Saleria V2, elder-berry#1732).
-
-    Nur bekannte Gesten (Literal); greift nur mit beweglichen Armen
-    (``--rig-arm``), sonst antwortet der Server mit ``success: false``.
-    """
-
-    gesture: Literal["wave"] = "wave"
-
-
 class DriveRequest(BaseModel):
     """Request: Fahrbefehl.
 
