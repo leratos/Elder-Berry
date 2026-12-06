@@ -24,7 +24,13 @@ einmal WARNING, ``current()`` liefert UNKNOWN. Zurueck erst nach
 ``fault_clear_s`` ununterbrochen unter ``present_above``; dann INFO.
 
 Lesefehler (``OSError``, z.B. ``Apds9960Error``): UNKNOWN, gezaehlt,
-hoechstens eine WARNING pro ``error_log_interval_s``.
+hoechstens eine WARNING pro ``error_log_interval_s``. Ein Lesefehler
+unterbricht jede "ununterbrochen"-Messung (#1772, Befund aus #1496):
+Entprellung fuer FOCUSED, Saettigungs- und FOCUSED-Dauer sowie die
+Rueckkehr aus dem Sensorfehler beginnen danach von vorn. Der ZUSTAND
+selbst bleibt stehen: Fiele FOCUSED nach der Stoerung auf AWAY zurueck,
+entstuende beim naechsten gueltigen Wert eine neue FOCUSED-Flanke und im
+Rahmen eine zweite Aufnahme.
 
 Abtastung: ``current()`` liest hoechstens alle ``sample_interval_s`` und
 liefert sonst den letzten Zustand. Kein eigener Thread: Der Aufrufer (Render-
@@ -53,7 +59,8 @@ _EPS = 1e-6
 class ProximitySensor(Protocol):
     """Liefert einen Rohwert 0-255; wirft ``OSError`` bei Lesefehlern."""
 
-    def read_proximity(self) -> int: ...
+    def read_proximity(self) -> int:
+        """PDATA lesen (0-255)."""
 
 
 @dataclass(frozen=True)
@@ -169,6 +176,8 @@ class ProximityAttentionProvider(AttentionProvider):
         )
 
         if self._state is AttentionState.FOCUSED:
+            if self._focused_since is None:  # nach einem Lesefehler neu zaehlen
+                self._focused_since = now
             if relative < t.focused_off:
                 # Aus FOCUSED faellt man nach PRESENT, nur bei klar niedrigem
                 # Wert direkt nach AWAY (Zwischenbereich = Hysterese -> PRESENT).
@@ -249,6 +258,12 @@ class ProximityAttentionProvider(AttentionProvider):
 
     def _on_read_error(self, now: float, exc: OSError) -> None:
         self.error_count += 1
+        # Kontinuitaet unterbrochen: alle "ununterbrochen seit"-Marken
+        # zuruecksetzen, den Zustand (self._state) bewusst stehen lassen.
+        self._above_on_since = None
+        self._saturated_since = None
+        self._focused_since = None
+        self._below_since = None
         if (
             self._last_error_log is None
             or now - self._last_error_log >= self._t.error_log_interval_s

@@ -34,6 +34,7 @@ class CameraConfig:
     autofocus: bool
     af_timeout_s: float
     af_reuse_s: float
+    capture_timeout_s: float | None
     keep_warm: bool
     burst: int
     burst_interval_s: float
@@ -61,6 +62,13 @@ def _resolution(value: object, where: str) -> tuple[int, int]:
     return (width, height)
 
 
+def _optional_seconds(
+    value: object, where: str, low: float, high: float
+) -> float | None:
+    """Zahl im Bereich oder ``null`` (= ohne Zeitlimit)."""
+    return None if value is None else number_in_range(value, where, low, high)
+
+
 def parse_camera(data: Mapping[str, Any], source: str) -> CameraConfig:
     c = section(data, "camera", source)
     w = f"{source}: camera"
@@ -80,6 +88,9 @@ def parse_camera(data: Mapping[str, Any], source: str) -> CameraConfig:
             c.get("af_timeout_s"), f"{w}.af_timeout_s", 0.1, 10
         ),
         af_reuse_s=number_in_range(c.get("af_reuse_s"), f"{w}.af_reuse_s", 0, 60),
+        capture_timeout_s=_optional_seconds(
+            c.get("capture_timeout_s"), f"{w}.capture_timeout_s", 0.5, 60
+        ),
         keep_warm=boolean(c.get("keep_warm"), f"{w}.keep_warm"),
         burst=int_in_range(c.get("burst"), f"{w}.burst", 1, 10),
         burst_interval_s=number_in_range(

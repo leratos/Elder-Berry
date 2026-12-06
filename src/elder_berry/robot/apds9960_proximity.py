@@ -46,11 +46,14 @@ EXPECTED_ID = 0xAB
 class SMBusLike(Protocol):
     """Die Teilmenge von ``smbus2.SMBus``, die der Treiber braucht."""
 
-    def read_byte_data(self, i2c_addr: int, register: int) -> int: ...
+    def read_byte_data(self, i2c_addr: int, register: int) -> int:
+        """Ein Byte aus ``register`` lesen."""
 
-    def write_byte_data(self, i2c_addr: int, register: int, value: int) -> None: ...
+    def write_byte_data(self, i2c_addr: int, register: int, value: int) -> None:
+        """Ein Byte nach ``register`` schreiben."""
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Bus freigeben."""
 
 
 class Apds9960Error(OSError):

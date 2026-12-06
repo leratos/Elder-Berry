@@ -7,6 +7,8 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from concurrent.futures import CancelledError
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # Pillow nur fuer Typen; Import bleibt lazy
@@ -18,6 +20,19 @@ ALLOWED_ROTATIONS = (0, 90, 180, 270)
 #: libcamera AfModeEnum.Auto (Picamera2-Handbuch §5.3.1), falls libcamera
 #: selbst nicht importierbar ist (Tests).
 _AF_MODE_AUTO_FALLBACK = 1
+#: libcamera AfTriggerEnum.Cancel (AfTriggerStart=0, AfTriggerCancel=1).
+_AF_TRIGGER_CANCEL_FALLBACK = 1
+#: picamera2 meldet ein Zeitlimit ueber ``Future.result(timeout)``; ab
+#: Python 3.11 ist das ``TimeoutError``, davor eine eigene Klasse.
+_JOB_TIMEOUT_ERRORS = (TimeoutError, FutureTimeoutError)
+
+
+class CameraCaptureError(RuntimeError):
+    """Aufnahme fehlgeschlagen oder Zeitlimit ``capture_timeout_s`` erreicht.
+
+    Phase 111 (#1772, Befund P1 aus #1496): Unterklasse von RuntimeError,
+    damit bestehende Aufrufer, die RuntimeError fangen, weiter greifen.
+    """
 
 
 def orient_image(
@@ -106,6 +121,7 @@ class RPi5Camera(CameraController):
         autofocus: bool = False,
         af_timeout_s: float = 2.0,
         af_reuse_s: float = 0.0,
+        capture_timeout_s: float | None = None,
         picamera2_factory: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -124,6 +140,11 @@ class RPi5Camera(CameraController):
         # 0 = vor jeder Aufnahme fokussieren.
         self._af_reuse_s = af_reuse_s
         self._last_af_success_at: float | None = None
+        # Zeitlimit fuer capture_array in capture_image (#1772). None = wie
+        # bisher ohne Zeitlimit (Stamm-Verhalten); der Rahmen setzt 5 s.
+        if capture_timeout_s is not None and capture_timeout_s <= 0:
+            raise ValueError("capture_timeout_s muss > 0 oder None sein")
+        self._capture_timeout_s = capture_timeout_s
         self._factory = picamera2_factory or _default_picamera2_factory
         self._clock = clock
         self.has_autofocus = False
@@ -195,8 +216,58 @@ class RPi5Camera(CameraController):
             self._vflip,
         )
 
+    def _wait_job(self, job: Any, timeout: float) -> Any:
+        """Auf einen picamera2-Job warten, hoechstens ``timeout`` Sekunden.
+
+        ``Picamera2.wait(job, timeout)`` ruft nur ``job.get_result(timeout)``
+        auf. Aeltere picamera2 ohne ``timeout``-Parameter: direkt
+        ``job.get_result(timeout=...)`` -- nie ``wait(job)`` ohne Zeitlimit.
+        """
+        try:
+            return self._camera.wait(job, timeout=timeout)
+        except TypeError:
+            return job.get_result(timeout=timeout)
+
+    def _flush_jobs(self, what: str) -> None:
+        """Haengende Jobs abraeumen (picamera2 ``cancel_all_and_flush``).
+
+        Ein abgelaufenes ``wait`` laesst den Job in ``_job_list`` stehen
+        (``Job.cancel``: "won't unschedule the job"). Die Jobs laufen der
+        Reihe nach, also haengt jede weitere Aufnahme dahinter. Laut
+        picamera2 ist ``cancel_all_and_flush`` genau fuer das Aufraeumen nach
+        einem unerwarteten Zeitlimit gedacht.
+        """
+        flush = getattr(self._camera, "cancel_all_and_flush", None)
+        if flush is None:
+            logger.warning(
+                "%s: picamera2 ohne cancel_all_and_flush -- Job bleibt evtl. haengen.",
+                what,
+            )
+            return
+        try:
+            flush()
+        except Exception as exc:  # Aufraeumen darf die Aufnahme nicht beenden
+            logger.warning("%s: cancel_all_and_flush fehlgeschlagen: %s", what, exc)
+
+    def _cancel_autofocus(self) -> None:
+        """Laufenden AF-Scan abbrechen (AfTrigger=Cancel)."""
+        try:
+            from libcamera import controls as libcamera_controls
+
+            cancel: object = libcamera_controls.AfTriggerEnum.Cancel
+        except ImportError:
+            cancel = _AF_TRIGGER_CANCEL_FALLBACK
+        try:
+            self._camera.set_controls({"AfTrigger": cancel})
+        except Exception as exc:
+            logger.warning("AfTrigger=Cancel fehlgeschlagen: %s", exc)
+
     def _autofocus_cycle(self) -> None:
-        """AF-Zyklus mit Timeout (Handbuch §5.3.4: autofocus_cycle(wait=False))."""
+        """AF-Zyklus mit Timeout (Handbuch §5.3.4: autofocus_cycle(wait=False)).
+
+        Bei einem Zeitlimit wird der Job abgeraeumt und der Scan abgebrochen
+        (#1772), sonst haengt das folgende ``capture_array`` dahinter.
+        """
         self.last_af_reused = False
         if not (self._autofocus and self.has_autofocus):
             self.last_af_ok = None
@@ -211,23 +282,53 @@ class RPi5Camera(CameraController):
         self.last_af_ok = None
         try:
             job = self._camera.autofocus_cycle(wait=False)
-            try:
-                result = self._camera.wait(job, timeout=self._af_timeout_s)
-            except TypeError:  # aeltere picamera2 ohne timeout-Parameter
-                result = self._camera.wait(job)
+            result = self._wait_job(job, self._af_timeout_s)
             self.last_af_ok = bool(result)
             if self.last_af_ok:
                 self._last_af_success_at = self._clock()
-        except (TimeoutError, RuntimeError) as exc:
+        except _JOB_TIMEOUT_ERRORS:
+            self.last_af_ok = False
+            self._flush_jobs("Autofokus")
+            self._cancel_autofocus()
+            logger.warning(
+                "Autofokus-Zyklus abgebrochen (Zeitlimit %.1f s, Job abgeraeumt) "
+                "-- Aufnahme trotzdem.",
+                self._af_timeout_s,
+            )
+        except (CancelledError, RuntimeError) as exc:
             self.last_af_ok = False
             logger.warning(
                 "Autofokus-Zyklus abgebrochen (%s) -- Aufnahme trotzdem.", exc
             )
 
+    def _capture_array(self) -> Any:
+        """``capture_array`` mit Zeitlimit (nur wenn ``capture_timeout_s``).
+
+        Raises:
+            CameraCaptureError: Zeitlimit erreicht (Job abgeraeumt) oder der
+                Job wurde abgebrochen.
+        """
+        if self._capture_timeout_s is None:
+            return self._camera.capture_array()  # Stamm-Verhalten
+        timeout = self._capture_timeout_s
+        try:
+            job = self._camera.capture_array(wait=False)
+            return self._wait_job(job, timeout)
+        except _JOB_TIMEOUT_ERRORS:
+            self._flush_jobs("Aufnahme")
+            raise CameraCaptureError(
+                f"Aufnahme nach {timeout:.1f} s abgebrochen (Job abgeraeumt)"
+            ) from None
+        except CancelledError:
+            raise CameraCaptureError("Aufnahme-Job wurde abgebrochen") from None
+
     def capture_image(self) -> PILImage:
         """Ein Bild als PIL-Image (RGB), ausgerichtet, nur im RAM.
 
         Mit ``autofocus=True`` und AF-faehiger Kamera vorher ein AF-Zyklus.
+
+        Raises:
+            CameraCaptureError: ``capture_timeout_s`` erreicht (#1772).
         """
         self._ensure_initialized()
         from PIL import Image
@@ -236,7 +337,7 @@ class RPi5Camera(CameraController):
         self._autofocus_cycle()
         # picamera2 capture_array liefert bei "RGB888" tatsaechlich BGR
         # (libcamera-Konvention, #1473 F5) -> Kanaele umdrehen.
-        array = self._camera.capture_array()
+        array = self._capture_array()
         image = Image.fromarray(array[:, :, ::-1])
         del array
         image = orient_image(

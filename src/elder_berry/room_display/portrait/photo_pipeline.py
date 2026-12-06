@@ -43,7 +43,8 @@ logger = logging.getLogger(__name__)
 class ImageCamera(Protocol):
     """Schmales Kamera-Protocol (Ae10)."""
 
-    def capture_image(self) -> PILImage: ...
+    def capture_image(self) -> PILImage:
+        """Ein ausgerichtetes RGB-Bild aufnehmen (nur im RAM)."""
 
 
 @dataclass

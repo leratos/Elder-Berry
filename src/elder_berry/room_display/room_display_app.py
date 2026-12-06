@@ -12,6 +12,9 @@ Hostet genau einen :class:`ContentMode` auf einem :class:`OrientedDisplay`.
   die Schleife pollt dann nur mit ``idle_fps`` Events.
 * Waehrend Ueberblendungen laeuft die Ziel-Bildrate ``fps``, und der
   :class:`FrameRateMeter` loggt hoechstens einmal pro Sekunde die FPS.
+  Gemessen wird jeder Frame, vor oder nach dessen ``update`` eine
+  Ueberblendung lief -- also auch der Frame, der sie beendet (#1772,
+  Befund aus #1496: ein Haenger am Ende fehlte sonst in M4').
 
 ``pygame.display`` initialisiert und beendet ``frame_profile``, nicht die
 App (wer initialisiert, raeumt auf).
@@ -89,6 +92,7 @@ class RoomDisplayApp:
                 if self._stop.is_set():
                     break
                 now = self._clock()
+                was_animating = self._mode.is_animating()
                 if self._mode.update(now):
                     needs_render = True
                 animating = self._mode.is_animating()
@@ -97,7 +101,7 @@ class RoomDisplayApp:
                     self._display.present()
                     self.render_count += 1
                     needs_render = False
-                    if animating:
+                    if animating or was_animating:
                         self._meter.frame(now)
                 if not animating:
                     self._meter.pause()

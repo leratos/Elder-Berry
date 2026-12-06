@@ -13,7 +13,9 @@ from typing import Any
 
 from elder_berry.robot.camera_controller import RPi5Camera
 from elder_berry.room_display.camera_config import CameraConfig, FaceConfig
-from elder_berry.room_display.portrait.face_detector import build_face_detector
+from elder_berry.room_display.portrait.face_detector_factory import (
+    build_face_detector,
+)
 from elder_berry.room_display.portrait.photo_pipeline import PhotoPipeline
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,7 @@ def build_camera(
         autofocus=config.autofocus,
         af_timeout_s=config.af_timeout_s,
         af_reuse_s=config.af_reuse_s,
+        capture_timeout_s=config.capture_timeout_s,
         picamera2_factory=picamera2_factory,
     )
     if config.keep_warm if start_now is None else start_now:
