@@ -748,8 +748,64 @@ class TestRigOptIn:
             assert avatar._create_renderer() is MockRig.return_value
         MockR.assert_not_called()
         MockRig.assert_called_once_with(
-            assets_dir=layered_assets, crossfade_scope=CrossfadeScope.MOUTH_ONLY
+            assets_dir=layered_assets,
+            crossfade_scope=CrossfadeScope.MOUTH_ONLY,
+            arm=False,
         )
+
+    def test_rig_arm_uses_rig_renderer_with_arm(self, layered_assets):
+        """``--rig-arm`` erzwingt V2 mit beweglichen Armen (#1732)."""
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        with (
+            patch("elder_berry.robot.rpi5_avatar.LayeredSpriteRenderer") as MockR,
+            patch("elder_berry.avatar.rig_renderer.RigRenderer") as MockRig,
+        ):
+            avatar = RPi5AvatarDisplay(
+                fullscreen=False, assets_dir=layered_assets, rig_arm=True
+            )
+            assert avatar._create_renderer() is MockRig.return_value
+        MockR.assert_not_called()
+        assert MockRig.call_args.kwargs["arm"] is True
+
+
+class TestGestureTrigger:
+    """``trigger_gesture`` merkt die Geste für den Render-Thread vor (#1732)."""
+
+    def test_without_arm_not_accepted(self):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        avatar = RPi5AvatarDisplay(fullscreen=False)
+        assert avatar.trigger_gesture("wave") is False
+        assert avatar._pending_gesture is None
+
+    def test_with_arm_queued(self):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        avatar = RPi5AvatarDisplay(fullscreen=False, rig_arm=True)
+        assert avatar.trigger_gesture("wave") is True
+        assert avatar._pending_gesture == "wave"
+
+    def test_render_loop_forwards_gesture_once(self, mock_pygame):
+        from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
+
+        avatar = RPi5AvatarDisplay(fullscreen=False, rig_arm=True)
+        renderer = MagicMock()
+        calls = {"n": 0}
+
+        def running() -> bool:
+            calls["n"] += 1
+            return calls["n"] <= 2
+
+        renderer.is_running.side_effect = running
+        avatar.trigger_gesture("wave")
+        with (
+            patch.object(avatar, "_create_renderer", return_value=renderer),
+            patch("elder_berry.robot.rpi5_avatar.build_controller"),
+        ):
+            avatar._render_loop()
+        renderer.start_gesture.assert_called_once_with("wave")
+        assert avatar._pending_gesture is None
 
 
 class TestIdleBrowsWiring:

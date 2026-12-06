@@ -144,6 +144,16 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--rig-arm",
+        action="store_true",
+        help=(
+            "Opt-in: V2-Rig mit beweglichem rechten Bildarm (elder-berry#1732, "
+            "impliziert --rig-v2). Taste W oder POST /avatar/gesture "
+            '{"gesture": "wave"} winkt. Mit --benchmark-scene winkt die '
+            "Messszene zu festen Zeiten. Default aus."
+        ),
+    )
+    parser.add_argument(
         "--benchmark-scene",
         action="store_true",
         help=(
@@ -211,6 +221,7 @@ def main() -> None:
 
         report = run_display_benchmark(
             rig=args.rig_v2,
+            arm=args.rig_arm,
             width=args.width,
             height=args.height,
             fullscreen=not args.windowed,
@@ -312,6 +323,7 @@ def main() -> None:
         rotation=args.rotation,
         crossfade_scope=crossfade_scope,
         rig_v2=args.rig_v2,
+        rig_arm=args.rig_arm,
     )
 
     # -- Motoren + Sensoren (erstmal Simulator, echte Hardware kommt später) ----

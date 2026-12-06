@@ -49,7 +49,7 @@ def _manifest_json() -> dict:
 class TestManifest:
     def test_loads_contract_values(self) -> None:
         m = RigManifest.load(DEFAULT_RIG_DIR)
-        assert m.version == "saleria-v2-brauenprobe-03"
+        assert m.version == "saleria-v2-armprobe-03"
         assert m.body_key == "relaxed"
         assert m.canvas == (887, 1774)
         assert m.view_rect == (228, 0, 430, 486)
@@ -68,7 +68,7 @@ class TestManifest:
             "mouth_friendly_open",
         )
         assert len(m.mouth_keys) == 12
-        assert len(m.layers) == 45
+        assert len(m.layers) == 50  # 45 Kopf/Körper + 5 Arm (#1732)
         assert m.brows is not None
         assert m.brow_keys == ("brow_left", "brow_right")
         assert m.brows.pivots == {"brow_left": (383, 164), "brow_right": (495, 164)}
