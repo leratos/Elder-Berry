@@ -777,14 +777,16 @@ class TestGestureTrigger:
 
         avatar = RPi5AvatarDisplay(fullscreen=False)
         assert avatar.trigger_gesture("wave") is False
-        assert avatar._pending_gesture is None
+        assert avatar._pending_gestures == []
 
     def test_with_arm_queued(self):
         from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
 
         avatar = RPi5AvatarDisplay(fullscreen=False, rig_arm=True)
         assert avatar.trigger_gesture("wave") is True
-        assert avatar._pending_gesture == "wave"
+        assert avatar.trigger_gesture("wave_left") is True
+        # Kurz nacheinander: keine Geste geht verloren (#1740).
+        assert avatar._pending_gestures == ["wave", "wave_left"]
 
     def test_render_loop_forwards_gesture_once(self, mock_pygame):
         from elder_berry.robot.rpi5_avatar import RPi5AvatarDisplay
@@ -799,13 +801,17 @@ class TestGestureTrigger:
 
         renderer.is_running.side_effect = running
         avatar.trigger_gesture("wave")
+        avatar.trigger_gesture("wave_left")
         with (
             patch.object(avatar, "_create_renderer", return_value=renderer),
             patch("elder_berry.robot.rpi5_avatar.build_controller"),
         ):
             avatar._render_loop()
-        renderer.start_gesture.assert_called_once_with("wave")
-        assert avatar._pending_gesture is None
+        assert [c.args for c in renderer.start_gesture.call_args_list] == [
+            ("wave",),
+            ("wave_left",),
+        ]
+        assert avatar._pending_gestures == []
 
 
 class TestIdleBrowsWiring:

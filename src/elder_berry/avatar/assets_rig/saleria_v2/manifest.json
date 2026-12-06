@@ -1,6 +1,6 @@
 {
-  "version": "saleria-v2-armprobe-03",
-  "ora_sha256": "591f34c15a4678ad13aefc9386fa4c8f0754f937169d94e840a007b56e8e8053",
+  "version": "saleria-v2-armprobe-links-01",
+  "ora_sha256": "60a594c3d1dc46a059ef4ef5a8ecc6e32f8e4ace53d6df269ea688d0fd173370",
   "canvas_wh": [
     887,
     1774
@@ -1050,8 +1050,93 @@
         886,
         1726
       ],
-      "neutral_visible": true,
+      "neutral_visible": false,
       "sha256": "d2c0095aef835d5cd18636b2ee0e88143ffbd305b45837d07333a1ca23892523"
+    },
+    {
+      "key": "body_arms_base",
+      "path": "ebenen/body_arms_base.png",
+      "ora_path": "data/body_arms_base.png",
+      "name_in_ora": "body_arms_base",
+      "group": "arm",
+      "origin_xy": [
+        0,
+        19
+      ],
+      "size_wh": [
+        886,
+        1726
+      ],
+      "neutral_visible": true,
+      "sha256": "f58609438b35192b6b0218a466d3a3700bdbcf3655b99446c8e3cd508860c682"
+    },
+    {
+      "key": "upper_arm_left",
+      "path": "ebenen/upper_arm_left.png",
+      "ora_path": "data/upper_arm_left.png",
+      "name_in_ora": "upper_arm_left",
+      "group": "arm",
+      "origin_xy": [
+        227,
+        335
+      ],
+      "size_wh": [
+        102,
+        272
+      ],
+      "neutral_visible": true,
+      "sha256": "3025ecfa6d2504861e39ef8cd722cb4bd9d1cd61ee5ef9324546bfe758ffbb5a"
+    },
+    {
+      "key": "forearm_left",
+      "path": "ebenen/forearm_left.png",
+      "ora_path": "data/forearm_left.png",
+      "name_in_ora": "forearm_left",
+      "group": "arm",
+      "origin_xy": [
+        129,
+        563
+      ],
+      "size_wh": [
+        179,
+        285
+      ],
+      "neutral_visible": true,
+      "sha256": "c7648a4e1137826d682e4c1624eb4cd23e755a3fc5312d857e8dcd32ea2f8f29"
+    },
+    {
+      "key": "hand_left",
+      "path": "ebenen/hand_left.png",
+      "ora_path": "data/hand_left.png",
+      "name_in_ora": "hand_left",
+      "group": "arm",
+      "origin_xy": [
+        136,
+        820
+      ],
+      "size_wh": [
+        99,
+        157
+      ],
+      "neutral_visible": true,
+      "sha256": "306a2f4d1c874b3008bf74bdd18b26c840e7480c06bd1b78c727caef5d3f2346"
+    },
+    {
+      "key": "hand_open_left",
+      "path": "ebenen/hand_open_left.png",
+      "ora_path": "data/hand_open_left.png",
+      "name_in_ora": "hand_open_left",
+      "group": "arm",
+      "origin_xy": [
+        117,
+        812
+      ],
+      "size_wh": [
+        116,
+        160
+      ],
+      "neutral_visible": false,
+      "sha256": "b3cd9f5c54c1bfcbf2e59fa2f18f1ad149899fa85cea97c6ddc7bbab7e040564"
     }
   ],
   "preview_rect_xywh": [
@@ -1316,11 +1401,11 @@
   ],
   "body_key": "relaxed",
   "added_layer_keys": [
-    "body_arm_right_base",
-    "upper_arm_right",
-    "hand_right",
-    "forearm_right",
-    "hand_open_right"
+    "body_arms_base",
+    "upper_arm_left",
+    "forearm_left",
+    "hand_left",
+    "hand_open_left"
   ],
   "idle_eye_pairs": {
     "side": [
@@ -1727,15 +1812,15 @@
       }
     }
   },
-  "parent_version": "saleria-v2-armprobe-02",
+  "parent_version": "saleria-v2-armprobe-03",
   "dynamic_rect_xywh": [
-    220,
+    1,
     0,
-    658,
+    877,
     986
   ],
   "arms": {
-    "body_key": "body_arm_right_base",
+    "body_key": "body_arms_base",
     "chains": {
       "arm_right": {
         "layers": [
@@ -1772,11 +1857,52 @@
             5
           ]
         }
+      },
+      "arm_left": {
+        "layers": [
+          "upper_arm_left",
+          "forearm_left",
+          "hand_left"
+        ],
+        "open_hand": "hand_open_left",
+        "pivots": {
+          "shoulder": [
+            292,
+            370
+          ],
+          "elbow": [
+            268,
+            585
+          ],
+          "wrist": [
+            180,
+            839
+          ]
+        },
+        "limits": {
+          "shoulder": [
+            0,
+            20
+          ],
+          "elbow": [
+            0,
+            143
+          ],
+          "wrist": [
+            -5,
+            28
+          ]
+        }
       }
     },
     "poses": {
       "rest": {
         "arm_right": {
+          "shoulder": 0,
+          "elbow": 0,
+          "wrist": 0
+        },
+        "arm_left": {
           "shoulder": 0,
           "elbow": 0,
           "wrist": 0
@@ -1788,17 +1914,56 @@
           "elbow": -139,
           "wrist": -11
         }
+      },
+      "slight_bend": {
+        "arm_left": {
+          "shoulder": 3,
+          "elbow": 11,
+          "wrist": -3
+        }
+      },
+      "wave_peak_left": {
+        "arm_left": {
+          "shoulder": 15,
+          "elbow": 137,
+          "wrist": 12
+        }
       }
     },
     "draw_order": [
-      "body_arm_right_base",
+      "body_arms_base",
+      "upper_arm_left",
+      "hand_left",
+      "forearm_left",
       "upper_arm_right",
       "hand_right",
       "forearm_right"
     ],
     "layer_order": {
-      "relative_to_head": "behind",
-      "open_hand": "replaces hand_right below forearm_right"
+      "arm_left": {
+        "front_of": [
+          "body_arms_base"
+        ],
+        "behind": [
+          "arm_right",
+          "rear_collar",
+          "head_group",
+          "front_collar"
+        ],
+        "open_hand": "replaces hand_left below forearm_left"
+      },
+      "arm_right": {
+        "front_of": [
+          "body_arms_base",
+          "arm_left"
+        ],
+        "behind": [
+          "rear_collar",
+          "head_group",
+          "front_collar"
+        ],
+        "open_hand": "replaces hand_right below forearm_right"
+      }
     },
     "gestures": {
       "wave": {
@@ -1823,15 +1988,70 @@
         "hand_turn_min_width_factor": 0.57,
         "amplitude_ramp_seconds": 0.18,
         "amplitude_envelope": "smoothstep(min(seconds_since_wave_start, seconds_to_wave_end)/amplitude_ramp_seconds)"
+      },
+      "wave_left": {
+        "lift_seconds": 0.8,
+        "wave_seconds": 1.05,
+        "lower_seconds": 0.8,
+        "repeats": 2,
+        "wobble_deg": {
+          "elbow": -2,
+          "wrist": -10
+        },
+        "lift_curve": "s = smoothstep(progress); shoulder uses s^shoulder_phase_exponent",
+        "shoulder_phase_exponent": 1.5,
+        "length_factor_curve": "1 - (1 - minimum) * sin(pi * s)^depth_envelope_exponent",
+        "depth_envelope_exponent": 1.15,
+        "min_projected_length": {
+          "forearm": 0.43,
+          "hand": 0.69
+        },
+        "hand_open_curve": "smoothstep((s - 0.43) / 0.27)",
+        "hand_switch_openness": 0.5,
+        "hand_turn_min_width_factor": 0.57,
+        "amplitude_ramp_seconds": 0.18,
+        "amplitude_envelope": "smoothstep(min(seconds_since_wave_start, seconds_to_wave_end)/amplitude_ramp_seconds)",
+        "hand_open_window": [
+          0.43,
+          0.27
+        ]
       }
+    },
+    "wave_bindings": {
+      "arm_right": {
+        "gesture": "wave",
+        "peak_pose": "wave_peak"
+      },
+      "arm_left": {
+        "gesture": "wave_left",
+        "peak_pose": "wave_peak_left"
+      }
+    },
+    "transitions": {
+      "slight_bend_seconds": 0.45,
+      "curve": "smoothstep"
     }
+  },
+  "dynamic_rect_by_chain_xywh": {
+    "arm_right": [
+      546,
+      163,
+      332,
+      823
+    ],
+    "arm_left": [
+      1,
+      166,
+      337,
+      820
+    ]
   },
   "arm_reference_frames": [
     {
       "path": "sollbilder/arm_rest_-10.png",
       "head_angle_deg": -10,
-      "arm_pose": "rest",
-      "open_hand_weight": 0,
+      "arm_poses": {},
+      "open_sets": [],
       "eyes": [
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"
@@ -1842,8 +2062,8 @@
     {
       "path": "sollbilder/arm_rest_+0.png",
       "head_angle_deg": 0,
-      "arm_pose": "rest",
-      "open_hand_weight": 0,
+      "arm_poses": {},
+      "open_sets": [],
       "eyes": [
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"
@@ -1854,8 +2074,8 @@
     {
       "path": "sollbilder/arm_rest_+10.png",
       "head_angle_deg": 10,
-      "arm_pose": "rest",
-      "open_hand_weight": 0,
+      "arm_poses": {},
+      "open_sets": [],
       "eyes": [
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"
@@ -1864,10 +2084,12 @@
       "brow_pose": "cheerful"
     },
     {
-      "path": "sollbilder/arm_wave_peak_-10.png",
+      "path": "sollbilder/arm_slight_bend_-10.png",
       "head_angle_deg": -10,
-      "arm_pose": "wave_peak",
-      "open_hand_weight": 1,
+      "arm_poses": {
+        "arm_left": "slight_bend"
+      },
+      "open_sets": [],
       "eyes": [
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"
@@ -1876,10 +2098,12 @@
       "brow_pose": "cheerful"
     },
     {
-      "path": "sollbilder/arm_wave_peak_+0.png",
+      "path": "sollbilder/arm_slight_bend_+0.png",
       "head_angle_deg": 0,
-      "arm_pose": "wave_peak",
-      "open_hand_weight": 1,
+      "arm_poses": {
+        "arm_left": "slight_bend"
+      },
+      "open_sets": [],
       "eyes": [
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"
@@ -1888,10 +2112,114 @@
       "brow_pose": "cheerful"
     },
     {
-      "path": "sollbilder/arm_wave_peak_+10.png",
+      "path": "sollbilder/arm_slight_bend_+10.png",
       "head_angle_deg": 10,
-      "arm_pose": "wave_peak",
-      "open_hand_weight": 1,
+      "arm_poses": {
+        "arm_left": "slight_bend"
+      },
+      "open_sets": [],
+      "eyes": [
+        "eye_left_cheerful_open",
+        "eye_right_cheerful_open"
+      ],
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
+    },
+    {
+      "path": "sollbilder/arm_wave_left_-10.png",
+      "head_angle_deg": -10,
+      "arm_poses": {
+        "arm_left": "wave_peak_left"
+      },
+      "open_sets": [
+        "arm_left"
+      ],
+      "eyes": [
+        "eye_left_cheerful_open",
+        "eye_right_cheerful_open"
+      ],
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
+    },
+    {
+      "path": "sollbilder/arm_wave_left_+0.png",
+      "head_angle_deg": 0,
+      "arm_poses": {
+        "arm_left": "wave_peak_left"
+      },
+      "open_sets": [
+        "arm_left"
+      ],
+      "eyes": [
+        "eye_left_cheerful_open",
+        "eye_right_cheerful_open"
+      ],
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
+    },
+    {
+      "path": "sollbilder/arm_wave_left_+10.png",
+      "head_angle_deg": 10,
+      "arm_poses": {
+        "arm_left": "wave_peak_left"
+      },
+      "open_sets": [
+        "arm_left"
+      ],
+      "eyes": [
+        "eye_left_cheerful_open",
+        "eye_right_cheerful_open"
+      ],
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
+    },
+    {
+      "path": "sollbilder/arm_wave_both_-10.png",
+      "head_angle_deg": -10,
+      "arm_poses": {
+        "arm_left": "wave_peak_left",
+        "arm_right": "wave_peak"
+      },
+      "open_sets": [
+        "arm_left",
+        "arm_right"
+      ],
+      "eyes": [
+        "eye_left_cheerful_open",
+        "eye_right_cheerful_open"
+      ],
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
+    },
+    {
+      "path": "sollbilder/arm_wave_both_+0.png",
+      "head_angle_deg": 0,
+      "arm_poses": {
+        "arm_left": "wave_peak_left",
+        "arm_right": "wave_peak"
+      },
+      "open_sets": [
+        "arm_left",
+        "arm_right"
+      ],
+      "eyes": [
+        "eye_left_cheerful_open",
+        "eye_right_cheerful_open"
+      ],
+      "mouth": "mouth_friendly_open",
+      "brow_pose": "cheerful"
+    },
+    {
+      "path": "sollbilder/arm_wave_both_+10.png",
+      "head_angle_deg": 10,
+      "arm_poses": {
+        "arm_left": "wave_peak_left",
+        "arm_right": "wave_peak"
+      },
+      "open_sets": [
+        "arm_left",
+        "arm_right"
+      ],
       "eyes": [
         "eye_left_cheerful_open",
         "eye_right_cheerful_open"

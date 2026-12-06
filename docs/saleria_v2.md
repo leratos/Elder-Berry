@@ -9,10 +9,11 @@ Stand: elder-berry#1704. Gilt für das Display am RPi5 und beide Selfie-Wege
 ## Paket
 
 - Assets: `src/elder_berry/avatar/assets_rig/saleria_v2/`, Version
-  `saleria-v2-armprobe-03`. Darin: Kopf und Brauen (Freigabe #1695), der
-  gemeinsame Körper `relaxed` (#1666) und der bewegliche rechte Bildarm aus
-  Armprobe 03 (#1730, Sichtfreigabe #1731).
-- Beim Laden prüft der Code die SHA-256 aller 50 Ebenen gegen `manifest.json`.
+  `saleria-v2-armprobe-links-01`. Darin: Kopf und Brauen (Freigabe #1695),
+  der gemeinsame Körper `relaxed` (#1666) und beide beweglichen Bildarme mit
+  gemeinsamem Rumpf: rechts aus Armprobe 03 (#1730, Sichtfreigabe #1731),
+  links aus Armprobe links 01 (#1740).
+- Beim Laden prüft der Code die SHA-256 aller 55 Ebenen gegen `manifest.json`.
   Bei Abweichung zeichnet der Bestand.
 - Der bisherige Satz unter `src/elder_berry/avatar/assets/` bleibt unverändert
   und ist jederzeit über `renderer: legacy` erreichbar.
@@ -110,33 +111,52 @@ Selfie, legt Lera nach der Geräteabnahme (#1703) gesondert fest.
 
 ## Bewegliche Arme (M4, Opt-in)
 
-Stand: elder-berry#1732. Der rechte Arm aus Bildsicht kann winken. Er ist
-**nur am Display und nur per Opt-in** aktiv: `scripts/start_rpi5.py --rig-arm`.
-Das Flag schließt `--rig-v2` ein. Ohne das Flag bleibt alles wie bisher, auch
-beim Standard `renderer: v2`. Das Selfie zeigt nie den Arm.
+Stand: elder-berry#1740. Beide Arme aus Bildsicht sind eigene Ketten
+(Oberarm, Unterarm, Hand) auf einem gemeinsamen Rumpf und bewegen sich
+unabhängig voneinander. Ziel ist eine Figur, die sich wie ein V-Tuber jederzeit
+spontan bewegt (#1737). Die Arme sind **nur am Display und nur per Opt-in**
+aktiv: `scripts/start_rpi5.py --rig-arm`. Das Flag schließt `--rig-v2` ein.
+Ohne das Flag bleibt alles wie bisher, auch beim Standard `renderer: v2`. Das
+Selfie zeigt nie Arme.
 
+- Gesten (aus `arms.gestures`, Zuordnung zur Kette über `arms.wave_bindings`):
+  - `wave`, rechter Arm: 0,9 s Heben, 1,65 s Pendeln mit drei Winkern, 0,9 s
+    Senken (3,45 s)
+  - `wave_left`, linker Arm: 0,8 s Heben, 1,05 s Pendeln mit zwei Winkern,
+    0,8 s Senken (2,65 s)
+  - `wave_both`: beide gemeinsam (kein Manifest-Name)
+- Haltungen (übrige Posen aus `arms.poses`, z. B. `slight_bend` links): Die
+  Kette gleitet in 0,45 s (smoothstep) aus ihrer aktuellen Lage dorthin und
+  bleibt dort.
 - Auslösen:
-  - Taste **W** im Fenster
-  - `POST /avatar/gesture` mit `{"gesture": "wave"}` (Robot-Token wie bei
-    `/avatar/emotion`). Ohne `--rig-arm` antwortet die API mit
-    `success: false`.
-- Ablauf: Die Geste dauert 3,45 s:
-  - 0,9 s Heben
-  - 1,65 s Pendeln: drei Winker, an den Rändern weich ein- und ausgeblendet
-  - 0,9 s Senken
-- Gesicht, Kopfneigung, Blinzeln, Lip-Sync und Emotion laufen während der
-  Geste weiter. Eine zweite Geste während einer laufenden wird ignoriert.
-- Ruhepose: Der Arm ist aus Einzelteilen zusammengesetzt. Gegenüber dem
-  bisherigen Körper weichen im Ärmelbereich etwa 154 Pixel leicht ab
-  (Armprobe 03).
-- Aufwand: In Ruhe ist der Arm in den Hintergrund gebacken, der Aufwand pro
-  Frame bleibt wie beim Kopf-Rig. Nur während der Geste wird der größere
-  Ausschnitt `dynamic_rect_xywh` neu komponiert. Am Laptop kostet das etwa
-  1,7 ms mehr pro Frame; die Messung am Pi steht aus.
+  - Tasten im Fenster: **W** rechts winken, **Q** links winken, **Leertaste**
+    beide, **P** Haltung durchschalten (Ruhe → Armbeuge links → Ruhe)
+  - `POST /avatar/gesture` mit `{"gesture": "wave" | "wave_left" |
+    "wave_both"}` (Robot-Token wie bei `/avatar/emotion`). Ohne `--rig-arm`
+    antwortet die API mit `success: false`.
+- Regeln:
+  - Jede Kette hat höchstens eine Geste gleichzeitig. Eine zweite Geste auf
+    derselben Kette wird ignoriert, die andere Kette bleibt frei.
+  - Steht eine Kette beim Start einer Geste in einer Haltung, gleitet sie
+    zuerst zurück in die Ruhe. Mit `wave_both` warten beide Arme darauf und
+    beginnen gemeinsam (wie die Leertaste in der Laptop-Vorschau).
+  - Nach der Geste ruht die Kette.
+  - Gesicht, Kopfneigung, Blinzeln, Lip-Sync und Emotion laufen weiter.
+- Zeichenfolge aus `arms.draw_order`: Rumpf, linker Arm, rechter Arm (je
+  Oberarm, Hand, Unterarm), dann Hinterkragen, Hals, Kopf und Vorderkragen.
+- Aufwand:
+  - Ruhende Ketten liegen im statischen Hintergrund. Pro Frame wird wie beim
+    Kopf-Rig nur der Kopfausschnitt komponiert.
+  - Bewegt sich eine Kette, wird zusätzlich nur ihr Bereich
+    (`dynamic_rect_by_chain_xywh`) neu komponiert.
+  - Eine erreichte Haltung wird einmal in den Hintergrund gebacken (am Laptop
+    1,8 ms). Danach ist ein Frame wieder so günstig wie in Ruhe.
+  - Laptop bei 720×1280: ohne Bewegung 3,5 ms je Frame, ein Arm winkt 5,1 ms,
+    beide winken 5,6 ms (p95 6,6 ms). Die Messung am Pi steht aus.
 - Log:
-  - `V2-Rig geladen: … bewegliche Arme aktiv`
-  - `Geste gestartet: wave (3.45 s)`
-  - ohne `arms`-Abschnitt im Manifest: Warnung, dann das Kopf-Rig ohne Arm
+  - `V2-Rig geladen: … bewegliche Arme aktiv (arm_right, arm_left)`
+  - `Geste gestartet: wave, wave_left`, `Armhaltung: slight_bend`
+  - ohne `arms`-Abschnitt im Manifest: Warnung, dann das Kopf-Rig ohne Arme
 
 Abnahme am Laptop:
 
@@ -145,10 +165,13 @@ python scripts/start_rpi5.py --windowed --rotation 0 --rig-arm
 ```
 
 Kriterien:
-- W während echter Sprachausgabe: drei Winker, Blinzeln läuft weiter.
-- Gelenke bleiben geschlossen.
-- Die Hand bleibt im Bild.
-- Danach kehrt der Arm in die Ruhepose zurück.
+- W, Q und Leertaste während echter Sprachausgabe: Die Arme winken einzeln und
+  gemeinsam, Blinzeln läuft weiter.
+- P: Der linke Arm gleitet in die Armbeuge und zurück. Leertaste aus der
+  Armbeuge: Erst gleitet links zurück, dann winken beide gemeinsam.
+- Gelenke und Schultern bleiben geschlossen, die Mantelseiten unter den Armen
+  wirken vollständig.
+- Beide Hände bleiben im Bild, danach kehren die Arme in die Ruhe zurück.
 
 Messung am Pi: siehe `docs/rpi5_setup.md`.
 

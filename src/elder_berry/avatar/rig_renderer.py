@@ -27,12 +27,16 @@ Augenpaar, ``M`` einen festen Mund, ``B`` eine feste Brauen-Pose aus dem
 Manifest durch, ``X`` gibt alles wieder an Emotion/Blink/Idle/Lip-Sync zurück.
 ``R``/``L`` heben kurz die rechte/linke Braue. Der feste Ausdruck gilt nur für
 Zustände, die das Rig zeichnet; andere Emotionen zeigt weiter der Bestand.
-Bewegliche Arme (M4, #1732, Opt-in ``arm=True`` bzw. ``--rig-arm``): Der rechte
-Bildarm ruht in der Grundhaltung. :meth:`start_gesture` (Taste ``W`` oder
-``POST /avatar/gesture``) spielt das Winken aus dem Manifest ab; Kopfneigung,
-Blinzeln, Lip-Sync und Emotion laufen dabei unverändert weiter. Eine Geste
-während einer laufenden wird ignoriert. Zeichnet ein Frame der Bestand, läuft
-die Gestenuhr weiter (der Arm ist dort nicht sichtbar).
+Bewegliche Arme (M4, #1732/#1740, Opt-in ``arm=True`` bzw. ``--rig-arm``): Alle
+Ketten des Manifests (rechter und linker Bildarm) ruhen in der Grundhaltung.
+:meth:`start_gesture` spielt eine Geste aus dem Manifest ab (Taste ``W`` rechts,
+``Q`` links, Leertaste beide, oder ``POST /avatar/gesture``), je Kette
+unabhängig; :meth:`set_arm_posture` lässt Ketten in eine Haltung gleiten (Taste
+``P`` schaltet die Haltungen durch). Kopfneigung, Blinzeln, Lip-Sync und
+Emotion laufen dabei unverändert weiter. Eine Geste auf einer Kette mit
+laufender Geste wird ignoriert. Ist alles zur Ruhe gekommen, backt die Szene
+die Haltung in den Hintergrund (:meth:`RigScene.bake_arms`). Zeichnet ein Frame
+der Bestand, läuft die Gestenuhr weiter (die Arme sind dort nicht sichtbar).
 
 ``render_to_file`` bleibt der Bestandspfad; das Selfie über V2 läuft über
 :func:`elder_berry.avatar.selfie.render_selfie` (#1704).
@@ -55,7 +59,9 @@ from elder_berry.avatar.layered_renderer import (
     LayeredSpriteRenderer,
 )
 from elder_berry.avatar.render_plan import OPAQUE_ALPHA, RenderPlan, TransitionState
-from elder_berry.avatar.rig_arm_gesture import GESTURE_WAVE, WaveGesture
+from elder_berry.avatar.rig_arm import REST_POSE
+from elder_berry.avatar.rig_arm_driver import ArmDriver
+from elder_berry.avatar.rig_arm_gesture import GESTURE_WAVE
 from elder_berry.avatar.rig_arm_pose import ArmPose
 from elder_berry.avatar.rig_brows import (
     BROW_RAISE_POSE,
@@ -82,6 +88,10 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# Löst die Geste jeder Kette gemeinsam aus (kein Manifest-Name).
+GESTURE_ALL = "wave_both"
+GESTURE_WAVE_LEFT = "wave_left"
+
 
 class RigRenderer(LayeredSpriteRenderer):
     """Layered-Renderer mit V2-Kopf-Rig für unterstützte Zustände."""
@@ -100,10 +110,10 @@ class RigRenderer(LayeredSpriteRenderer):
         self._rig_dir = rig_dir
         # M4-Opt-in (#1732): bewegliche Arme aus dem arms-Abschnitt.
         self._arm_requested = arm
-        # Laufende Geste (Zeitplan, Startzeit) und Armpose des aktuellen Frames.
-        self._gesture: tuple[str, WaveGesture, float] | None = None
-        self._frame_arm: ArmPose | None = None
-        # Frames mit bewegtem Arm (Messmodus: Anteil der Geste ausweisen).
+        # Haltungen/Gesten aller Ketten und Armposen des aktuellen Frames.
+        self._arm_driver: ArmDriver | None = None
+        self._frame_arms: dict[str, ArmPose] | None = None
+        # Frames mit bewegtem Arm (Messmodus: Anteil der Gesten ausweisen).
         self.arm_frames = 0
         # None → jeder Body-Key; V2 zeichnet den gemeinsamen Körper (#1666).
         self._rig_body_keys = (
@@ -166,13 +176,16 @@ class RigRenderer(LayeredSpriteRenderer):
             self._scene = RigScene(manifest, output, arm=arm)
         except (RigAssetError, RuntimeError) as exc:
             self._scene = None
+            self._arm_driver = None
             logger.error("V2-Rig nicht geladen, nur Bestandsrenderer: %s", exc)
             return False
+        arms = self._scene.manifest.arms if self._scene.has_arm else None
+        self._arm_driver = ArmDriver(arms) if arms is not None else None
         logger.info(
             "V2-Rig geladen: %s (%dx%d)%s",
             self._scene.manifest.version,
             *self._scene.size,
-            ", bewegliche Arme aktiv" if self._scene.has_arm else "",
+            f", bewegliche Arme aktiv ({', '.join(arms.chains)})" if arms else "",
         )
         return True
 
@@ -183,51 +196,66 @@ class RigRenderer(LayeredSpriteRenderer):
 
     @property
     def gesture_active(self) -> bool:
-        return self._gesture is not None
+        """``True``, solange eine Geste läuft oder auf ihren Start wartet."""
+        driver = self._arm_driver
+        return driver is not None and bool(driver.running_gestures(time.monotonic()))
 
     def start_gesture(self, name: str = GESTURE_WAVE, now: float | None = None) -> bool:
-        """Startet eine Geste aus dem Manifest (aktuell ``wave``).
+        """Startet eine Geste aus dem Manifest; ``wave_both`` startet alle.
 
         Returns:
-            ``True``, wenn die Geste startet; ``False`` ohne Arme, bei
-            unbekannter Geste oder während einer laufenden Geste.
+            ``True``, wenn mindestens eine Geste startet; ``False`` ohne Arme,
+            bei unbekannter Geste oder wenn ihre Kette schon eine Geste hat.
         """
-        if self._scene is None or not self._scene.has_arm:
+        driver = self._arm_driver
+        if driver is None:
             logger.info("Geste %s ignoriert: keine beweglichen Arme aktiv", name)
             return False
-        arms = self._scene.manifest.arms
-        gesture = arms.gesture(name) if arms is not None else None
-        if gesture is None:
+        names = tuple(driver.spec.gestures) if name == GESTURE_ALL else (name,)
+        if not any(driver.spec.gesture(n) is not None for n in names):
             logger.warning("Unbekannte Geste: %s", name)
             return False
         now = time.monotonic() if now is None else now
-        # Abgelaufene Geste verwerfen: zeichnet zwischendurch der Bestand,
-        # räumt _arm_for_frame sie nicht ab (Codex P2, PR #434).
-        if (
-            self._gesture is not None
-            and now - self._gesture[2] >= self._gesture[1].duration
-        ):
-            self._gesture = None
-        if self._gesture is not None:
-            logger.info("Geste %s ignoriert: %s läuft noch", name, self._gesture[0])
+        started = driver.start_gestures(names, now)
+        if not started:
+            logger.info("Geste %s ignoriert: Kette bewegt sich noch", name)
             return False
-        self._gesture = (name, gesture, now)
-        logger.info("Geste gestartet: %s (%.2f s)", name, gesture.duration)
+        logger.info("Geste gestartet: %s", ", ".join(started))
         return True
 
-    def _arm_for_frame(self, now: float) -> ArmPose | None:
-        """Armpose der laufenden Geste; beendet sie nach Ablauf."""
-        if self._gesture is None:
+    def set_arm_posture(self, name: str, now: float | None = None) -> bool:
+        """Lässt die Ketten der Pose ``name`` in ihre Haltung gleiten."""
+        driver = self._arm_driver
+        if driver is None:
+            return False
+        now = time.monotonic() if now is None else now
+        moved = driver.set_posture(name, now)
+        if moved:
+            logger.info("Armhaltung: %s", name)
+        return moved
+
+    def cycle_arm_posture(self, now: float | None = None) -> None:
+        """Nächste Haltung aus dem Manifest (nach der letzten: Ruhe)."""
+        driver = self._arm_driver
+        if driver is None:
+            return
+        cycle = (REST_POSE, *driver.spec.postures)
+        current = cycle.index(driver.posture) if driver.posture in cycle else 0
+        self.set_arm_posture(cycle[(current + 1) % len(cycle)], now)
+
+    def _arm_for_frame(self, now: float) -> dict[str, ArmPose] | None:
+        """Armposen aller Ketten; backt sie, sobald alles ruht."""
+        driver = self._arm_driver
+        if driver is None or self._scene is None:
             return None
-        _, gesture, started = self._gesture
-        elapsed = now - started
-        if elapsed >= gesture.duration:
-            self._gesture = None
-            return None
-        pose = gesture.pose_at(elapsed)
-        if not pose.is_rest:
-            self.arm_frames += 1
-        return pose
+        poses = driver.poses_at(now)
+        baked = self._scene.baked_arms
+        if any(baked.get(name) != pose for name, pose in poses.items()):
+            if driver.steady(now):
+                self._scene.bake_arms(poses)
+            else:
+                self.arm_frames += 1
+        return poses
 
     @property
     def component_keys(self) -> Collection[str]:
@@ -310,6 +338,12 @@ class RigRenderer(LayeredSpriteRenderer):
             self.clear_face_override()
         elif key == pygame.K_w:
             self.start_gesture(GESTURE_WAVE)
+        elif key == pygame.K_q:
+            self.start_gesture(GESTURE_WAVE_LEFT)
+        elif key == pygame.K_SPACE:
+            self.start_gesture(GESTURE_ALL)
+        elif key == pygame.K_p:
+            self.cycle_arm_posture()
 
     # -- Testtasten: fester Ausdruck -------------------------------------------
 
@@ -457,7 +491,7 @@ class RigRenderer(LayeredSpriteRenderer):
         now = time.monotonic()
         self._track_idle_raise(plan.idle_brows, now)
         self._frame_brows = self._brows_for(plan, now)
-        self._frame_arm = self._arm_for_frame(now)
+        self._frame_arms = self._arm_for_frame(now)
         self._screen.fill(BG_COLOR)
         self._draw_rig(self._screen, plan)
         if plan.alpha < OPAQUE_ALPHA:
@@ -491,8 +525,8 @@ class RigRenderer(LayeredSpriteRenderer):
             if old_brows is not None and new_brows is not None
             else None
         )
-        # Der Arm gehört zu keinem Plan: beide Hälften zeigen dieselbe Pose.
-        self._frame_arm = self._arm_for_frame(now)
+        # Die Arme gehören zu keinem Plan: beide Hälften zeigen dieselbe Pose.
+        self._frame_arms = self._arm_for_frame(now)
         # Im Rig immer der volle Cross-Dissolve: MOUTH_ONLY würde einen
         # Bestands-Mund über das Rig legen.
         self._rig_blend_active = True
@@ -521,7 +555,7 @@ class RigRenderer(LayeredSpriteRenderer):
             (plan.eye_left, plan.eye_right),
             plan.mouth,
             brows=self._frame_brows,
-            arm=self._frame_arm,
+            arms=self._frame_arms,
         )
 
     def _note_mode(self, rig: bool, plan: RenderPlan) -> None:

@@ -16,13 +16,15 @@ der freigegebenen Laptop-Vorschau (``referenz/vorschau.py`` im Paket):
    ``hair_front``) dreht als Einheit um den Pivot.
 5. ``front_collar`` liegt fest vor der Kopfgruppe.
 
-Bewegliche Arme (M4, #1732, :mod:`elder_berry.avatar.rig_arm`, nur mit
-``arm=True``): ``body`` wird durch den Rumpf ``arms.body_key`` und die Armkette
-ersetzt (Rumpf → Oberarm → Hand → Unterarm, danach ``rear_collar``; alles
-hinter Kopf und Kragen). Ruht der Arm, ist er in den statischen Hintergrund
-gebacken und pro Frame wird wie bisher nur ``preview_rect_xywh`` komponiert.
-Während einer Geste wird ``dynamic_rect_xywh`` (Kopf und Armweg) neu
-komponiert. Die Teile drehen um ihre Gelenke, bei 0° ohne Resampling; die
+Bewegliche Arme (M4, #1732/#1740, :mod:`elder_berry.avatar.rig_arm`, nur mit
+``arm=True``): ``body`` wird durch den gemeinsamen Rumpf ``arms.body_key`` und
+alle Armketten ersetzt, gezeichnet in ``arms.draw_order`` (je Kette Oberarm →
+Hand → Unterarm), danach ``rear_collar``; alles hinter Kopf und Kragen. Ketten
+in ihrer gebackenen Pose (anfangs Ruhe, siehe :meth:`RigScene.bake_arms`)
+liegen im statischen Hintergrund; pro Frame wird wie bisher nur
+``preview_rect_xywh`` komponiert. Bewegt sich eine Kette, wird der Ausschnitt
+aus Kopf und den Bereichen der bewegten Ketten (``dynamic_rect_by_chain_xywh``)
+neu komponiert. Die Teile drehen um ihre Gelenke, bei 0° ohne Resampling; die
 Tiefenprojektion staucht Unterarm bzw. Hand per ``smoothscale`` entlang ihrer
 Achse.
 
@@ -46,7 +48,7 @@ import json
 import logging
 import math
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,7 @@ from typing import Any
 from elder_berry.avatar.rig_arm import ArmSpec
 from elder_berry.avatar.rig_arm_piece import ArmPiece
 from elder_berry.avatar.rig_arm_pose import REST, ArmPose
+from elder_berry.avatar.rig_arm_gesture import WaveGesture
 from elder_berry.avatar.rig_brows import BrowPose, BrowSet, BrowSpec
 
 try:
@@ -185,7 +188,11 @@ class RigManifest:
                 body_key=str(raw.get("body_key", DEFAULT_BODY_KEY)),
                 brows=BrowSpec.from_raw(raw["brows"]) if "brows" in raw else None,
                 arms=(
-                    ArmSpec.from_raw(raw["arms"], raw["dynamic_rect_xywh"])
+                    ArmSpec.from_raw(
+                        raw["arms"],
+                        raw["dynamic_rect_xywh"],
+                        raw.get("dynamic_rect_by_chain_xywh"),
+                    )
                     if "arms" in raw
                     else None
                 ),
@@ -227,13 +234,18 @@ class RigManifest:
             missing_arm = [k for k in self.arms.layer_keys if k not in self.layers]
             if missing_arm:
                 raise RigAssetError(f"Armebenen fehlen im Manifest: {missing_arm}")
-            dx, dy, dw, dh = self.arms.dynamic_rect
-            vx, vy, vw, vh = self.view_rect
-            if not (
-                dx <= vx and dy <= vy and vx + vw <= dx + dw and vy + vh <= dy + dh
-            ):
+            if not _contains(self.arms.dynamic_rect, self.view_rect):
                 raise RigAssetError(
                     "dynamic_rect_xywh muss preview_rect_xywh enthalten"
+                )
+            outside = [
+                name
+                for name, rect in self.arms.chain_rects.items()
+                if not _contains(self.arms.dynamic_rect, rect)
+            ]
+            if outside:
+                raise RigAssetError(
+                    f"Kettenbereich außerhalb von dynamic_rect_xywh: {outside}"
                 )
 
     def verify_files(self) -> None:
@@ -249,6 +261,12 @@ class RigManifest:
                 raise RigAssetError(f"Rig-Ebene fehlt: {spec.path}") from exc
             if digest != spec.sha256:
                 raise RigAssetError(f"Prüfsumme weicht ab: {spec.path.name}")
+
+
+def _contains(outer: Rect, inner: Rect) -> bool:
+    ox, oy, ow, oh = outer
+    ix, iy, iw, ih = inner
+    return ox <= ix and oy <= iy and ix + iw <= ox + ow and iy + ih <= oy + oh
 
 
 def _pair(value: Any) -> tuple[int, int]:
@@ -335,51 +353,36 @@ class RigScene:
         self._head_offset = (radius_x - px, radius_y - py)
 
         arms = manifest.arms if arm else None
-        # Ungenutzte Ebenen nicht laden: Armebenen ohne Arm, den alten Körper
-        # mit Arm (der Rumpf ersetzt ihn).
-        unused = set(manifest.arms.layer_keys) if manifest.arms is not None else set()
+        # Nur benötigte Ebenen laden: mit Arm ersetzt der Rumpf den alten
+        # Körper, ohne Arm bleiben alle Armebenen (und alte Rümpfe) liegen.
+        needed = {*_SCENE_KEYS, *manifest.head_back_to_front}
         if arms is not None:
-            unused = {"body"}
+            needed.discard("body")
+            needed.update(arms.layer_keys)
         layers = {
             key: self._load_layer(spec)
             for key, spec in manifest.layers.items()
-            if key not in unused
+            if key in needed
         }
 
-        # Statische Figur: volle Leinwand mit Body + Hinterkragen (mit Arm:
-        # Rumpf + Arm in Ruhe + Hinterkragen). Der neu komponierte Ausschnitt
-        # startet mit einer Kopie seines Bereichs; im Hintergrund bleibt der
-        # Ausschnitt transparent, damit sich dort nichts doppelt überblendet.
+        # Statischer Hintergrund: volle Leinwand mit Body + Hinterkragen (mit
+        # Arm: Rumpf + Ketten in gebackener Pose + Hinterkragen). Gezeichnet
+        # wird er um den neu komponierten Ausschnitt herum (_blit_around), der
+        # mit einer Kopie seines Bereichs startet.
         self._arms = arms
-        static = self._translucent(self._size)
+        self._rear_collar = layers["rear_collar"]
+        self._baked: dict[str, ArmPose] = {}
         if arms is None:
-            for key in _BACK_KEYS:
-                self._blit_layer(static, layers[key], (0, 0))
+            self._torso = layers["body"]
         else:
-            self._init_arm(arms, layers)
-            self._blit_layer(static, layers[arms.body_key], (0, 0))
-            self._paint_arm(static, REST, (0, 0))
-            self._blit_layer(static, layers["rear_collar"], (0, 0))
-        view_rect = pygame.Rect(self._view)
-        self._back_view = static.subsurface(view_rect).copy()
-        if arms is not None:
-            # Geste: dynamic_rect neu aus Rumpf, Arm und Hinterkragen.
+            self._torso = layers[arms.body_key]
+            self._init_arms(arms, layers)
+            self._baked = {name: REST for name in arms.chains}
             self._dyn = self._scale_rect(arms.dynamic_rect)
-            dyn_rect = pygame.Rect(self._dyn)
-            dyn_origin = (self._dyn[0], self._dyn[1])
-            self._torso_dyn = self._translucent(dyn_rect.size)
-            self._blit_layer(self._torso_dyn, layers[arms.body_key], dyn_origin)
-            self._rear_dyn = self._translucent(dyn_rect.size)
-            self._blit_layer(self._rear_dyn, layers["rear_collar"], dyn_origin)
-            self._static_dyn = static.copy()
-            self._static_dyn.fill((0, 0, 0, 0), dyn_rect)
-            self._view_in_dyn = (
-                self._view[0] - self._dyn[0],
-                self._view[1] - self._dyn[1],
-            )
-        static.fill((0, 0, 0, 0), view_rect)
-        self._static = static
+        self._regions: dict[frozenset[str], Rect] = {}
+        self._compose_back()
 
+        view_rect = pygame.Rect(self._view)
         view_origin = (self._view[0], self._view[1])
         head_origin = (self._head[0], self._head[1])
         self._neck_view = self._translucent(view_rect.size)
@@ -453,8 +456,42 @@ class RigScene:
 
     @property
     def dynamic_rect(self) -> Rect:
-        """Während einer Geste neu komponierter Ausschnitt (ohne Arm: view_rect)."""
+        """Kopf und Bereiche aller Ketten (ohne Arm: view_rect)."""
         return self._dyn if self._arms is not None else self._view
+
+    @property
+    def baked_arms(self) -> Mapping[str, ArmPose]:
+        """Posen der Ketten im statischen Hintergrund (ohne Arm: leer)."""
+        return dict(self._baked)
+
+    def bake_arms(self, poses: Mapping[str, ArmPose]) -> None:
+        """Backt ruhende Ketten in ihrer Pose in den Hintergrund.
+
+        Für gehaltene Haltungen: Danach kostet ein Frame wieder nur den
+        Kopfausschnitt. Ketten, die ``poses`` nicht nennt, behalten ihre Pose.
+        Ohne geladene Arme wirkungslos.
+        """
+        if self._arms is None:
+            return
+        update = {n: p for n, p in poses.items() if n in self._baked}
+        if all(self._baked[n] == p for n, p in update.items()):
+            return
+        self._baked.update(update)
+        self._compose_back()
+
+    def region_for(self, moving: Collection[str]) -> Rect:
+        """Neu komponierter Ausschnitt: Kopf plus Bereiche der bewegten Ketten."""
+        key = frozenset(moving)
+        region = self._regions.get(key)
+        if region is None:
+            rect = pygame.Rect(self._view)
+            assert self._arms is not None or not key
+            for name in sorted(key):
+                assert self._arms is not None
+                rect.union_ip(self._scale_rect(self._arms.chain_rects[name]))
+            region = (rect.x, rect.y, rect.w, rect.h)
+            self._regions[key] = region
+        return region
 
     def supports(self, eyes: tuple[str, str], mouth: str) -> bool:
         """``True``, wenn Augenpaar und Mund als V2-Ebenen vorliegen."""
@@ -487,16 +524,20 @@ class RigScene:
         self._paint_head(frame, (0, 0), angle, eyes, mouth, hair_front_offset, brows)
         return frame
 
-    def render_dynamic(
+    def render_region(
         self,
+        region: Rect,
         angle: float,
         eyes: tuple[str, str],
         mouth: str,
-        arm: ArmPose,
+        arms: Mapping[str, ArmPose],
         hair_front_offset: tuple[int, int] = (0, 0),
         brows: BrowSet | None = None,
     ) -> pygame.Surface:
-        """Komponiert ``dynamic_rect`` mit bewegtem Arm (nur mit ``arm=True``).
+        """Komponiert ``region`` neu: Rumpf, alle Ketten, Hinterkragen, Kopf.
+
+        ``region`` muss ``view_rect`` enthalten (siehe :meth:`region_for`).
+        Ketten, die ``arms`` nicht nennt, stehen in ihrer gebackenen Pose.
 
         Raises:
             KeyError: wenn Augenpaar oder Mund keine V2-Ebene ist.
@@ -506,12 +547,13 @@ class RigScene:
             raise RuntimeError("RigScene ohne bewegliche Arme")
         if not self.supports(eyes, mouth):
             raise KeyError(f"Keine V2-Ebenen für Augen {eyes} / Mund {mouth}")
-        frame = self._torso_dyn.copy()
-        self._paint_arm(frame, arm, (self._dyn[0], self._dyn[1]))
-        frame.blit(self._rear_dyn, (0, 0), special_flags=pygame.BLEND_PREMULTIPLIED)
-        self._paint_head(
-            frame, self._view_in_dyn, angle, eyes, mouth, hair_front_offset, brows
-        )
+        rx, ry, rw, rh = region
+        frame = self._translucent((rw, rh))
+        self._blit_layer(frame, self._torso, (rx, ry))
+        self._paint_arms(frame, {**self._baked, **arms}, (rx, ry))
+        self._blit_layer(frame, self._rear_collar, (rx, ry))
+        offset = (self._view[0] - rx, self._view[1] - ry)
+        self._paint_head(frame, offset, angle, eyes, mouth, hair_front_offset, brows)
         return frame
 
     def _paint_head(
@@ -571,83 +613,137 @@ class RigScene:
         mouth: str,
         hair_front_offset: tuple[int, int] = (0, 0),
         brows: BrowSet | None = None,
-        arm: ArmPose | None = None,
+        arms: Mapping[str, ArmPose] | None = None,
     ) -> None:
         """Zeichnet die komplette Figur mit ``topleft`` als Leinwandursprung.
 
         Statischer Hintergrund und beweglicher Ausschnitt werden gemeinsam
-        verschoben (Atmung bewegt den Verbund). ``arm`` außerhalb der Ruhepose
-        komponiert ``dynamic_rect`` (nur mit geladenen Armen, sonst ignoriert).
+        verschoben (Atmung bewegt den Verbund). ``arms`` gibt je Kette eine
+        Pose; weicht sie von der gebackenen ab, wird der Bereich der Kette mit
+        neu komponiert (nur mit geladenen Armen, sonst ignoriert).
         """
         x, y = topleft
-        if self._arms is not None and arm is not None and not arm.is_rest:
-            frame = self.render_dynamic(
-                angle, eyes, mouth, arm, hair_front_offset, brows
+        moving = [
+            name
+            for name, pose in (arms or {}).items()
+            if name in self._baked and pose != self._baked[name]
+        ]
+        if moving:
+            region = self.region_for(moving)
+            frame = self.render_region(
+                region, angle, eyes, mouth, arms or {}, hair_front_offset, brows
             )
-            target.blit(
-                self._static_dyn, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED
-            )
-            target.blit(
-                frame,
-                (x + self._dyn[0], y + self._dyn[1]),
-                special_flags=pygame.BLEND_PREMULTIPLIED,
-            )
-            return
-        view = self.render_view(angle, eyes, mouth, hair_front_offset, brows)
-        target.blit(self._static, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
+        else:
+            region = self._view
+            frame = self.render_view(angle, eyes, mouth, hair_front_offset, brows)
+        self._blit_around(target, (x, y), region)
         target.blit(
-            view,
-            (x + self._view[0], y + self._view[1]),
+            frame,
+            (x + region[0], y + region[1]),
             special_flags=pygame.BLEND_PREMULTIPLIED,
         )
 
     # -- Intern ---------------------------------------------------------------
 
-    def _init_arm(
+    def _compose_back(self) -> None:
+        """Statischer Hintergrund und Kopie des Kopfausschnitts (nach Backen)."""
+        back = self._translucent(self._size)
+        self._blit_layer(back, self._torso, (0, 0))
+        if self._arms is not None:
+            self._paint_arms(back, self._baked, (0, 0))
+        self._blit_layer(back, self._rear_collar, (0, 0))
+        self._back = back
+        self._back_view = back.subsurface(pygame.Rect(self._view)).copy()
+
+    def _blit_around(
+        self, target: pygame.Surface, topleft: tuple[int, int], region: Rect
+    ) -> None:
+        """Zeichnet den Hintergrund ohne ``region`` (bis zu vier Streifen)."""
+        width, height = self._size
+        rx, ry, rw, rh = region
+        strips = (
+            (0, 0, width, ry),
+            (0, ry + rh, width, height - ry - rh),
+            (0, ry, rx, rh),
+            (rx + rw, ry, width - rx - rw, rh),
+        )
+        x, y = topleft
+        for sx, sy, sw, sh in strips:
+            if sw > 0 and sh > 0:
+                target.blit(
+                    self._back,
+                    (x + sx, y + sy),
+                    (sx, sy, sw, sh),
+                    special_flags=pygame.BLEND_PREMULTIPLIED,
+                )
+
+    def _init_arms(
         self,
         arms: ArmSpec,
         layers: Mapping[str, tuple[pygame.Surface, tuple[int, int]]],
     ) -> None:
         """Bereitet die Armteile im Ausgaberaster vor (wie ``Piece`` in arm.py)."""
-        chain = arms.chain
-        self._arm_upper = ArmPiece(layers[chain.upper], self._scaled(chain.shoulder))
-        self._arm_forearm = ArmPiece(
-            layers[chain.forearm], self._scaled(chain.elbow), chain.forearm_axis
-        )
-        self._arm_hand = ArmPiece(layers[chain.hand], self._scaled(chain.wrist))
-        self._arm_open_hand = (
-            ArmPiece(layers[chain.open_hand], self._scaled(chain.wrist))
-            if chain.open_hand
-            else self._arm_hand
-        )
+        self._pieces: dict[str, ArmPiece] = {}
+        self._hand_style: dict[str, WaveGesture | None] = {}
+        for name, chain in arms.chains.items():
+            self._pieces[chain.upper] = ArmPiece(
+                layers[chain.upper], self._scaled(chain.shoulder)
+            )
+            self._pieces[chain.forearm] = ArmPiece(
+                layers[chain.forearm], self._scaled(chain.elbow), chain.forearm_axis
+            )
+            self._pieces[chain.hand] = ArmPiece(
+                layers[chain.hand], self._scaled(chain.wrist)
+            )
+            if chain.open_hand:
+                self._pieces[chain.open_hand] = ArmPiece(
+                    layers[chain.open_hand], self._scaled(chain.wrist)
+                )
+            self._hand_style[name] = arms.chain_gesture(name)
 
     def _scaled(self, point: tuple[float, float]) -> tuple[int, int]:
         return round(point[0] * self._sx), round(point[1] * self._sy)
 
-    def _paint_arm(
-        self, target: pygame.Surface, pose: ArmPose, region_origin: tuple[int, int]
+    def _paint_arms(
+        self,
+        target: pygame.Surface,
+        poses: Mapping[str, ArmPose],
+        region_origin: tuple[int, int],
     ) -> None:
-        """Zeichnet Oberarm, Hand und Unterarm (in dieser Reihenfolge)."""
+        """Zeichnet alle Ketten in ``arms.draw_order``."""
         assert self._arms is not None
-        arms = self._arms
-        (shoulder, elbow, wrist), (a, ab, abc) = arms.chain.solve(pose)
-        hand = (
-            self._arm_open_hand
-            if pose.openness >= arms.hand_switch_openness
-            else self._arm_hand
-        )
-        placements = (
-            self._arm_upper.place(self._at(shoulder), a),
-            hand.place(
-                self._at(wrist), abc, arms.hand_width(pose.openness), pose.hand_length
-            ),
-            self._arm_forearm.place(self._at(elbow), ab, length=pose.forearm_length),
-        )
+        placements: dict[str, tuple[pygame.Surface, pygame.Rect]] = {}
+        for name in self._arms.chains:
+            placements.update(self._place_chain(name, poses.get(name, REST)))
         ox, oy = region_origin
-        for surface, rect in placements:
+        for key in self._arms.draw_order:
+            surface, rect = placements[key]
             target.blit(
                 surface, rect.move(-ox, -oy), special_flags=pygame.BLEND_PREMULTIPLIED
             )
+
+    def _place_chain(
+        self, name: str, pose: ArmPose
+    ) -> dict[str, tuple[pygame.Surface, pygame.Rect]]:
+        """Oberarm, Hand und Unterarm einer Kette (Schlüssel: draw_order)."""
+        assert self._arms is not None
+        chain = self._arms.chains[name]
+        style = self._hand_style[name]
+        (shoulder, elbow, wrist), (a, ab, abc) = chain.solve(pose)
+        switch = style.hand_switch_openness if style is not None else 0.5
+        width = style.hand_width(pose.openness) if style is not None else 1.0
+        hand = (
+            self._pieces[chain.open_hand]
+            if chain.open_hand and pose.openness >= switch
+            else self._pieces[chain.hand]
+        )
+        return {
+            chain.upper: self._pieces[chain.upper].place(self._at(shoulder), a),
+            chain.hand: hand.place(self._at(wrist), abc, width, pose.hand_length),
+            chain.forearm: self._pieces[chain.forearm].place(
+                self._at(elbow), ab, length=pose.forearm_length
+            ),
+        }
 
     def _at(self, point: tuple[float, float]) -> tuple[float, float]:
         return point[0] * self._sx, point[1] * self._sy

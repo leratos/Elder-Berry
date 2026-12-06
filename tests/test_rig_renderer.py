@@ -8,6 +8,7 @@ pygame (CI ohne ``[avatar]``) werden die Tests übersprungen.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -551,7 +552,7 @@ def test_idle_action_brows_from_tracked_config(make_renderer, monkeypatch) -> No
 
 
 class TestArmGesture:
-    """Bewegliche Arme per Opt-in (M4, elder-berry#1732)."""
+    """Bewegliche Arme per Opt-in (M4, elder-berry#1732/#1740)."""
 
     @pytest.fixture
     def arm_renderer(self, make_renderer) -> RigRenderer:
@@ -616,12 +617,71 @@ class TestArmGesture:
         clock["t"] = 11.0
         new = replace(NEUTRAL, eye_left=SURPRISE[0], eye_right=SURPRISE[1], alpha=128)
         arm_renderer._composite_crossfade_to_screen(NEUTRAL, new)
-        assert arm_renderer._frame_arm is not None
-        assert not arm_renderer._frame_arm.is_rest
+        assert arm_renderer._frame_arms is not None
+        assert not arm_renderer._frame_arms["arm_right"].is_rest
+        assert arm_renderer._frame_arms["arm_left"].is_rest
 
-    def test_key_w_starts_wave(self, arm_renderer) -> None:
-        arm_renderer._handle_key(pg.K_w)
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            ("K_w", {"wave"}),
+            ("K_q", {"wave_left"}),
+            ("K_SPACE", {"wave", "wave_left"}),
+        ],
+    )
+    def test_keys_start_gestures(self, arm_renderer, key, expected) -> None:
+        arm_renderer._handle_key(getattr(pg, key))
         assert arm_renderer.gesture_active
+        driver = arm_renderer._arm_driver
+        assert set(driver.running_gestures(time.monotonic())) == expected
+
+    def test_both_arms_wave_independently(self, arm_renderer, monkeypatch) -> None:
+        clock = {"t": 100.0}
+        monkeypatch.setattr(
+            "elder_berry.avatar.rig_renderer.time.monotonic", lambda: clock["t"]
+        )
+        arm_renderer.render(NEUTRAL)
+        rest = _screen(arm_renderer)
+        assert arm_renderer.start_gesture("wave_left") is True
+        clock["t"] = 101.0
+        assert arm_renderer.start_gesture("wave") is True  # andere Kette
+        assert arm_renderer.start_gesture("wave_both") is False  # beide belegt
+        arm_renderer.render(NEUTRAL)
+        assert _screen(arm_renderer) != rest
+        clock["t"] = 105.0  # beide vorbei
+        arm_renderer.render(NEUTRAL)
+        assert _screen(arm_renderer) == rest
+        assert arm_renderer.start_gesture("wave_both") is True
+
+    def test_posture_glides_and_gets_baked(self, arm_renderer, monkeypatch) -> None:
+        """Gehaltene Haltung wird gebacken: danach kein Arm-Frame mehr."""
+        clock = {"t": 100.0}
+        monkeypatch.setattr(
+            "elder_berry.avatar.rig_renderer.time.monotonic", lambda: clock["t"]
+        )
+        arm_renderer.render(NEUTRAL)
+        rest = _screen(arm_renderer)
+        arm_renderer._handle_key(pg.K_p)  # Ruhe → slight_bend
+        assert arm_renderer._arm_driver.posture == "slight_bend"
+        clock["t"] = 100.2
+        arm_renderer.render(NEUTRAL)
+        assert arm_renderer.arm_frames == 1  # gleitet noch
+        clock["t"] = 101.0
+        arm_renderer.render(NEUTRAL)
+        held = _screen(arm_renderer)
+        assert held != rest
+        assert arm_renderer.arm_frames == 1  # gebacken statt bewegt
+        assert arm_renderer._scene.baked_arms["arm_left"].angles == (3.0, 11.0, -3.0)
+        arm_renderer.render(NEUTRAL)
+        assert _screen(arm_renderer) == held
+        arm_renderer._handle_key(pg.K_p)  # zurück in Ruhe
+        clock["t"] = 102.0
+        arm_renderer.render(NEUTRAL)
+        assert _screen(arm_renderer) == rest
+
+    def test_posture_without_arm(self, renderer) -> None:
+        assert renderer.set_arm_posture("slight_bend") is False
+        renderer.cycle_arm_posture()  # wirkungslos
 
     def test_manifest_without_arms_warns(self, make_renderer, tmp_path, caplog) -> None:
         import json
