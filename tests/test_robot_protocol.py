@@ -237,6 +237,45 @@ class TestServerHealth:
         assert data["motors_active"] is False
 
 
+class TestServerGesture:
+    """``POST /avatar/gesture`` (elder-berry#1732)."""
+
+    def test_simulator_has_no_gestures(self, client):
+        r = client.post("/avatar/gesture", json={"gesture": "wave"})
+        assert r.status_code == 200
+        assert r.json()["success"] is False
+
+    def test_unknown_gesture_422(self, client):
+        r = client.post("/avatar/gesture", json={"gesture": "dance"})
+        assert r.status_code == 422
+
+    def test_forwards_to_avatar(self):
+        from fastapi.testclient import TestClient
+
+        from elder_berry.robot.server import RobotServer
+        from elder_berry.robot.simulator import (
+            SimulatedAvatar,
+            SimulatedMotors,
+            SimulatedSensors,
+        )
+
+        seen: list[str] = []
+
+        class GesturingAvatar(SimulatedAvatar):
+            def trigger_gesture(self, gesture: str) -> bool:
+                seen.append(gesture)
+                return True
+
+        server = RobotServer(
+            motors=SimulatedMotors(),
+            avatar=GesturingAvatar(),
+            sensors=SimulatedSensors(),
+        )
+        r = TestClient(server.app).post("/avatar/gesture", json={})
+        assert r.json()["success"] is True
+        assert seen == ["wave"]
+
+
 class TestServerAvatar:
     def test_set_emotion(self, client):
         r = client.post("/avatar/emotion", json={"emotion": "angry"})

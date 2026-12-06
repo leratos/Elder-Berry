@@ -103,7 +103,7 @@ def _report(**overrides) -> BenchmarkReport:
     values = dict(
         mode="rig-v2",
         commit="abc1234",
-        manifest_version="saleria-v2-brauenprobe-03",
+        manifest_version="saleria-v2-armprobe-03",
         width=720,
         height=1280,
         rotation=180,
@@ -138,7 +138,7 @@ class TestReport:
     def test_lines_mention_key_figures(self) -> None:
         text = "\n".join(_report().lines())
         assert "rig-v2 @ abc1234" in text
-        assert "saleria-v2-brauenprobe-03" in text
+        assert "saleria-v2-armprobe-03" in text
         assert "1800 Frames" in text
         assert "Rückfall-Frames 0" in text
         assert "p95 34.00" in text
@@ -201,9 +201,38 @@ def test_short_run_over_real_path(old_assets: Path, rig: bool) -> None:
     assert report.driver == "dummy"
     assert report.rotation == 180
     if rig:
-        assert report.manifest_version == "saleria-v2-brauenprobe-03"
+        assert report.manifest_version == "saleria-v2-armprobe-03"
         assert report.rig_frames == report.frames
         assert report.fallback_frames == 0
     else:
         assert report.manifest_version is None
         assert report.rig_frames is None
+
+
+def test_short_run_with_arm_waves(old_assets: Path) -> None:
+    """``--rig-arm``: Messszene winkt, Arm-Frames werden ausgewiesen (#1732)."""
+    from elder_berry.robot.display_benchmark import run_display_benchmark
+
+    report = run_display_benchmark(
+        rig=False,
+        arm=True,
+        width=180,
+        height=320,
+        fullscreen=False,
+        rotation=180,
+        duration_s=12.0,
+        warmup_s=0.1,
+        assets_dir=old_assets,
+    )
+    assert report.mode == "rig-v2-arm"
+    assert report.fallback_frames == 0
+    assert report.arm_frames is not None and report.arm_frames > 10
+    assert "Winken" in report.scene
+    assert any("Arm-Frames" in line for line in report.lines())
+
+
+def test_gesture_times_scale() -> None:
+    from elder_berry.robot.display_benchmark import gesture_times
+
+    assert gesture_times(60.0) == [6.0, 20.0, 30.5, 50.0]
+    assert gesture_times(30.0) == [3.0, 10.0, 15.25, 25.0]

@@ -16,6 +16,16 @@ der freigegebenen Laptop-Vorschau (``referenz/vorschau.py`` im Paket):
    ``hair_front``) dreht als Einheit um den Pivot.
 5. ``front_collar`` liegt fest vor der Kopfgruppe.
 
+Bewegliche Arme (M4, #1732, :mod:`elder_berry.avatar.rig_arm`, nur mit
+``arm=True``): ``body`` wird durch den Rumpf ``arms.body_key`` und die Armkette
+ersetzt (Rumpf → Oberarm → Hand → Unterarm, danach ``rear_collar``; alles
+hinter Kopf und Kragen). Ruht der Arm, ist er in den statischen Hintergrund
+gebacken und pro Frame wird wie bisher nur ``preview_rect_xywh`` komponiert.
+Während einer Geste wird ``dynamic_rect_xywh`` (Kopf und Armweg) neu
+komponiert. Die Teile drehen um ihre Gelenke, bei 0° ohne Resampling; die
+Tiefenprojektion staucht Unterarm bzw. Hand per ``smoothscale`` entlang ihrer
+Achse.
+
 Alle Ebenen werden vormultipliziert (``premul_alpha``) und mit
 ``BLEND_PREMULTIPLIED`` komponiert, die Rotation läuft über ``rotozoom``; bei
 0° wird der Ausgangssprite direkt verwendet. Beides ist Teil der Bildreferenz:
@@ -41,6 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from elder_berry.avatar.rig_arm import REST, ArmPose, ArmSpec
 from elder_berry.avatar.rig_brows import BrowPose, BrowSet, BrowSpec
 
 try:
@@ -104,6 +115,7 @@ class RigManifest:
     layers: Mapping[str, RigLayerSpec]
     body_key: str = DEFAULT_BODY_KEY
     brows: BrowSpec | None = None
+    arms: ArmSpec | None = None
 
     @property
     def brow_keys(self) -> tuple[str, ...]:
@@ -170,6 +182,11 @@ class RigManifest:
                 layers=layers,
                 body_key=str(raw.get("body_key", DEFAULT_BODY_KEY)),
                 brows=BrowSpec.from_raw(raw["brows"]) if "brows" in raw else None,
+                arms=(
+                    ArmSpec.from_raw(raw["arms"], raw["dynamic_rect_xywh"])
+                    if "arms" in raw
+                    else None
+                ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise RigAssetError(f"Rig-Manifest unvollständig: {exc}") from exc
@@ -204,6 +221,18 @@ class RigManifest:
             raise RigAssetError("Die vorderste Kopfebene muss hair_front sein")
         if self.max_head_angle <= 0:
             raise RigAssetError("max_head_angle_deg muss positiv sein")
+        if self.arms is not None:
+            missing_arm = [k for k in self.arms.layer_keys if k not in self.layers]
+            if missing_arm:
+                raise RigAssetError(f"Armebenen fehlen im Manifest: {missing_arm}")
+            dx, dy, dw, dh = self.arms.dynamic_rect
+            vx, vy, vw, vh = self.view_rect
+            if not (
+                dx <= vx and dy <= vy and vx + vw <= dx + dw and vy + vh <= dy + dh
+            ):
+                raise RigAssetError(
+                    "dynamic_rect_xywh muss preview_rect_xywh enthalten"
+                )
 
     def verify_files(self) -> None:
         """Prüft SHA-256 aller Ebenen gegen das Manifest.
@@ -254,10 +283,11 @@ class RigScene:
         output_size: Größe der skalierten Leinwand. ``None`` → native Größe
             (``canvas_wh``); dann ist das Ergebnis pixelgleich zur Vorschau.
         verify: SHA-256 aller Ebenen vor dem Laden prüfen.
+        arm: Bewegliche Arme aus dem ``arms``-Abschnitt (Opt-in, #1732).
 
     Raises:
         RuntimeError: wenn pygame fehlt.
-        RigAssetError: bei fehlerhaften Assets.
+        RigAssetError: bei fehlerhaften Assets oder ``arm`` ohne ``arms``.
     """
 
     def __init__(
@@ -266,9 +296,12 @@ class RigScene:
         output_size: tuple[int, int] | None = None,
         *,
         verify: bool = True,
+        arm: bool = False,
     ) -> None:
         if pygame is None:
             raise RuntimeError("RigScene benötigt pygame")
+        if arm and manifest.arms is None:
+            raise RigAssetError("Manifest ohne arms-Abschnitt: keine beweglichen Arme")
         if verify:
             manifest.verify_files()
 
@@ -299,17 +332,49 @@ class RigScene:
         self._padded_size = (radius_x * 2, radius_y * 2)
         self._head_offset = (radius_x - px, radius_y - py)
 
-        layers = {key: self._load_layer(spec) for key, spec in manifest.layers.items()}
+        arms = manifest.arms if arm else None
+        # Ungenutzte Ebenen nicht laden: Armebenen ohne Arm, den alten Körper
+        # mit Arm (der Rumpf ersetzt ihn).
+        unused = set(manifest.arms.layer_keys) if manifest.arms is not None else set()
+        if arms is not None:
+            unused = {"body"}
+        layers = {
+            key: self._load_layer(spec)
+            for key, spec in manifest.layers.items()
+            if key not in unused
+        }
 
-        # Statische Figur: volle Leinwand mit Body + Hinterkragen. Der neu
-        # komponierte Ausschnitt startet mit einer Kopie seines Bereichs; im
-        # Hintergrund bleibt der Ausschnitt transparent, damit sich dort nichts
-        # doppelt überblendet.
+        # Statische Figur: volle Leinwand mit Body + Hinterkragen (mit Arm:
+        # Rumpf + Arm in Ruhe + Hinterkragen). Der neu komponierte Ausschnitt
+        # startet mit einer Kopie seines Bereichs; im Hintergrund bleibt der
+        # Ausschnitt transparent, damit sich dort nichts doppelt überblendet.
+        self._arms = arms
         static = self._translucent(self._size)
-        for key in _BACK_KEYS:
-            self._blit_layer(static, layers[key], (0, 0))
+        if arms is None:
+            for key in _BACK_KEYS:
+                self._blit_layer(static, layers[key], (0, 0))
+        else:
+            self._init_arm(arms, layers)
+            self._blit_layer(static, layers[arms.body_key], (0, 0))
+            self._paint_arm(static, REST, (0, 0))
+            self._blit_layer(static, layers["rear_collar"], (0, 0))
         view_rect = pygame.Rect(self._view)
         self._back_view = static.subsurface(view_rect).copy()
+        if arms is not None:
+            # Geste: dynamic_rect neu aus Rumpf, Arm und Hinterkragen.
+            self._dyn = self._scale_rect(arms.dynamic_rect)
+            dyn_rect = pygame.Rect(self._dyn)
+            dyn_origin = (self._dyn[0], self._dyn[1])
+            self._torso_dyn = self._translucent(dyn_rect.size)
+            self._blit_layer(self._torso_dyn, layers[arms.body_key], dyn_origin)
+            self._rear_dyn = self._translucent(dyn_rect.size)
+            self._blit_layer(self._rear_dyn, layers["rear_collar"], dyn_origin)
+            self._static_dyn = static.copy()
+            self._static_dyn.fill((0, 0, 0, 0), dyn_rect)
+            self._view_in_dyn = (
+                self._view[0] - self._dyn[0],
+                self._view[1] - self._dyn[1],
+            )
         static.fill((0, 0, 0, 0), view_rect)
         self._static = static
 
@@ -379,6 +444,16 @@ class RigScene:
         """Pro Frame neu komponierter Ausschnitt in Leinwandkoordinaten."""
         return self._view
 
+    @property
+    def has_arm(self) -> bool:
+        """``True``, wenn bewegliche Arme geladen sind."""
+        return self._arms is not None
+
+    @property
+    def dynamic_rect(self) -> Rect:
+        """Während einer Geste neu komponierter Ausschnitt (ohne Arm: view_rect)."""
+        return self._dyn if self._arms is not None else self._view
+
     def supports(self, eyes: tuple[str, str], mouth: str) -> bool:
         """``True``, wenn Augenpaar und Mund als V2-Ebenen vorliegen."""
         return eyes in self._eye_pairs and mouth in self._mouths
@@ -406,9 +481,50 @@ class RigScene:
         """
         if not self.supports(eyes, mouth):
             raise KeyError(f"Keine V2-Ebenen für Augen {eyes} / Mund {mouth}")
-        angle = self.clamp_angle(angle)
         frame = self._back_view.copy()
+        self._paint_head(frame, (0, 0), angle, eyes, mouth, hair_front_offset, brows)
+        return frame
 
+    def render_dynamic(
+        self,
+        angle: float,
+        eyes: tuple[str, str],
+        mouth: str,
+        arm: ArmPose,
+        hair_front_offset: tuple[int, int] = (0, 0),
+        brows: BrowSet | None = None,
+    ) -> pygame.Surface:
+        """Komponiert ``dynamic_rect`` mit bewegtem Arm (nur mit ``arm=True``).
+
+        Raises:
+            KeyError: wenn Augenpaar oder Mund keine V2-Ebene ist.
+            RuntimeError: ohne geladene Arme.
+        """
+        if self._arms is None:
+            raise RuntimeError("RigScene ohne bewegliche Arme")
+        if not self.supports(eyes, mouth):
+            raise KeyError(f"Keine V2-Ebenen für Augen {eyes} / Mund {mouth}")
+        frame = self._torso_dyn.copy()
+        self._paint_arm(frame, arm, (self._dyn[0], self._dyn[1]))
+        frame.blit(self._rear_dyn, (0, 0), special_flags=pygame.BLEND_PREMULTIPLIED)
+        self._paint_head(
+            frame, self._view_in_dyn, angle, eyes, mouth, hair_front_offset, brows
+        )
+        return frame
+
+    def _paint_head(
+        self,
+        frame: pygame.Surface,
+        offset: tuple[int, int],
+        angle: float,
+        eyes: tuple[str, str],
+        mouth: str,
+        hair_front_offset: tuple[int, int],
+        brows: BrowSet | None,
+    ) -> None:
+        """Hals, Kopfgruppe und Vorderkragen; ``offset`` = view_rect im Ziel."""
+        angle = self.clamp_angle(angle)
+        ox, oy = offset
         neck = self._neck_view.copy()
         nape, position = self._pose(
             self._nape_head, angle * self._manifest.nape_angle_factor
@@ -420,7 +536,7 @@ class RigScene:
         shade.blit(imprint, position, special_flags=pygame.BLEND_PREMULTIPLIED)
         # Multipliziert nur RGB der Halshaut: Licht ändert sich, Deckung nicht.
         neck.blit(shade, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
-        frame.blit(neck, (0, 0), special_flags=pygame.BLEND_PREMULTIPLIED)
+        frame.blit(neck, offset, special_flags=pygame.BLEND_PREMULTIPLIED)
 
         head = self._head_base.copy()
         visible = {eyes[0], eyes[1], mouth, _BROWS_KEY}
@@ -437,9 +553,12 @@ class RigScene:
             special_flags=pygame.BLEND_PREMULTIPLIED,
         )
         posed, position = self._pose(head, angle)
+        if isinstance(position, pygame.Rect):
+            position = position.move(ox, oy)
+        else:
+            position = (position[0] + ox, position[1] + oy)
         frame.blit(posed, position, special_flags=pygame.BLEND_PREMULTIPLIED)
-        frame.blit(self._collar_view, (0, 0), special_flags=pygame.BLEND_PREMULTIPLIED)
-        return frame
+        frame.blit(self._collar_view, offset, special_flags=pygame.BLEND_PREMULTIPLIED)
 
     def draw(
         self,
@@ -450,14 +569,29 @@ class RigScene:
         mouth: str,
         hair_front_offset: tuple[int, int] = (0, 0),
         brows: BrowSet | None = None,
+        arm: ArmPose | None = None,
     ) -> None:
         """Zeichnet die komplette Figur mit ``topleft`` als Leinwandursprung.
 
         Statischer Hintergrund und beweglicher Ausschnitt werden gemeinsam
-        verschoben (Atmung bewegt den Verbund).
+        verschoben (Atmung bewegt den Verbund). ``arm`` außerhalb der Ruhepose
+        komponiert ``dynamic_rect`` (nur mit geladenen Armen, sonst ignoriert).
         """
-        view = self.render_view(angle, eyes, mouth, hair_front_offset, brows)
         x, y = topleft
+        if self._arms is not None and arm is not None and not arm.is_rest:
+            frame = self.render_dynamic(
+                angle, eyes, mouth, arm, hair_front_offset, brows
+            )
+            target.blit(
+                self._static_dyn, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED
+            )
+            target.blit(
+                frame,
+                (x + self._dyn[0], y + self._dyn[1]),
+                special_flags=pygame.BLEND_PREMULTIPLIED,
+            )
+            return
+        view = self.render_view(angle, eyes, mouth, hair_front_offset, brows)
         target.blit(self._static, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
         target.blit(
             view,
@@ -466,6 +600,55 @@ class RigScene:
         )
 
     # -- Intern ---------------------------------------------------------------
+
+    def _init_arm(
+        self,
+        arms: ArmSpec,
+        layers: Mapping[str, tuple[pygame.Surface, tuple[int, int]]],
+    ) -> None:
+        """Bereitet die Armteile im Ausgaberaster vor (wie ``Piece`` in arm.py)."""
+        chain = arms.chain
+        self._arm_upper = _ArmPiece(layers[chain.upper], self._scaled(chain.shoulder))
+        self._arm_forearm = _ArmPiece(
+            layers[chain.forearm], self._scaled(chain.elbow), chain.forearm_axis
+        )
+        self._arm_hand = _ArmPiece(layers[chain.hand], self._scaled(chain.wrist))
+        self._arm_open_hand = (
+            _ArmPiece(layers[chain.open_hand], self._scaled(chain.wrist))
+            if chain.open_hand
+            else self._arm_hand
+        )
+
+    def _scaled(self, point: tuple[float, float]) -> tuple[int, int]:
+        return round(point[0] * self._sx), round(point[1] * self._sy)
+
+    def _paint_arm(
+        self, target: pygame.Surface, pose: ArmPose, region_origin: tuple[int, int]
+    ) -> None:
+        """Zeichnet Oberarm, Hand und Unterarm (in dieser Reihenfolge)."""
+        assert self._arms is not None
+        arms = self._arms
+        (shoulder, elbow, wrist), (a, ab, abc) = arms.chain.solve(pose)
+        hand = (
+            self._arm_open_hand
+            if pose.openness >= arms.hand_switch_openness
+            else self._arm_hand
+        )
+        placements = (
+            self._arm_upper.place(self._at(shoulder), a),
+            hand.place(
+                self._at(wrist), abc, arms.hand_width(pose.openness), pose.hand_length
+            ),
+            self._arm_forearm.place(self._at(elbow), ab, length=pose.forearm_length),
+        )
+        ox, oy = region_origin
+        for surface, rect in placements:
+            target.blit(
+                surface, rect.move(-ox, -oy), special_flags=pygame.BLEND_PREMULTIPLIED
+            )
+
+    def _at(self, point: tuple[float, float]) -> tuple[float, float]:
+        return point[0] * self._sx, point[1] * self._sy
 
     def _brow_set(self, brows: BrowSet | None) -> BrowSet:
         spec = self._manifest.brows
@@ -567,3 +750,55 @@ class RigScene:
     @staticmethod
     def _translucent(size: tuple[int, int]) -> pygame.Surface:
         return pygame.Surface(size, flags=pygame.SRCALPHA, depth=32)
+
+
+class _ArmPiece:
+    """Ein Armteil mit Drehpunkt (Rechenvorschrift ``Piece`` aus arm.py).
+
+    Bei 0° ohne Stauchung wird der Sprite unverändert geblittet. Sonst wird er
+    um den Drehpunkt gepolstert, für die Tiefenprojektion entlang seiner Achse
+    (``axis``) gestaucht und per ``rotozoom`` gedreht.
+    """
+
+    def __init__(
+        self,
+        layer: tuple[pygame.Surface, tuple[int, int]],
+        pivot: tuple[int, int],
+        axis: float = 0.0,
+    ) -> None:
+        image, origin = layer
+        self.image = image
+        px, py = pivot[0] - origin[0], pivot[1] - origin[1]
+        rx = max(px, image.get_width() - px)
+        ry = max(py, image.get_height() - py)
+        self.padded = pygame.Surface((2 * rx, 2 * ry), pygame.SRCALPHA, 32)
+        self.padded.blit(
+            image, (rx - px, ry - py), special_flags=pygame.BLEND_PREMULTIPLIED
+        )
+        self.pivot_local = (px, py)
+        self.axis = axis
+        self.aligned = (
+            pygame.transform.rotozoom(self.padded, axis, 1) if axis else self.padded
+        )
+
+    def place(
+        self,
+        pivot: tuple[float, float],
+        angle: float,
+        width_factor: float = 1.0,
+        length: float = 1.0,
+    ) -> tuple[pygame.Surface, pygame.Rect]:
+        if angle == 0 and width_factor == 1.0 and length == 1.0:
+            x = round(pivot[0]) - self.pivot_local[0]
+            y = round(pivot[1]) - self.pivot_local[1]
+            return self.image, self.image.get_rect(topleft=(x, y))
+        sprite = self.padded
+        if length < 1.0:
+            sprite = self.aligned
+            angle += self.axis
+        width = max(2, 2 * round(sprite.get_width() * width_factor / 2))
+        height = max(2, 2 * round(sprite.get_height() * length / 2))
+        if (width, height) != sprite.get_size():
+            sprite = pygame.transform.smoothscale(sprite, (width, height))
+        turned = pygame.transform.rotozoom(sprite, -angle, 1) if angle else sprite
+        return turned, turned.get_rect(center=(round(pivot[0]), round(pivot[1])))

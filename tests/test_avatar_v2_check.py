@@ -24,7 +24,7 @@ def test_reports_config_manifest_and_coverage(caplog) -> None:
         assert _load().main([]) == 0
     text = caplog.text
     assert "Wirksame Avatar-Config" in text
-    assert "saleria-v2-brauenprobe-03" in text
+    assert "saleria-v2-armprobe-03" in text
     assert "Abdeckung: Emotion   neutral" in text
 
 

@@ -548,3 +548,93 @@ def test_idle_action_brows_from_tracked_config(make_renderer, monkeypatch) -> No
     monkeypatch.setattr(acl, "DEFAULT_CONFIG_PATH", tracked)
     r = make_renderer()
     assert r.idle_action_brows == {"surprise": "surprise", "brow_raise": "brow_raise"}
+
+
+class TestArmGesture:
+    """Bewegliche Arme per Opt-in (M4, elder-berry#1732)."""
+
+    @pytest.fixture
+    def arm_renderer(self, make_renderer) -> RigRenderer:
+        return make_renderer(arm=True)
+
+    def test_arm_off_by_default(self, renderer) -> None:
+        assert not renderer.arm_active
+        assert renderer.start_gesture("wave") is False
+        assert not renderer.gesture_active
+
+    def test_arm_loaded_on_request(self, arm_renderer) -> None:
+        assert arm_renderer.arm_active
+        assert arm_renderer._scene.dynamic_rect != arm_renderer._scene.view_rect
+
+    def test_unknown_gesture_rejected(self, arm_renderer) -> None:
+        assert arm_renderer.start_gesture("point") is False
+
+    def test_wave_runs_and_returns_to_rest(self, arm_renderer, monkeypatch) -> None:
+        clock = {"t": 100.0}
+        monkeypatch.setattr(
+            "elder_berry.avatar.rig_renderer.time.monotonic", lambda: clock["t"]
+        )
+        arm_renderer.render(NEUTRAL)
+        rest = _screen(arm_renderer)
+        assert arm_renderer.start_gesture("wave") is True
+        assert arm_renderer.start_gesture("wave") is False  # läuft schon
+        clock["t"] = 101.5
+        arm_renderer.render(NEUTRAL)
+        assert _screen(arm_renderer) != rest
+        assert arm_renderer.arm_frames == 1
+        assert arm_renderer.gesture_active
+        clock["t"] = 104.0  # nach 3,45 s
+        arm_renderer.render(NEUTRAL)
+        assert _screen(arm_renderer) == rest
+        assert not arm_renderer.gesture_active
+        assert arm_renderer.start_gesture("wave") is True
+
+    def test_face_keeps_running_during_wave(self, arm_renderer, monkeypatch) -> None:
+        """Blinzeln/Lip-Sync während des Winkens: Gesicht ändert sich, Arm bleibt."""
+        clock = {"t": 50.0}
+        monkeypatch.setattr(
+            "elder_berry.avatar.rig_renderer.time.monotonic", lambda: clock["t"]
+        )
+        arm_renderer.start_gesture("wave")
+        clock["t"] = 51.3
+        arm_renderer.render(NEUTRAL)
+        open_mouth = _screen(arm_renderer)
+        arm_renderer.render(
+            replace(
+                NEUTRAL, eye_left=CLOSED[0], eye_right=CLOSED[1], mouth="mouth_open"
+            )
+        )
+        assert _screen(arm_renderer) != open_mouth
+        assert arm_renderer.arm_frames == 2
+
+    def test_crossfade_draws_arm(self, arm_renderer, monkeypatch) -> None:
+        clock = {"t": 10.0}
+        monkeypatch.setattr(
+            "elder_berry.avatar.rig_renderer.time.monotonic", lambda: clock["t"]
+        )
+        arm_renderer.start_gesture("wave")
+        clock["t"] = 11.0
+        new = replace(NEUTRAL, eye_left=SURPRISE[0], eye_right=SURPRISE[1], alpha=128)
+        arm_renderer._composite_crossfade_to_screen(NEUTRAL, new)
+        assert arm_renderer._frame_arm is not None
+        assert not arm_renderer._frame_arm.is_rest
+
+    def test_key_w_starts_wave(self, arm_renderer) -> None:
+        arm_renderer._handle_key(pg.K_w)
+        assert arm_renderer.gesture_active
+
+    def test_manifest_without_arms_warns(self, make_renderer, tmp_path, caplog) -> None:
+        import json
+        import shutil
+
+        from elder_berry.avatar.rig_scene import DEFAULT_RIG_DIR
+
+        rig = tmp_path / "rig"
+        shutil.copytree(DEFAULT_RIG_DIR, rig)
+        raw = json.loads((rig / "manifest.json").read_text(encoding="utf-8"))
+        del raw["arms"]
+        (rig / "manifest.json").write_text(json.dumps(raw), encoding="utf-8")
+        with caplog.at_level(logging.WARNING):
+            r = make_renderer(arm=True, rig_dir=rig)
+        assert r._scene is not None and not r.arm_active
+        assert "keinen arms-Abschnitt" in caplog.text
