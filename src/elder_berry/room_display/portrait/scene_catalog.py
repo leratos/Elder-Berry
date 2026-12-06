@@ -54,6 +54,7 @@ ALLOWED_QUALITIES = frozenset({"auto", "low", "medium", "high", "xhigh", "max"})
 _ALLOWED_PROVIDER_KEYS = frozenset({"data_collection", "zdr"})
 _ALLOWED_DATA_COLLECTION = frozenset({"deny", "allow"})
 _SCENE_ID_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+_SIZE_RE = re.compile(r"^\d{3,4}x\d{3,4}$")
 
 
 class SceneCatalogError(ValueError):
@@ -70,14 +71,32 @@ class Scene:
 
 
 @dataclass(frozen=True)
+class OpenAIDirectSettings:
+    """Parameter fuer die direkte OpenAI Image API (``generation.openai_direct``).
+
+    Kandidat fuer den Pi-Probelauf (#1767). Welcher Anbieter laeuft, steht
+    NICHT hier, sondern pro Rahmen in ``frame_config.yaml`` (portrait.provider).
+    """
+
+    model: str
+    quality: str
+    size: str
+
+
+@dataclass(frozen=True)
 class GenerationSettings:
-    """Generierungs-Einstellungen aus der Sektion ``generation``."""
+    """Generierungs-Einstellungen aus der Sektion ``generation``.
+
+    ``model``/``quality``/``provider_options`` gelten fuer OpenRouter,
+    ``openai_direct`` fuer die direkte OpenAI Image API (optional).
+    """
 
     model: str
     quality: str
     provider_options: Mapping[str, object] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    openai_direct: OpenAIDirectSettings | None = None
 
 
 def compose_prompt(scene: Scene) -> str:
@@ -220,7 +239,31 @@ def _parse_generation(source: Path, raw: object) -> GenerationSettings:
         model=model.strip(),
         quality=str(quality),
         provider_options=MappingProxyType(provider),
+        openai_direct=_parse_openai_direct(source, raw.get("openai_direct")),
     )
+
+
+def _parse_openai_direct(source: Path, raw: object) -> OpenAIDirectSettings | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise SceneCatalogError(f"{source}: generation.openai_direct ist kein Mapping")
+    model = raw.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise SceneCatalogError(f"{source}: generation.openai_direct.model fehlt")
+    quality = raw.get("quality")
+    if quality not in ALLOWED_QUALITIES:
+        raise SceneCatalogError(
+            f"{source}: generation.openai_direct.quality muss eins von "
+            f"{sorted(ALLOWED_QUALITIES)} sein (war: {quality!r})"
+        )
+    size = raw.get("size")
+    if not isinstance(size, str) or not _SIZE_RE.match(size):
+        raise SceneCatalogError(
+            f"{source}: generation.openai_direct.size muss BREITExHOEHE sein "
+            f"(war: {size!r})"
+        )
+    return OpenAIDirectSettings(model=model.strip(), quality=str(quality), size=size)
 
 
 def _parse_scenes(source: Path, raw: object) -> list[Scene]:

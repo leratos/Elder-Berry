@@ -122,6 +122,7 @@ class RPi5Camera(CameraController):
         af_timeout_s: float = 2.0,
         af_reuse_s: float = 0.0,
         capture_timeout_s: float | None = None,
+        exposure_value: float | None = None,
         picamera2_factory: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -145,6 +146,9 @@ class RPi5Camera(CameraController):
         if capture_timeout_s is not None and capture_timeout_s <= 0:
             raise ValueError("capture_timeout_s muss > 0 oder None sein")
         self._capture_timeout_s = capture_timeout_s
+        # Phase 111 E5: Belichtungskorrektur (libcamera ExposureValue); None =
+        # Automatik unveraendert (Stamm).
+        self._exposure_value = exposure_value
         self._factory = picamera2_factory or _default_picamera2_factory
         self._clock = clock
         self.has_autofocus = False
@@ -172,6 +176,8 @@ class RPi5Camera(CameraController):
             )
             if self._autofocus:
                 self._setup_autofocus()
+            if self._exposure_value is not None:
+                self._setup_exposure()
         except ImportError:
             raise RuntimeError(
                 "picamera2 nicht installiert. "
@@ -196,6 +202,17 @@ class RPi5Camera(CameraController):
         except ImportError:
             auto = _AF_MODE_AUTO_FALLBACK
         self._camera.set_controls({"AfMode": auto})
+
+    def _setup_exposure(self) -> None:
+        """ExposureValue setzen, falls die Kamera es kennt (sonst INFO)."""
+        controls = getattr(self._camera, "camera_controls", {}) or {}
+        if "ExposureValue" not in controls:
+            logger.info(
+                "Kamera kennt ExposureValue nicht -- Belichtung bleibt Automatik."
+            )
+            return
+        self._camera.set_controls({"ExposureValue": float(self._exposure_value or 0.0)})
+        logger.info("Belichtungskorrektur ExposureValue=%+.2f", self._exposure_value)
 
     def start(self) -> None:
         """Kamera sofort oeffnen und laufen lassen (Warmhalten, §4.4 CAPTURE).

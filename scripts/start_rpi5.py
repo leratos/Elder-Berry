@@ -242,6 +242,15 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     frame.add_argument(
+        "--frame-mode",
+        choices=["portrait", "diagnostic"],
+        default=None,
+        help=(
+            "Inhaltsmodus: portrait (Silvester-Ablauf, E5) oder diagnostic. "
+            "--frame-view schaltet immer in den Diagnosemodus."
+        ),
+    )
+    frame.add_argument(
         "--frame-windowed",
         action="store_true",
         help="Fenster statt Vollbild (Debug am Desktop)",

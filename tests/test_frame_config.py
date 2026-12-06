@@ -91,7 +91,7 @@ class TestUserOverride:
             ("display:\n  transition_s: 0\n", "transition_s"),
             ("display:\n  video_driver: ''\n", "video_driver"),
             ("display:\n  fullscreen: 'ja'\n", "fullscreen"),
-            ("mode:\n  name: portrait\n", "mode.name"),
+            ("mode:\n  name: galerie\n", "mode.name"),
             ("mode:\n  diagnostic:\n    view: bunt\n", "view"),
             ("mode:\n  diagnostic:\n    transitions: 0\n", "transitions"),
             ("mode:\n  diagnostic:\n    hold_s: -1\n", "hold_s"),

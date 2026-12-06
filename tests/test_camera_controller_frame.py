@@ -428,3 +428,27 @@ def test_cancelled_capture_job_is_capture_error():
     fake.wait = cancelled
     with pytest.raises(CameraCaptureError, match="abgebrochen"):
         _camera(fake, capture_timeout_s=5.0).capture_image()
+
+
+# ---------------------------------------------------------------------------
+# Phase 111 E5: Belichtungskorrektur (camera.exposure_value)
+# ---------------------------------------------------------------------------
+
+
+def test_exposure_value_set_when_supported():
+    fake = FakePicamera2()
+    fake.camera_controls["ExposureValue"] = (-8.0, 8.0, 0.0)
+    _camera(fake, exposure_value=0.7).capture_image()
+    assert {"ExposureValue": 0.7} in fake.set_controls_calls
+
+
+def test_exposure_value_skipped_when_unknown_or_default(caplog):
+    fake = FakePicamera2()
+    with caplog.at_level(logging.INFO):
+        _camera(fake, exposure_value=1.0).capture_image()
+    assert not any("ExposureValue" in call for call in fake.set_controls_calls)
+    assert "kennt ExposureValue nicht" in caplog.text
+    default = FakePicamera2()
+    default.camera_controls["ExposureValue"] = (-8.0, 8.0, 0.0)
+    _camera(default).capture_image()  # Default None: Stamm unveraendert
+    assert not any("ExposureValue" in call for call in default.set_controls_calls)

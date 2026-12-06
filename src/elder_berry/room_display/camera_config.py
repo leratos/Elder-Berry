@@ -35,6 +35,7 @@ class CameraConfig:
     af_timeout_s: float
     af_reuse_s: float
     capture_timeout_s: float | None
+    exposure_value: float | None
     keep_warm: bool
     burst: int
     burst_interval_s: float
@@ -90,6 +91,11 @@ def parse_camera(data: Mapping[str, Any], source: str) -> CameraConfig:
         af_reuse_s=number_in_range(c.get("af_reuse_s"), f"{w}.af_reuse_s", 0, 60),
         capture_timeout_s=_optional_seconds(
             c.get("capture_timeout_s"), f"{w}.capture_timeout_s", 0.5, 60
+        ),
+        exposure_value=(
+            None
+            if c.get("exposure_value") is None
+            else number_in_range(c.get("exposure_value"), f"{w}.exposure_value", -8, 8)
         ),
         keep_warm=boolean(c.get("keep_warm"), f"{w}.keep_warm"),
         burst=int_in_range(c.get("burst"), f"{w}.burst", 1, 10),

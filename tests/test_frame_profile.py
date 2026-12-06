@@ -32,6 +32,7 @@ def _args(**kwargs) -> argparse.Namespace:
         "frame_fps": None,
         "frame_video_driver": None,
         "frame_view": None,
+        "frame_mode": None,
         "frame_windowed": False,
     }
     base.update(kwargs)
@@ -185,3 +186,57 @@ def test_kamera_view_without_camera_runs_and_stops(tmp_path, caplog, monkeypatch
     assert code == 0
     assert "Kamera nicht verfuegbar" in caplog.text
     assert "Kamera-Ansicht: keine Kamera" in caplog.text
+
+
+def _portrait_config(tmp_path: Path, *, mode_portrait: bool = False) -> Path:
+    """Portrait ohne Hardware: Sensor, Kamera, Thermal aus; Demo-Anbieter."""
+    paintings = (tmp_path / "p").as_posix()
+    lines = [
+        "display:",
+        "  video_driver: dummy",
+        "  fps: 60",
+        "proximity:",
+        "  enabled: false",
+        "camera:",
+        "  enabled: false",
+        "thermal:",
+        "  enabled: false",
+        "portrait:",
+        "  provider: demo",
+        f"  paintings_dir: '{paintings}'",
+    ]
+    if mode_portrait:
+        lines += ["mode:", "  name: portrait"]
+    path = tmp_path / "frame.yaml"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_portrait_mode_runs_without_hardware_and_stops(tmp_path, caplog):
+    """E5: --frame-mode portrait ohne APDS/Kamera mit Demo-Anbieter; Ende per SIGTERM."""
+    caplog.set_level(logging.INFO)
+    timer = threading.Timer(0.8, signal.raise_signal, args=(signal.SIGTERM,))
+    timer.start()
+    try:
+        code = frame_profile.run_frame(
+            _args(frame_config=_portrait_config(tmp_path), frame_mode="portrait")
+        )
+    finally:
+        timer.cancel()
+    assert code == 0
+    assert "Portrait-Modus bereit" in caplog.text
+    assert "Anbieter=demo" in caplog.text
+    assert "Portrait ohne Naeherungssensor" in caplog.text
+    assert "Portrait-Modus beendet" in caplog.text
+    assert not pygame.display.get_init()
+
+
+def test_watchdog_exit_code(tmp_path, monkeypatch):
+    """Portrait-Watchdog -> Exit 3 (systemd startet neu)."""
+    from elder_berry.room_display.portrait.portrait_mode import PortraitMode
+
+    monkeypatch.setattr(PortraitMode, "wants_exit", lambda self: True)
+    code = frame_profile.run_frame(
+        _args(frame_config=_portrait_config(tmp_path, mode_portrait=True))
+    )
+    assert code == frame_profile.EXIT_WATCHDOG

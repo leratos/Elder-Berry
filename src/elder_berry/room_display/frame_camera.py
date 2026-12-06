@@ -45,6 +45,7 @@ def build_camera(
         af_timeout_s=config.af_timeout_s,
         af_reuse_s=config.af_reuse_s,
         capture_timeout_s=config.capture_timeout_s,
+        exposure_value=config.exposure_value,
         picamera2_factory=picamera2_factory,
     )
     if config.keep_warm if start_now is None else start_now:

@@ -6,15 +6,19 @@ dem Logging-Setup auf; der Stamm-Pfad danach wird nicht betreten.
 Bewusst NICHT gestartet: RobotServer (kein Port 8000), Avatar-Display,
 Harmony, Drehteller, Tunnel; ``ELDER_BERRY_ROBOT_TOKEN`` wird nicht gelesen.
 
-In E2/E3 laeuft als einziger Inhalt der Diagnosemodus (M3/M4' bzw. M5
-mit ``--frame-view naeherung``, M6/D2 mit ``--frame-view kamera``). Der
-Portrait-Modus folgt in E5. Die
+Inhalt: der Diagnosemodus (M3/M4' bzw. M5 mit ``--frame-view naeherung``,
+M6/D2 mit ``--frame-view kamera``) oder ab E5 der Portrait-Modus
+(``--frame-mode portrait`` bzw. ``mode.name: portrait``). Die
 Temperaturueberwachung (E3) laeuft in jedem Modus mit.
+
+Exit-Codes: 0 normal/SIGTERM, 1 Display-Init fehlgeschlagen, 2 Konfiguration
+ungueltig, 3 Portrait-Watchdog (Zyklus haengt; systemd startet neu).
 
 Overrides (nur fuer dieses Profil; ``--width``, ``--height`` und
 ``--rotation`` des Stamms werden ignoriert):
 ``--frame-config``, ``--frame-rotation``, ``--frame-fps``,
-``--frame-video-driver``, ``--frame-view``, ``--frame-windowed``.
+``--frame-video-driver``, ``--frame-view``, ``--frame-mode``,
+``--frame-windowed``.
 """
 
 from __future__ import annotations
@@ -35,6 +39,9 @@ from elder_berry.room_display.frame_config import (
 
 logger = logging.getLogger(__name__)
 
+#: Exit-Code, wenn der Portrait-Watchdog einen haengenden Zyklus meldet.
+EXIT_WATCHDOG = 3
+
 #: Werte ignorierter Stamm-Argumente, damit wir nur bei echter Abweichung warnen.
 _STAMM_DEFAULTS = {"width": 720, "height": 1280, "rotation": 180}
 
@@ -52,6 +59,7 @@ def config_from_args(args: argparse.Namespace) -> FrameConfig:
         fps=getattr(args, "frame_fps", None),
         video_driver=getattr(args, "frame_video_driver", None),
         view=getattr(args, "frame_view", None),
+        mode=getattr(args, "frame_mode", None),
     )
     for name, default in _STAMM_DEFAULTS.items():
         value = getattr(args, name, default)
@@ -102,7 +110,7 @@ def run_with_config(config: FrameConfig, *, windowed: bool = False) -> int:
         config.display.rotation,
         config.display.fps,
         config.mode,
-        config.diagnostic.view,
+        config.diagnostic.view if config.mode == "diagnostic" else "-",
         config.source,
     )
     try:
@@ -119,6 +127,7 @@ def run_with_config(config: FrameConfig, *, windowed: bool = False) -> int:
     proximity: ProximitySetup | None = None
     thermal: ThermalSetup | None = None
     camera: Any = None
+    portrait: Any = None
     try:
         thermal = build_thermal(config.thermal)
         if thermal is not None:
@@ -134,7 +143,27 @@ def run_with_config(config: FrameConfig, *, windowed: bool = False) -> int:
         display = OrientedDisplay(screen, config.display.rotation)
         meter = FrameRateMeter()
         mode: ContentMode
-        if config.diagnostic.view == "naeherung":
+        if config.mode == "portrait":
+            from elder_berry.room_display.frame_camera import (
+                build_camera,
+                build_pipeline,
+            )
+            from elder_berry.room_display.frame_portrait import build_portrait_mode
+
+            proximity = build_proximity(config.proximity)
+            camera = build_camera(config.camera)
+            pipeline = (
+                build_pipeline(camera, config.camera, config.face)
+                if camera is not None
+                else None
+            )
+            portrait = build_portrait_mode(
+                config,
+                proximity.provider if proximity is not None else None,
+                pipeline,
+            )
+            mode = portrait.mode
+        elif config.diagnostic.view == "naeherung":
             from elder_berry.room_display.proximity_diagnostic_mode import (
                 ProximityDiagnosticMode,
             )
@@ -182,7 +211,10 @@ def run_with_config(config: FrameConfig, *, windowed: bool = False) -> int:
 
         for signum in (signal.SIGTERM, signal.SIGINT):
             previous[signum] = signal.signal(signum, _stop)
-        return app.run()
+        code = app.run()
+        if portrait is not None and portrait.mode.wants_exit():
+            return EXIT_WATCHDOG
+        return code
     finally:
         for restored, handler in previous.items():
             signal.signal(restored, handler)
@@ -190,6 +222,8 @@ def run_with_config(config: FrameConfig, *, windowed: bool = False) -> int:
             thermal.monitor.stop()
             if thermal.bme280 is not None:
                 thermal.bme280.close()
+        if portrait is not None:
+            portrait.close()
         if proximity is not None:
             proximity.driver.close()
         if camera is not None:
