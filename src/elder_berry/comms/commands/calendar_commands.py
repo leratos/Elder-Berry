@@ -54,6 +54,8 @@ _CREATE_DURATION = timedelta(minutes=60)
 _DUPLICATE_DELETE_WINDOW = timedelta(seconds=120)
 #: Obergrenze fuer die gemerkten Termine (event_id -> CalendarEvent).
 _KNOWN_EVENTS_MAX = 500
+#: Obergrenze der Konflikt-Abfrage (Google: max. 250 je Seite).
+_CONFLICT_QUERY_MAX = 250
 #: Hoechstens so viele Ueberschneidungen namentlich nennen.
 _MAX_OVERLAP_NAMES = 3
 
@@ -748,9 +750,21 @@ class CalendarCommandHandler(CommandHandler):
         """
         assert self._calendar is not None  # caller filtered
         try:
-            rng = day_range(day, today)
+            # PR #440 Review: Abfrage = Kandidaten-Intervall, nicht der ganze
+            # Tag. Mit Uhrzeit [Start, Start + Dauer) -- reicht ueber
+            # Mitternacht und enthaelt Duplikat (gleicher Start) und alle
+            # Ueberschneidungen; fremde Termine des Tages koennen das Limit
+            # nicht ausschoepfen. Ganztaegig: der Tag (nur Duplikate).
+            if all_day:
+                rng = day_range(day, today)
+                q_start, q_end = rng.start, rng.end
+            else:
+                q_start = start.replace(tzinfo=BERLIN)
+                q_end = q_start + _CREATE_DURATION
             existing = list(
-                self._calendar.get_events_range(rng.start, rng.end, max_results=50)
+                self._calendar.get_events_range(
+                    q_start, q_end, max_results=_CONFLICT_QUERY_MAX
+                )
             )
             self._remember(existing)
             norm = _norm_title(title)
@@ -850,9 +864,8 @@ class CalendarCommandHandler(CommandHandler):
 
         # #1769 D1: Duplikat -> Rueckfrage, Ueberschneidung -> Hinweis. Die
         # eindeutige Form prueft NICHT erneut auf Duplikate (keine Schleife).
-        duplicate, overlaps = self._day_conflicts(title, day, start, all_day, today)
-        if explicit:
-            duplicate = None
+        found, overlaps = self._day_conflicts(title, day, start, all_day, today)
+        duplicate = None if explicit else found
         hint = _overlap_hint(overlaps)
 
         if not explicit and (

@@ -509,3 +509,31 @@ def test_multiline_duplicate_create_skipped():
         assert [e.summary for e in cal.created] == ["Kaffee"]
 
     asyncio.run(_test())
+
+
+# ---------------------------------------------------------------------------
+# PR #440 Review: Abfrage ueber das Kandidaten-Intervall
+# ---------------------------------------------------------------------------
+
+
+def test_overlap_across_midnight():
+    """23:30 + 60 min reicht in den Folgetag: 00:00-Termin wird erkannt."""
+    cal, handler, _ = _handler()
+    cal.add("Mitternachtsparty", date(2026, 12, 8), 0)
+    result = handler.execute("termin_create", "termin Kaffee morgen 23:30")
+    assert result.action_deferred is False
+    assert result.text.endswith(
+        "Achtung: überschneidet sich mit 'Mitternachtsparty' 00:00-01:00."
+    )
+
+
+def test_duplicate_found_on_crowded_day():
+    """Mehr als 50 fruehere Termine duerfen die Duplikatpruefung nicht kappen."""
+    cal, handler, _ = _handler()
+    for i in range(60):
+        cal.add(f"Frueh {i}", _MON, 6, i % 60)
+    cal.add("Testtermin", _MON, 20)
+    result = handler.execute("termin_create", "termin Testtermin morgen 20 uhr")
+    assert result.action_deferred is True
+    assert "gibt es schon" in result.text
+    assert cal.created == []
