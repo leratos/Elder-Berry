@@ -67,6 +67,7 @@ API-Aufrufe.
 | M6 | Kameraausschnitt 1 und 2 Personen | `kamera` | Gesichter vollständig, nicht am Rand, aufrecht; `camera.rotation` im Override | | offen |
 | D2 | Dauer Gesichtsprüfung | `kamera` | Logzeile „Pruefung [haar] mittel … max …“ < 300 ms → `face.detector: haar`, sonst `none` | | offen |
 | AF | ein AF-Zyklus pro Burst | `kamera` | AF-Status „ja (scharf)“, im Burst „Fokus wiederverwendet“ | | offen |
+| AF-Timeout | kein Hänger nach AF-Timeout (#1772) | `kamera`, Objektiv abdecken bzw. sehr nah verdecken | WARNING „Autofokus-Zyklus abgebrochen (Zeitlimit … Job abgeraeumt)“, nächste Aufnahme läuft; scheitert eine Aufnahme, „AUFNAHME FEHLGESCHLAGEN“ und neuer Versuch nach 2 s; kein Stillstand | | offen |
 | Belichtung | Partylicht | `kamera` | Gesicht weder ab- noch überbelichtet; sonst `camera.exposure_value` (z. B. +0,5) setzen und wiederholen | | offen |
 
 ### B2 Blitz-Zeitpunkt und Wartefolge am Rahmen (ohne Kosten)
@@ -134,13 +135,12 @@ Tower aus, nur Handy-Hotspot, gewählter echter Anbieter. Startmarke setzen:
 
 ## Bekannte offene Punkte (vor der Live-Abnahme klären)
 
-- **B1 (Blocker-Kandidat):** Die Korrekturen aus #1496 (Commits 716976c,
-  ef490f2: AF-Timeout mit `cancel_all_and_flush`, `capture_timeout_s`,
-  APDS-Lesefehler-Kontinuität, letzter M4′-Frame) sind **nicht** im PR-Kopf
-  c961494 und in keinem lokalen Klon auffindbar. Ohne den AF-Fix kann eine
-  Aufnahme nach einem AF-Timeout unbegrenzt hängen. Der Portrait-Watchdog
-  fängt das mit einem Neustart ab (Exit 3, ca. 2 min ohne Auslösung). Das
-  ist eine Notbremse, kein Ersatz für den Fix.
+- **B1 (im Code behoben, am Pi offen):** Die Korrekturen aus #1496 wurden
+  neu umgesetzt (#1772, PR #439): AF-Timeout mit `cancel_all_and_flush` und
+  `AfTrigger=Cancel`, `camera.capture_timeout_s` (5 s), APDS-Lesefehler-
+  Kontinuität, letzter M4′-Frame. Am Pi noch zu prüfen (Zeile AF-Timeout in
+  B1 oben). Der Portrait-Watchdog bleibt als zweite Sicherung (Exit 3,
+  systemd-Neustart).
 - Die Fehlercodes der direkten OpenAI-API (`moderation_blocked`,
   `insufficient_quota`, `billing_hard_limit_reached`) sind nach Doku
   zugeordnet, aber nicht live gegen jeden Fall geprüft.

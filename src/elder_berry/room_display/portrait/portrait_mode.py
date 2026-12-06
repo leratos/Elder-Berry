@@ -12,7 +12,8 @@ vorbereitet und nur bei Aenderung gezeichnet. Animierte Phasen
 FPS (Pruefgroesse am Pi).
 
 Watchdog: Laeuft ein Zyklus laenger als ``timeout_s + watchdog_grace_s``
-(z.B. haengender Kamera-Job, #1496 P1), meldet der Modus ``wants_exit``.
+(z.B. haengender Kamera-Job trotz #1772-Flush), meldet der Modus
+``wants_exit``.
 Der Prozess endet, systemd startet ihn neu (``Restart=always``) und die
 Kamera wird freigegeben. Ohne Unit (Handstart) endet das Programm.
 """

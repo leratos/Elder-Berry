@@ -271,7 +271,7 @@ Die Reihenfolge folgt dem kritischen Pfad. Die Szenen brauchen die längste Vorl
 - **IDLE_VARIANT** ist die Gestalt im oberen Fenster (G1, #1745) für `idle_variant_s` (Default 4 s), zufällig alle 45–120 s.
 - **Anbieter:** `portrait.provider` in `frame_config.yaml` (`openrouter` | `openai` | `demo`), genau einer pro Rahmen, ohne Weiterleitung. Modell und Parameter bleiben in `scenes.yaml` (`generation` bzw. `generation.openai_direct`). Schlüssel `openai_frame_api_key` getrennt von `openrouter_frame_api_key`.
 - **Wiederscharf:** AWAY ≥ `rearm_away_s` **und** `min_cycle_s` seit der Auslösung **und** Worker frei. Die Zeitlimit-Grenze gilt bis zur Antwort. Eine verspätete Antwort wird verworfen und nicht gespeichert.
-- **Watchdog (neu):** Läuft ein Zyklus länger als Zeitlimit + 30 s, endet der Prozess mit Exit 3, und systemd startet ihn neu. Hintergrund: Die AF-Korrektur aus #1496 fehlt im PR-Kopf (siehe `docs/rahmen_abnahme.md`).
+- **Watchdog (neu):** Läuft ein Zyklus länger als Zeitlimit + 30 s, endet der Prozess mit Exit 3, und systemd startet ihn neu. Zweite Sicherung neben der AF-Korrektur (#1772: Flush nach AF-Timeout, `capture_timeout_s`).
 - **Assets:** nur Box-Ausschnitte, Grundbild, Schockbild und Demo-Porträt im Repo. `scripts/import_landhaus_assets.py` prüft ZIP-Hash und Identität außerhalb der Boxen.
 - **Belichtung:** `camera.exposure_value` (libcamera `ExposureValue`), Default `null`. Der Wert folgt aus dem Pi-Befund.
 
