@@ -166,7 +166,6 @@ def test_long_focused_is_fault_then_recovers(env, caplog):
     for _ in range(10):  # 10 Samples im Abstand 1 s = erst 9 s
         assert step(BASE, dt=1.0) == U
     assert step(BASE, dt=1.0) == A  # 11. Sample: 10 s ununterbrochen
-    state = A
     assert not provider.is_faulted
     assert "Fehlerzustand aufgehoben" in caplog.text
 
@@ -228,3 +227,91 @@ def test_exposes_last_value_and_counts(env):
     assert provider.last_value == BASE + 4
     assert provider.sample_count == 2
     assert provider.thresholds.baseline == BASE
+
+
+# ---------------------------------------------------------------------------
+# Lesefehler unterbrechen die Kontinuitaet (#1772, Befund aus #1496)
+# ---------------------------------------------------------------------------
+
+
+def _error(sensor: FakeSensor, step, dt: float = 0.05) -> AttentionState:
+    sensor.fail = True
+    try:
+        return step(dt=dt)
+    finally:
+        sensor.fail = False
+
+
+def test_read_error_restarts_focused_debounce(env):
+    """Hoch t=0,05 / Fehler t=0,10 / hoch t=0,25: noch NICHT FOCUSED."""
+    _, sensor, _, step = env
+    assert step(BASE + 40) == P  # Entprellung beginnt
+    assert _error(sensor, step) == U
+    assert step(BASE + 40, dt=0.15) == P  # vorher: 0,20 s "ununterbrochen" -> F
+    assert step(BASE + 40) == P
+    assert step(BASE + 40) == P
+    assert step(BASE + 40) == F  # 0,15 s gueltig ununterbrochen nach dem Fehler
+
+
+def test_read_error_keeps_focused_without_new_edge(env):
+    """Zustand bleibt stehen: nach der Stoerung kein AWAY -> FOCUSED-Wechsel."""
+    _, sensor, _, step = env
+    for _ in range(4):
+        step(BASE + 40)
+    assert step(BASE + 40) == F
+    assert _error(sensor, step) == U
+    seen = [step(BASE + 40) for _ in range(5)]
+    assert seen == [F] * 5  # sofort wieder FOCUSED, ohne Umweg ueber A/P
+
+
+def test_read_error_restarts_focused_fault_duration(env):
+    """'Ununterbrochen FOCUSED' (60 s) zaehlt nach einem Lesefehler neu."""
+    provider, sensor, _, step = env
+    for _ in range(5):
+        step(BASE + 40)
+    for _ in range(50):
+        assert step(BASE + 40, dt=1.0) == F  # 50 s FOCUSED
+    assert _error(sensor, step) == U
+    for _ in range(50):
+        assert step(BASE + 40, dt=1.0) == F  # vorher: nach ~10 s Sensorfehler
+    assert not provider.is_faulted
+    for _ in range(12):
+        step(BASE + 40, dt=1.0)
+    assert provider.is_faulted  # > 60 s ununterbrochen seit dem Lesefehler
+
+
+def test_read_error_restarts_saturation_duration():
+    clock = FakeClock()
+    sensor = FakeSensor(255)
+    thresholds = ProximityThresholds(
+        baseline=250, away_below=1, present_above=2, focused_off=3, focused_on=10
+    )
+    provider = ProximityAttentionProvider(sensor, thresholds, clock=clock)
+    clock.now = 1.0
+    assert provider.current() == P
+    clock.now = 50.0
+    sensor.fail = True
+    assert provider.current() == U
+    sensor.fail = False
+    clock.now = 70.0  # 69 s seit Beginn, aber erst 20 s seit dem Lesefehler
+    assert provider.current() == P
+    assert not provider.is_faulted
+    clock.now = 131.0
+    assert provider.current() == U
+    assert provider.is_faulted
+
+
+def test_read_error_restarts_fault_recovery(env):
+    """Die 10 s unter present_above zur Fehler-Rueckkehr beginnen neu."""
+    provider, sensor, _, step = env
+    for _ in range(5):
+        step(BASE + 40)
+    while not provider.is_faulted:
+        step(BASE + 40, dt=1.0)
+    for _ in range(9):
+        assert step(BASE, dt=1.0) == U  # 8 s unter der Schwelle
+    assert _error(sensor, step, dt=1.0) == U
+    for _ in range(10):
+        assert step(BASE, dt=1.0) == U  # vorher: Rueckkehr nach 1-2 Samples
+    assert step(BASE, dt=1.0) == A  # 10 s ununterbrochen nach dem Fehler
+    assert not provider.is_faulted

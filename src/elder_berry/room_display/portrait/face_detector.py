@@ -8,23 +8,19 @@ aus einem Burst wird die Aufnahme mit dem groessten Gesicht gewaehlt.
   keine Boxen. Die PhotoPipeline wertet das als "nicht geprueft, Gesicht
   angenommen" und nimmt die letzte Aufnahme (Rueckfall bei D2 = nein).
 * ``HaarFaceDetector`` (eigene Datei) nutzt OpenCV-Haar-Kaskaden.
-* :func:`build_face_detector` waehlt nach Konfiguration (``haar`` | ``none``).
-  Fehlt cv2 oder die Kaskade, gibt es EINMAL eine WARNING und den Rueckfall
-  auf ``none``. Keine Umschaltung zur Laufzeit (D2 entscheidet Lera).
+* ``build_face_detector`` (``face_detector_factory.py``) waehlt nach
+  Konfiguration (``haar`` | ``none``). Eigene Datei, damit es keinen
+  Modulzyklus face_detector <-> haar_face_detector gibt (CodeQL, #1772).
 """
 
 from __future__ import annotations
 
-import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # Pillow nur fuer Typen
     from PIL.Image import Image as PILImage
-
-logger = logging.getLogger(__name__)
 
 DETECTOR_KINDS = ("haar", "none")
 
@@ -79,29 +75,3 @@ class NullFaceDetector(FaceDetector):
 
     def detect(self, image: PILImage) -> FaceDetection:
         return FaceDetection(faces=(), performed=False, duration_s=0.0)
-
-
-def build_face_detector(
-    kind: str, *, cascade_path: Path | None = None, detect_width: int = 640
-) -> FaceDetector:
-    """Detector nach Konfiguration; bei fehlendem cv2/Kaskade Rueckfall auf none."""
-    if kind == "none":
-        return NullFaceDetector()
-    if kind != "haar":
-        raise ValueError(
-            f"face.detector muss eins von {DETECTOR_KINDS} sein (war: {kind!r})"
-        )
-    from elder_berry.room_display.portrait.haar_face_detector import (
-        HaarFaceDetector,
-        HaarUnavailableError,
-    )
-
-    try:
-        return HaarFaceDetector(cascade_path=cascade_path, detect_width=detect_width)
-    except HaarUnavailableError as exc:
-        logger.warning(
-            "Gesichtspruefung 'haar' nicht verfuegbar (%s) -- Rueckfall auf 'none' "
-            "(keine Pruefung). Pi: sudo apt install python3-opencv opencv-data",
-            exc,
-        )
-        return NullFaceDetector()

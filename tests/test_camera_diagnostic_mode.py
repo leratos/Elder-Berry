@@ -166,8 +166,22 @@ class FakePicamera2:
     def close(self):
         pass
 
-    def capture_array(self):
-        return np.zeros((36, 64, 3), dtype=np.uint8)
+    def capture_array(self, wait=None):
+        array = np.zeros((36, 64, 3), dtype=np.uint8)
+        if wait is False:  # capture_timeout_s gesetzt: Job wie picamera2
+            return _DoneJob(array)
+        return array
+
+    def wait(self, job, timeout=None):
+        return job.get_result(timeout=timeout)
+
+
+class _DoneJob:
+    def __init__(self, result):
+        self._result = result
+
+    def get_result(self, timeout=None):
+        return self._result
 
 
 def _config(tmp_path, text=""):
@@ -231,6 +245,8 @@ def test_camera_override(tmp_path):
         ("camera:\n  jpeg_quality: 100\n", "jpeg_quality"),
         ("camera:\n  hflip: 'ja'\n", "hflip"),
         ("camera:\n  af_timeout_s: 0\n", "af_timeout_s"),
+        ("camera:\n  capture_timeout_s: 0\n", "capture_timeout_s"),
+        ("camera:\n  capture_timeout_s: 'fuenf'\n", "capture_timeout_s"),
         ("face:\n  detector: dnn\n", "face.detector"),
         ("face:\n  detect_width: 50\n", "detect_width"),
         ("face:\n  cascade: ''\n", "cascade"),
@@ -280,3 +296,58 @@ def test_build_pipeline_with_none_detector(tmp_path):
     assert pipeline.detector_name == "none"
     with pipeline.capture() as result:
         assert result.has_face and not result.checked
+
+
+# ---------------------------------------------------------------------------
+# capture_timeout_s und Aufnahmefehler (#1772)
+# ---------------------------------------------------------------------------
+
+
+def test_capture_timeout_default_and_null(tmp_path):
+    assert _config(tmp_path).camera.capture_timeout_s == 5.0
+    other = tmp_path / "x"
+    other.mkdir()
+    config = _config(other, "camera:\n  capture_timeout_s: null\n")
+    assert config.camera.capture_timeout_s is None
+
+
+def test_build_camera_passes_capture_timeout(tmp_path):
+    config = _config(tmp_path).camera
+    camera = build_camera(config, picamera2_factory=FakePicamera2)
+    assert camera is not None
+    assert camera._capture_timeout_s == 5.0
+
+
+class FailingCamera:
+    def __init__(self, failures):
+        self.failures = failures
+        self.calls = 0
+
+    def capture_image(self):
+        from elder_berry.robot.camera_controller import CameraCaptureError
+
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise CameraCaptureError("Aufnahme nach 5.0 s abgebrochen (Job abgeraeumt)")
+        return Image.new("RGB", (2304, 1296), (100, 100, 100))
+
+
+def test_capture_failure_is_shown_counted_and_retried(display, caplog):
+    caplog.set_level(logging.WARNING)
+    camera = FailingCamera(failures=2)
+    pipeline = PhotoPipeline(
+        camera, OneFace(), sleep=lambda s: None, preview_without_face=True
+    )
+    mode = CameraDiagnosticMode(pipeline, interval_s=2.0, af_status=lambda: "ja")
+    mode.on_enter(display)
+    assert mode.update(0.0) is True  # Fehler 1, kein Absturz
+    mode.render(display)
+    assert mode.failures == 1 and mode.bursts == 0
+    assert mode._lines[0][0] == "AUFNAHME FEHLGESCHLAGEN"
+    assert mode.update(1.0) is False  # erst nach interval_s erneut
+    assert mode.update(2.0) is True  # Fehler 2
+    assert mode.update(4.0) is True  # klappt
+    mode.render(display)
+    assert (mode.failures, mode.bursts) == (2, 1)
+    assert mode._lines[0][0] == "Gesichter: 1"
+    assert caplog.text.count("Kamera-Burst fehlgeschlagen") == 2

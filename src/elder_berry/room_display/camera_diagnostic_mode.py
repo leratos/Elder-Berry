@@ -10,6 +10,9 @@ Phase 111, ``--frame-view kamera``. Reiner Messmodus, kein Partyinhalt:
   Gesichter, Aufnahme- und Pruefdauer, Detector, Autofokus. Dazu der
   Hinweis "Diagnose - keine Speicherung".
 * Pro Burst eine INFO-Zeile mit diesen Zahlen (D2: Pruefdauer mittel/max).
+* Scheitert eine Aufnahme (z.B. ``CameraCaptureError`` nach
+  ``capture_timeout_s``), zeigt die Ansicht "AUFNAHME FEHLGESCHLAGEN",
+  zaehlt den Fehler und versucht es beim naechsten Intervall erneut (#1772).
 * Danach wird das Ergebnis sofort freigegeben (§4.7). Es gibt KEINE
   Speicher-Option; die angezeigte Flaeche lebt nur bis zum naechsten Burst.
 
@@ -73,6 +76,7 @@ class CameraDiagnosticMode(ContentMode):
         self._dirty = True
         self._font: pygame.font.Font | None = None
         self.bursts = 0
+        self.failures = 0
         self.render_count = 0
 
     def on_enter(self, display: OrientedDisplay) -> None:
@@ -93,14 +97,34 @@ class CameraDiagnosticMode(ContentMode):
             return dirty
         if self._next_due is not None and now < self._next_due:
             return False
-        result = self._pipeline.capture()
+        self._next_due = now + self._interval
+        try:
+            result = self._pipeline.capture()
+        except RuntimeError as exc:  # inkl. CameraCaptureError (#1772)
+            self._show_failure(exc)
+            return True
         try:
             self._show(result)
         finally:
             result.release()  # §4.7: Bilddaten sofort verwerfen
         self.bursts += 1
-        self._next_due = now + self._interval
         return True
+
+    def _show_failure(self, exc: Exception) -> None:
+        self.failures += 1
+        self._surface = None
+        self._lines = [
+            ("AUFNAHME FEHLGESCHLAGEN", _RED),
+            (str(exc)[:60], _WHITE),
+            (f"Fehler bisher: {self.failures}, Bursts ok: {self.bursts}", _WHITE),
+            (f"naechster Versuch in {self._interval:.1f} s", _GREY),
+        ]
+        logger.warning(
+            "Kamera-Burst fehlgeschlagen (%d. Fehler, %d ok): %s",
+            self.failures,
+            self.bursts,
+            exc,
+        )
 
     def _show(self, result: PhotoResult) -> None:
         assert self._pipeline is not None

@@ -103,6 +103,8 @@ def test_ueberblendung_runs_n_transitions_then_exits(display, caplog):
     assert mode.wants_exit()
     assert mode.completed_transitions == 3
     assert animating_ticks >= 3 * 0.5 * 40 - 3
+    assert "M4' Ergebnis" not in caplog.text  # erst nach dem letzten Frame
+    mode.on_exit()
     assert "M4' Ergebnis nach 3 Ueberblendungen" in caplog.text
     assert "M4' Auswertung" in caplog.text
     # nach dem Ende keine weiteren Aenderungen
@@ -135,3 +137,96 @@ def test_ueberblendung_holds_between_fades(display):
 def test_unknown_view():
     with pytest.raises(ValueError):
         DiagnosticMode("bunt", desktop_sizes=[], meter=FrameRateMeter())
+
+
+# ---------------------------------------------------------------------------
+# M4': letzter Frame und Abbruch (#1772, Befund aus #1496)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedClock:
+    """Liefert vorgegebene Zeiten; ruft optional nach n Aufrufen ``on_call``."""
+
+    def __init__(self, times, *, on_call=None, at=None):
+        self._times = list(times)
+        self._on_call = on_call
+        self._at = at
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if self._on_call is not None and self.calls == self._at:
+            self._on_call()
+        if len(self._times) > 1:
+            return self._times.pop(0)
+        return self._times[0]
+
+
+def test_frame_that_ends_the_fade_is_measured(display, caplog):
+    """Frames bei 0 / 0,0333 / 1,2 s: vorher '30 FPS, >= 24' (falsch)."""
+    from elder_berry.room_display.room_display_app import RoomDisplayApp
+
+    caplog.set_level(logging.INFO)
+    meter = FrameRateMeter()
+    mode = DiagnosticMode(
+        "ueberblendung",
+        desktop_sizes=[],
+        meter=meter,
+        transition_s=1.0,
+        hold_s=0.0,
+        transitions=1,
+    )
+    clock = _ScriptedClock([0.0, 0.0333, 1.2, 1.3])
+    app = RoomDisplayApp(display, mode, fps=500, idle_fps=500, meter=meter, clock=clock)
+    app.run()
+    stats = meter.summary()
+    assert stats is not None and stats.frames == 2
+    assert round(stats.mean_fps, 1) == 1.7
+    assert round(stats.min_fps, 1) == 0.9
+    assert "M4' Ergebnis nach 1 Ueberblendungen: mittel 1.7 FPS, min 0.9 FPS" in (
+        caplog.text
+    )
+    assert "< 10 FPS" in caplog.text
+    assert ">= 24 FPS" not in caplog.text
+
+
+def test_aborted_run_is_marked(display, caplog):
+    from elder_berry.room_display.room_display_app import RoomDisplayApp
+
+    caplog.set_level(logging.INFO)
+    meter = FrameRateMeter()
+    mode = DiagnosticMode(
+        "ueberblendung",
+        desktop_sizes=[],
+        meter=meter,
+        transition_s=0.1,
+        hold_s=0.0,
+        transitions=5,
+    )
+    times = [i * 0.04 for i in range(12)]
+    app_ref = []
+    clock = _ScriptedClock(times, on_call=lambda: app_ref[0].request_stop(), at=6)
+    app = RoomDisplayApp(display, mode, fps=500, idle_fps=500, meter=meter, clock=clock)
+    app_ref.append(app)
+    app.run()
+    assert not mode.wants_exit()
+    assert "M4' Ergebnis ABGEBROCHEN nach 1 von 5" in caplog.text
+    assert "Lauf ABGEBROCHEN nach 1 von 5" in caplog.text
+
+
+def test_aborted_before_first_frame(display, caplog):
+    caplog.set_level(logging.WARNING)
+    mode = DiagnosticMode(
+        "ueberblendung", desktop_sizes=[], meter=FrameRateMeter(), transitions=3
+    )
+    mode.on_enter(display)
+    mode.on_exit()
+    assert "M4' ABGEBROCHEN nach 0 von 3: keine Frames gemessen." in caplog.text
+
+
+def test_testbild_exit_logs_no_m4_summary(display, caplog):
+    caplog.set_level(logging.INFO)
+    mode = DiagnosticMode("testbild", desktop_sizes=[], meter=FrameRateMeter())
+    mode.on_enter(display)
+    mode.on_exit()
+    assert "M4'" not in caplog.text

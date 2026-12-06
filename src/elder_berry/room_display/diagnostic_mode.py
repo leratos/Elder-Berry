@@ -8,7 +8,10 @@ Kein Partyinhalt. Zwei Ansichten:
   Text. Statisch: einmal vorbereitet, danach kein Neuzeichnen.
 * ``ueberblendung`` (M4', Bildrate): zwei erzeugte 1280x720-Bilder
   (Farbverlauf, Gitter), ``transitions`` Ueberblendungen hintereinander mit
-  FPS-Log. Danach Zusammenfassung mit Auswertung nach §7 und Ende.
+  FPS-Log. Danach Ende; die Zusammenfassung mit Auswertung nach §7 steht
+  in :meth:`DiagnosticMode.on_exit`, also NACH dem letzten Frame (#1772).
+  Ein vorzeitig beendeter Lauf wird als "ABGEBROCHEN nach n von N"
+  markiert.
 
 Die physische Groesse geht beim Start auch ins Log.
 """
@@ -206,22 +209,42 @@ class DiagnosticMode(ContentMode):
         return dirty
 
     def _finish(self) -> None:
+        # Nur das Ende markieren. Der Frame, der die letzte Ueberblendung
+        # abschliesst, wird erst nach diesem update() gerendert und gemessen;
+        # die Zusammenfassung folgt deshalb in on_exit().
         self._finished = True
-        self._meter.pause()  # letztes Messfenster vor der Zusammenfassung loggen
+
+    def on_exit(self) -> None:
+        if self._view == VIEW_UEBERBLENDUNG:
+            self._log_summary()
+
+    def _log_summary(self) -> None:
+        self._meter.pause()  # offenes Messfenster loggen (idempotent)
+        if self._finished:
+            label = f"nach {self._completed} Ueberblendungen"
+        else:
+            label = f"ABGEBROCHEN nach {self._completed} von {self._transitions}"
         stats = self._meter.summary()
         if stats is None:
-            logger.warning("M4': keine Frames gemessen.")
+            logger.warning("M4' %s: keine Frames gemessen.", label)
             return
         logger.info(
-            "M4' Ergebnis nach %d Ueberblendungen: mittel %.1f FPS, min %.1f FPS, "
+            "M4' Ergebnis %s: mittel %.1f FPS, min %.1f FPS, "
             "Frame mittel %.1f ms, max %.1f ms (n=%d)",
-            self._completed,
+            label,
             stats.mean_fps,
             stats.min_fps,
             stats.mean_frame_ms,
             stats.max_frame_ms,
             stats.frames,
         )
+        if not self._finished:
+            logger.warning(
+                "M4' Lauf ABGEBROCHEN nach %d von %d -- Werte unvollstaendig, "
+                "nicht als Messergebnis verwenden.",
+                self._completed,
+                self._transitions,
+            )
         logger.info("M4' Auswertung (mittlere FPS, §7): %s", evaluate_m4(stats))
 
     def render(self, display: OrientedDisplay) -> None:

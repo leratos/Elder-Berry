@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import logging
 from pathlib import Path
@@ -12,6 +13,8 @@ from elder_berry.room_display.portrait.face_detector import (
     FaceBox,
     FaceDetection,
     NullFaceDetector,
+)
+from elder_berry.room_display.portrait.face_detector_factory import (
     build_face_detector,
 )
 
@@ -140,3 +143,17 @@ def test_haar_boxes_are_scaled_back(haar, monkeypatch):
     monkeypatch.setattr(haar, "_classifier", FixedClassifier())
     detection = haar.detect(Image.new("RGB", (1280, 720)))
     assert detection.faces == (FaceBox(40, 80, 160, 160),)
+
+
+def test_no_import_cycle_with_haar_module():
+    """CodeQL py/cyclic-import (#1772): face_detector importiert haar nicht."""
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "src/elder_berry/room_display/portrait/face_detector.py"
+    ).read_text(encoding="utf-8")
+    imported = {
+        node.module
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert not any("haar_face_detector" in name for name in imported)

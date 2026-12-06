@@ -101,6 +101,10 @@ camera:
   # Nach einem erfolgreichen AF-Zyklus so lange nicht neu fokussieren: ein
   # Zyklus pro Burst statt pro Aufnahme (Burst 3 x 0,4 s ~ 1 s, §4.4).
   af_reuse_s: 2.0
+  # Zeitlimit je Einzelaufnahme (capture_array). Haengt picamera2 (z.B. nach
+  # einem AF-Timeout), wird der Job abgeraeumt und die Aufnahme scheitert
+  # mit einer Meldung statt unbegrenzt zu blockieren (#1772). null = ohne.
+  capture_timeout_s: 5.0
   keep_warm: true        # Kamera beim Start oeffnen (kein Lazy-Init beim Ausloesen)
   burst: 3
   burst_interval_s: 0.4
