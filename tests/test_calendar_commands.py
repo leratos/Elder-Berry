@@ -1331,6 +1331,21 @@ def test_1735_search_and_delete_verbs_win(text, command):
     assert RemoteCommandHandler().parse_command(text) == command
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "termin  löschen zahnarzt heute 18 uhr",
+        "termin 	suche zahnarzt morgen 14:00",
+        "termin:  lösche zahnarzt morgen",
+        "neuer termin   storniere zahnarzt morgen",
+        "erstelle termin  finde zahnarzt morgen",
+    ],
+)
+def test_1735_verb_guard_survives_extra_whitespace(text):
+    """PR #435 Review: mehrfacher Leerraum darf den Verb-Ausschluss nicht umgehen."""
+    assert TERMIN_CREATE_PATTERN.match(text) is None
+
+
 def test_1735_explicit_form_keeps_verb_title():
     """B3: die eindeutige Form darf auch mit 'Suche' beginnen."""
     m = TERMIN_CREATE_PATTERN.match("termin eintragen: Suche Wohnung 2027-01-05 10:00")

@@ -88,8 +88,10 @@ TERMINE_LIST_NL_PATTERN = re.compile(
 # #1735 D1: Datum wie die Terminsuche (resolve_day), "am"/"für" vor dem
 # Datum gehoert nicht zum Titel. D5: Titel mit Such-/Loeschverb am Anfang
 # ist kein Anlegen ("termin suche zahnarzt morgen" -> termin_search).
+# "\s*" im Lookahead: sonst weicht das "\s*" der Praefixe bei doppeltem
+# Leerzeichen per Backtracking aus und der Lookahead sieht nur Leerraum.
 _CREATE_VERB_BLOCK = (
-    r"(?!(?:suche?|such|finde?|l(?:ö|oe)sch(?:e|en)?|entferne?n?|storniere?n?)\b)"
+    r"(?!\s*(?:suche?|such|finde?|l(?:ö|oe)sch(?:e|en)?|entferne?n?|storniere?n?)\b)"
 )
 _CREATE_WEEKDAYS = "montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag"
 TERMIN_CREATE_PATTERN = re.compile(
