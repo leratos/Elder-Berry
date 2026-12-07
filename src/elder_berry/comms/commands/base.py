@@ -182,6 +182,13 @@ class CommandResult:
     daraus einen Vorschlag; LLM-, Sequenz- und Ketten-Pfade fuehren die
     Aktion sofort aus (``RemoteCommandHandler.complete_deferred``)."""
 
+    deferred_skip_text: str | None = None
+    """#1769 D2 / #1775 (3): Bei einem zurueckgestellten Ergebnis fuehrt
+    ``complete_deferred`` die Aktion NICHT aus, sondern liefert diesen Text
+    (success=True, nichts geaendert). Beispiel: Termin-Duplikat im LLM-Pfad
+    -> "'X' am ... gibt es schon, nicht erneut eingetragen." Fuer direkt
+    getippte Nachrichten bleibt es beim Vorschlag."""
+
     kind: ResultKind = RESULT_KIND_ERROR
     """#1644 R-E1: Art des Ergebnisses bei ``success=False``. Default
     ``error`` (wie bisher: ERROR-Log + Matrix-Alarm). Rueckfragen,

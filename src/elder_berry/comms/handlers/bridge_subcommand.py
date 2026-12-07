@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from elder_berry.comms.action_sequence import StepOutcome
 from elder_berry.comms.handlers._bridge_base import BridgeHandlerBase
+from elder_berry.comms.pending_confirmation import PendingAction
 
 if TYPE_CHECKING:
     from elder_berry.comms.commands.base import CommandResult
@@ -143,6 +144,9 @@ class SubCommandMixin(BridgeHandlerBase):
         loop = asyncio.get_running_loop()
         successes: list[str] = []
         failures: list[tuple[str, str]] = []
+        # #1775 (1b): Schritte mit Bestaetigungs-Rueckfrage (z.B. zweite
+        # Kopie eines Termins loeschen, #1769 D4)
+        confirmations: list[CommandResult] = []
 
         for raw_line, parsed_cmd in parsed_lines:
             try:
@@ -175,10 +179,33 @@ class SubCommandMixin(BridgeHandlerBase):
                 failures.append((raw_line, type(exc).__name__))
                 continue
 
-            if result.success:
+            if result.pending_confirmation and result.pending_data:
+                confirmations.append(result)
+            elif result.success:
                 successes.append(result.text or raw_line)
             else:
                 failures.append((raw_line, result.text or "unbekannter Fehler"))
+
+        # #1775 (1b): GENAU EINE Rueckfrage -> als PendingConfirmation
+        # registrieren (wie der LLM-Einzelbefehl), die Antwort endet mit ihr.
+        # Mehrere -> keine registrieren, nur die Texte wie bisher. Bewusst
+        # keine PendingInitiative/proposed_command aus Multi-Line.
+        question = ""
+        if len(confirmations) == 1:
+            pending = confirmations[0]
+            data = dict(pending.pending_data or {})
+            action_type = data.pop("action_type", None) or pending.command
+            self._pending.set(
+                msg.sender,
+                PendingAction(
+                    action_type=action_type,
+                    description=pending.text or "",
+                    data=data,
+                ),
+            )
+            question = pending.text or ""
+        else:
+            successes.extend(c.text or "" for c in confirmations)
 
         # Sammel-Antwort an den User. Knapp halten: erst Bilanz, dann
         # die Kurz-Texte der Einzel-Ergebnisse.
@@ -193,6 +220,8 @@ class SubCommandMixin(BridgeHandlerBase):
         if failures:
             fail_lines = "\n".join(f"  - {line}: {reason}" for line, reason in failures)
             body += f"\n\nFehler:\n{fail_lines}"
+        if question:
+            body += f"\n\n{question}"
 
         try:
             await self._channel.send_text(msg.room_id, body)
