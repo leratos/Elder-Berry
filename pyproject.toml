@@ -13,22 +13,22 @@ dependencies = [
     "httpx>=0.29.0",
     "python-dotenv>=1.2.4",
     "PyYAML>=6.0.3",
-    "cryptography>=50.0.2",
+    "cryptography>=51.0.1",
     "anthropic>=2.11.0",
     "tzdata>=2026.6",
     # 0.136.3 ausgeschlossen: MAL-2026-4750 -- diese Version fuegte den
     # undokumentierten Typosquat-Dep ``fastar>=0.9.0`` in die ``[standard]``-
     # Extras-Liste ein. Lockfile pinnt schon auf 0.136.1, der CI-Audit
     # (`pip install -e .` ohne Lock) wuerde sonst aber 0.136.3 ziehen.
-    "fastapi!=0.136.3,>=0.165.0",
+    "fastapi!=0.136.3,>=0.165.1",
     # opentelemetry-api ist seit FastAPI 0.165 eine Pflicht-Abhaengigkeit
     # (native Telemetrie, ohne Obergrenze). 1.46.0 aendert die Signatur von
     # _logs.get_logger(); FastAPI 0.165.0/0.165.1 rufen sie mit den alten
     # Argumenten auf -> TypeError in JEDEM Request (elder-berry#1713).
     # Obergrenze entfernen, sobald FastAPI das Zusammenspiel behebt.
     "opentelemetry-api<1.46",
-    "uvicorn[standard]>=0.54.0",
-    "bcrypt>=5.0.0",    # Phase 58: Dashboard-Login (PW-Hash, Tower + CI)
+    "uvicorn[standard]>=0.55.0",
+    "bcrypt>=5.1.0",    # Phase 58: Dashboard-Login (PW-Hash, Tower + CI)
     "keyring>=25.7.0",  # Phase 65 (M-1): Fernet-Masterkey im OS-Keyring
                       # (Windows DPAPI / macOS Keychain / Linux Secret Service).
                       # Fallback auf Plaintext-Datei wenn kein Backend da.
