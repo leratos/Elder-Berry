@@ -76,9 +76,8 @@ def main(
         if not value:
             print(f"{args.provider}: kein Schluessel gesetzt.")
             return EXIT_INPUT
-        print(
-            f"{args.provider}: gesetzt ({len(value)} Zeichen, endet auf ...{value[-4:]})."
-        )
+        # Bewusst keine Zeichen und keine Laenge des Schluessels (CodeQL).
+        print(f"{args.provider}: gesetzt.")
         return EXIT_OK
     if args.delete:
         if store.has(name):

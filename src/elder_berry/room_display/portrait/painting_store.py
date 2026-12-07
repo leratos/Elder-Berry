@@ -100,15 +100,18 @@ class PaintingStore:
         target = self._target(scene_id, _EXTENSIONS.get(media_type, "png"))
         tmp = self._dir / f".{target.name}{_TMP_SUFFIX}"
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            # 0o600: Die Gemaelde zeigen Gaeste -- nur der Dienst-Benutzer liest.
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            written = False
             try:
                 with os.fdopen(fd, "wb") as handle:
                     handle.write(data)
                     handle.flush()
                     os.fsync(handle.fileno())
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
+                written = True
+            finally:
+                if not written:  # auch bei Abbruch keine halbe Datei liegen lassen
+                    tmp.unlink(missing_ok=True)
             os.replace(tmp, target)
             self._fsync_dir()
         except OSError as exc:

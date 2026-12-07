@@ -37,9 +37,13 @@ from elder_berry.llm.image_generator import (
     ImageStatus,
 )
 from elder_berry.room_display.portrait.painting_store import PaintingStore
-from elder_berry.room_display.portrait.photo_pipeline import PhotoPipeline
+from elder_berry.room_display.portrait.photo_pipeline import PhotoPipeline, PhotoResult
 from elder_berry.room_display.portrait.portrait_state_machine import FallbackReason
-from elder_berry.room_display.portrait.scene_catalog import SceneCatalog, compose_prompt
+from elder_berry.room_display.portrait.scene_catalog import (
+    Scene,
+    SceneCatalog,
+    compose_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +217,6 @@ class PortraitWorker:
             self._stop.wait(self._delay)
         capture_start = self._clock()
         photo = None
-        request: ImageRequest | None = None
         result: ImageResult | None = None
         try:
             try:
@@ -234,16 +237,28 @@ class PortraitWorker:
                 self._fail(cycle, FallbackReason.NO_FACE)
                 return
             scene = self._catalog.next_scene()
-            request = ImageRequest(compose_prompt(scene), (photo.jpeg,))
-            photo.release()  # nur noch die Anfrage haelt das JPEG
-            self._emit(WorkerEvent(WorkerEventKind.CAPTURED, cycle, scene_id=scene.id))
-            result = generator.generate(request)
+            result = self._request_painting(cycle, generator, scene, photo)
         finally:
             if photo is not None:
-                photo.release()
-            request = None  # Gaestefoto freigeben, egal wie der Zyklus endet
+                photo.release()  # Gaestefoto freigeben, egal wie der Zyklus endet
         if result is not None:
             self._finish(cycle, scene.id, result)
+
+    def _request_painting(
+        self,
+        cycle: int,
+        generator: ImageGenerator,
+        scene: Scene,
+        photo: PhotoResult,
+    ) -> ImageResult:
+        """Genau eine Anfrage. Die ``ImageRequest`` mit dem Gaestefoto lebt nur
+        in dieser Methode und ist mit ihrer Rueckkehr freigegeben (§4.7)."""
+        if photo.jpeg is None:  # vom Aufrufer geprueft; hier fuer den Typ
+            raise ValueError("Aufnahme ohne JPEG")
+        request = ImageRequest(compose_prompt(scene), (photo.jpeg,))
+        photo.release()  # waehrend der Anfrage haelt nur noch sie das JPEG
+        self._emit(WorkerEvent(WorkerEventKind.CAPTURED, cycle, scene_id=scene.id))
+        return generator.generate(request)
 
     def _finish(self, cycle: int, scene_id: str, result: ImageResult) -> None:
         if self._is_cancelled(cycle):

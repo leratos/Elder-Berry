@@ -80,3 +80,50 @@ def test_write_error_returns_none_and_removes_tmp(tmp_path, monkeypatch, caplog)
 
 def test_empty_data_not_saved(tmp_path):
     assert _store(tmp_path).save(b"", "s1") is None
+
+
+def test_file_is_private_to_service_user(tmp_path):
+    """Gemaelde zeigen Gaeste: 0o600 statt weltlesbar (CodeQL, #438)."""
+    import os
+    import stat
+
+    import pytest
+
+    if os.name != "posix":
+        pytest.skip("Dateirechte nur unter POSIX pruefbar")
+    store = _store(tmp_path)
+    store.prepare()
+    path = store.save(b"png", "s1")
+    assert path is not None
+    assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+
+
+def test_fsync_error_removes_tmp(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    store.prepare()
+
+    def boom(_fd):
+        raise OSError("fsync")
+
+    monkeypatch.setattr(
+        "elder_berry.room_display.portrait.painting_store.os.fsync", boom
+    )
+    assert store.save(b"x", "s1") is None
+    assert list(store.directory.iterdir()) == []
+
+
+def test_interrupt_during_write_removes_tmp_and_propagates(tmp_path, monkeypatch):
+    import pytest
+
+    store = _store(tmp_path)
+    store.prepare()
+
+    def interrupt(_fd):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        "elder_berry.room_display.portrait.painting_store.os.fsync", interrupt
+    )
+    with pytest.raises(KeyboardInterrupt):
+        store.save(b"x", "s1")
+    assert list(store.directory.iterdir()) == []

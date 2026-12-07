@@ -25,7 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from elder_berry.llm.image_generator import ImageGenerator
-from elder_berry.room_display.portrait.house_animation import DEFAULT_ASSETS_DIR
+from elder_berry.room_display.portrait.landhaus_assets import (
+    LANDHAUS_ASSETS_DIR as DEFAULT_ASSETS_DIR,
+)
 from elder_berry.room_display.portrait.scene_catalog import SceneCatalog
 from elder_berry.room_display.portrait_config import PortraitConfig
 

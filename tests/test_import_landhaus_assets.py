@@ -65,9 +65,11 @@ def test_imports_crops_and_manifest(tmp_path, monkeypatch):
     _expect(monkeypatch, path)
     out = tmp_path / "out"
     manifest = tool.import_assets(path, out)
-    g1 = Image.open(out / "g1.png")
-    assert g1.size == (20, 20) and g1.getpixel((0, 0)) == (200, 0, 0)
-    assert Image.open(out / "n1.png").mode == "RGBA"
+    with Image.open(out / "g1.png") as g1:
+        assert g1.size == (20, 20) and g1.getpixel((0, 0)) == (200, 0, 0)
+    with Image.open(out / "n1.png") as n1:
+        n1_mode = n1.mode
+    assert n1_mode == "RGBA"
     assert (out / "schockbild.jpg").read_bytes() == b"jpg-schock"
     assert json.loads((out / "manifest.json").read_text())["layers"]["G1"]["box"] == [
         10,

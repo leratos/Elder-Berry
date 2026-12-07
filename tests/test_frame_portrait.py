@@ -116,3 +116,26 @@ def test_open_store_refuses_keyring_encrypted_file(tmp_path: Path):
 def test_open_store_fresh_directory_ok(tmp_path: Path):
     store = open_frame_secret_store(tmp_path / "neu")
     assert store.key_path == tmp_path / "neu" / "secret.key"
+
+
+def test_frame_portrait_and_key_cli_import_without_pygame():
+    """Windows-CI ohne [frame]-Extras: Schluessel-CLI und Anbieter-Bau
+    duerfen pygame nicht laden (#438)."""
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    code = (
+        "import sys; sys.modules['pygame'] = None; "
+        "import elder_berry.room_display.frame_portrait as fp; "
+        "import elder_berry.room_display.portrait.demo_image_generator; "
+        "import importlib.util as u; "
+        f"spec = u.spec_from_file_location('k', r'{root / 'scripts' / 'set_frame_api_key.py'}'); "
+        "m = u.module_from_spec(spec); spec.loader.exec_module(m); "
+        "print(fp.DEMO_PORTRAIT.name)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "demo_portraet.jpg"

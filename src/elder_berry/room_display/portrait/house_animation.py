@@ -24,13 +24,15 @@ from pathlib import Path
 
 import pygame
 
+from elder_berry.room_display.portrait.landhaus_assets import LANDHAUS_ASSETS_DIR
+
 from elder_berry.room_display.portrait.house_timeline import (
     FALLBACK_S,
     REVEAL_S,
     THRESHOLD_S,
 )
 
-DEFAULT_ASSETS_DIR = Path(__file__).resolve().parent / "assets" / "landhaus"
+DEFAULT_ASSETS_DIR = LANDHAUS_ASSETS_DIR
 SIZE = (1280, 720)
 REQUIRED_LAYERS = ("F1", "G1", "G2", "G3", "N1", "T1", "T2", "T3")
 
