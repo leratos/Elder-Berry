@@ -45,6 +45,66 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# #1769 F15: Duplikate und Ueberschneidungen
+#: Dauer, mit der create_event einen Termin mit Uhrzeit anlegt (CalDAV und
+#: Google: duration_minutes=60).
+_CREATE_DURATION = timedelta(minutes=60)
+#: D4/#1775 (2): Zweite Loeschung mit gleichem Schluessel in diesem Fenster
+#: fuehrt zur Rueckfrage statt zum Loeschen.
+_DUPLICATE_DELETE_WINDOW = timedelta(seconds=120)
+#: Obergrenze fuer die gemerkten Termine (event_id -> CalendarEvent).
+_KNOWN_EVENTS_MAX = 500
+#: Obergrenze der Konflikt-Abfrage (Google: max. 250 je Seite).
+_CONFLICT_QUERY_MAX = 250
+#: Hoechstens so viele Ueberschneidungen namentlich nennen.
+_MAX_OVERLAP_NAMES = 3
+
+
+def _norm_title(title: str) -> str:
+    """Titel fuer den Duplikatvergleich: getrimmt, Leerraum, ohne Gross/klein."""
+    return " ".join(title.split()).casefold()
+
+
+def _local_naive(dt: datetime) -> datetime:
+    """Zeitpunkt als naive Berliner Ortszeit (wie der Anlege-Pfad rechnet)."""
+    if dt.tzinfo is None:
+        return dt
+    return dt.astimezone(BERLIN).replace(tzinfo=None)
+
+
+def _event_key(event: CalendarEvent) -> tuple[str, str]:
+    """Duplikat-Schluessel: Titel normalisiert plus Start (bzw. Tag)."""
+    start = _local_naive(event.start)
+    if event.all_day:
+        return (_norm_title(event.summary), start.date().isoformat())
+    return (_norm_title(event.summary), start.isoformat(timespec="minutes"))
+
+
+def _event_when(event: CalendarEvent, today: date) -> str:
+    """'am Mo 07.12. um 14:00' bzw. 'am Mo 07.12. ganztägig'."""
+    start = _local_naive(event.start)
+    label = day_range(start.date(), today).label
+    if event.all_day:
+        return f"{label} ganztägig"
+    return f"{label} um {start.strftime('%H:%M')}"
+
+
+def _overlap_hint(overlaps: list[CalendarEvent]) -> str:
+    """D1: 'Achtung: überschneidet sich mit 'X' 14:00-15:00.' (max. drei)."""
+    if not overlaps:
+        return ""
+    names = [
+        f"'{e.summary}' {_local_naive(e.start).strftime('%H:%M')}"
+        f"-{_local_naive(e.end).strftime('%H:%M')}"
+        for e in overlaps[:_MAX_OVERLAP_NAMES]
+    ]
+    text = "Achtung: überschneidet sich mit " + ", ".join(names)
+    rest = len(overlaps) - _MAX_OVERLAP_NAMES
+    if rest > 0:
+        text += f" und {rest} weitere"
+    return text + "."
+
+
 # ------------------------------------------------------------------
 # Patterns
 # ------------------------------------------------------------------
@@ -337,6 +397,11 @@ class CalendarCommandHandler(CommandHandler):
         self._contact_store = contact_store
         self._default_user_id = default_user_id
         self._last_events: list[CalendarEvent] = []
+        # #1769 D4: zuletzt gesehene Termine (Liste, Suche, Anlegen,
+        # Tagesabfrage) fuer den Duplikat-Schluessel beim Loeschen per ID,
+        # und die Schluessel der zuletzt geloeschten Termine.
+        self._known_events: dict[str, CalendarEvent] = {}
+        self._recent_deletions: dict[tuple[str, str], datetime] = {}
 
     # -- CommandHandler interface ------------------------------------
 
@@ -480,6 +545,7 @@ class CalendarCommandHandler(CommandHandler):
 
             # Letzte Events speichern (für "lösche alle/den 2.")
             self._last_events = events
+            self._remember(events)
 
             text = f"{label}:\n{self._calendar.format_events(events)}"
             if birthdays:
@@ -610,6 +676,8 @@ class CalendarCommandHandler(CommandHandler):
         time_str: str | None,
         recurrence_str: str | None,
         in_past: bool = False,
+        duplicate: bool = False,
+        overlap_hint: str = "",
     ) -> CommandResult:
         """#1689 E8: Rueckfrage statt sofortigem Anlegen (PendingInitiative).
 
@@ -623,15 +691,108 @@ class CalendarCommandHandler(CommandHandler):
         recurrence = f" ({recurrence_str})" if recurrence_str else ""
         label = day_range(day, today).label
         past = " (liegt in der Vergangenheit)" if in_past else ""
+        skip_text: str | None = None
+        if duplicate:
+            # #1769 D1: Duplikat -> Rueckfrage; D2: in LLM-/Multi-Line-/
+            # Sequenz-/Ketten-Pfaden NICHT anlegen (deferred_skip_text).
+            text = (
+                f"'{title}' {label} {when}{recurrence}{past} gibt es schon. "
+                "Trotzdem nochmal eintragen?"
+            )
+            skip_text = (
+                f"'{title}' {label} {when} gibt es schon, nicht erneut eingetragen."
+            )
+        else:
+            text = f"Soll ich '{title}' {label} {when}{recurrence}{past} eintragen?"
+        if overlap_hint:
+            text += f" {overlap_hint}"
         return CommandResult(
             command="termin_create",
             success=True,
-            text=f"Soll ich '{title}' {label} {when}{recurrence}{past} eintragen?",
+            text=text,
             proposed_command=termin_create_explicit_command(
                 title, day, time_str, recurrence_str
             ),
             action_deferred=True,
+            deferred_skip_text=skip_text,
         )
+
+    def _remember(self, events: list[CalendarEvent]) -> None:
+        """#1769 D4: Termine mit ID fuer den Duplikat-Schluessel merken."""
+        for event in events:
+            if not event.event_id:
+                continue
+            self._known_events.pop(event.event_id, None)
+            self._known_events[event.event_id] = event
+        while len(self._known_events) > _KNOWN_EVENTS_MAX:
+            self._known_events.pop(next(iter(self._known_events)))
+
+    def _forget(self, event_id: str) -> None:
+        """Geloeschten Termin aus Cache und Merkliste entfernen (#1756 D3)."""
+        self._last_events = [e for e in self._last_events if e.event_id != event_id]
+        self._known_events.pop(event_id, None)
+
+    def _day_conflicts(
+        self,
+        title: str,
+        day: date,
+        start: datetime,
+        all_day: bool,
+        today: date,
+    ) -> tuple[CalendarEvent | None, list[CalendarEvent]]:
+        """#1769 D1: Duplikat und Ueberschneidungen am Tag des neuen Termins.
+
+        Duplikat: gleicher Titel (normalisiert), gleiche Art, gleicher Start
+        bzw. Tag. Ueberschneidung: vorhandener Termin MIT Uhrzeit, der das
+        Intervall des neuen Termins (Standarddauer) ueberlappt; Ganztags-
+        termine zaehlen auf beiden Seiten nicht. D3: Jeder Fehler der
+        Pruefung -> WARNING, angelegt wird trotzdem.
+        """
+        assert self._calendar is not None  # caller filtered
+        try:
+            # PR #440 Review: Abfrage = Kandidaten-Intervall, nicht der ganze
+            # Tag. Mit Uhrzeit [Start, Start + Dauer) -- reicht ueber
+            # Mitternacht und enthaelt Duplikat (gleicher Start) und alle
+            # Ueberschneidungen; fremde Termine des Tages koennen das Limit
+            # nicht ausschoepfen. Ganztaegig: der Tag (nur Duplikate).
+            if all_day:
+                rng = day_range(day, today)
+                q_start, q_end = rng.start, rng.end
+            else:
+                q_start = start.replace(tzinfo=BERLIN)
+                q_end = q_start + _CREATE_DURATION
+            existing = list(
+                self._calendar.get_events_range(
+                    q_start, q_end, max_results=_CONFLICT_QUERY_MAX
+                )
+            )
+            self._remember(existing)
+            norm = _norm_title(title)
+            new_end = start + _CREATE_DURATION
+            duplicate: CalendarEvent | None = None
+            overlaps: list[CalendarEvent] = []
+            for event in existing:
+                if (
+                    duplicate is None
+                    and _norm_title(event.summary) == norm
+                    and bool(event.all_day) == all_day
+                ):
+                    ev_start = _local_naive(event.start)
+                    same = ev_start.date() == day if all_day else ev_start == start
+                    if same:
+                        duplicate = event
+                        continue
+                if all_day or event.all_day:
+                    continue
+                if (
+                    _local_naive(event.start) < new_end
+                    and _local_naive(event.end) > start
+                ):
+                    overlaps.append(event)
+            return duplicate, overlaps
+        except Exception as e:  # noqa: BLE001 -- D3: Hilfe, kein Blocker
+            logger.warning("Duplikatpruefung fehlgeschlagen, lege trotzdem an: %s", e)
+            return None, []
 
     def _cmd_termin_create(self, raw_text: str) -> CommandResult:
         """Neuen Termin erstellen."""
@@ -700,11 +861,27 @@ class CalendarCommandHandler(CommandHandler):
         # ebenso ein Zeitpunkt in der Vergangenheit (#1735 D4). Die
         # eindeutige Form "termin eintragen:" legt immer an (keine Schleife).
         explicit = bool(_TERMIN_EXPLICIT_PREFIX.match(raw_text.strip()))
+
+        # #1769 D1: Duplikat -> Rueckfrage, Ueberschneidung -> Hinweis. Die
+        # eindeutige Form prueft NICHT erneut auf Duplikate (keine Schleife).
+        found, overlaps = self._day_conflicts(title, day, start, all_day, today)
+        duplicate = None if explicit else found
+        hint = _overlap_hint(overlaps)
+
         if not explicit and (
-            all_day or in_past or _title_starts_with_preposition(title)
+            duplicate is not None
+            or all_day
+            or in_past
+            or _title_starts_with_preposition(title)
         ):
             return self._termin_create_proposal(
-                title, day, time_str, recurrence_str, in_past=in_past
+                title,
+                day,
+                time_str,
+                recurrence_str,
+                in_past=in_past,
+                duplicate=duplicate is not None,
+                overlap_hint=hint,
             )
 
         recurrence = _parse_recurrence(recurrence_str) if recurrence_str else None
@@ -722,6 +899,9 @@ class CalendarCommandHandler(CommandHandler):
             text = f"Termin erstellt {label}: {event.format_short()}"
             if recurrence:
                 text += f" (wiederholt: {recurrence_str})"
+            if hint:
+                text += f"\n{hint}"
+            self._remember([event])
             return CommandResult(
                 command="termin_create",
                 success=True,
@@ -779,6 +959,7 @@ class CalendarCommandHandler(CommandHandler):
                 )
 
             self._last_events = events
+            self._remember(events)
 
             text = f"Suche '{query}' ({len(events)} Treffer):\n"
             text += self._calendar.format_events(events)
@@ -822,6 +1003,7 @@ class CalendarCommandHandler(CommandHandler):
             )
 
         self._last_events = events
+        self._remember(events)
         if query:
             if not events:
                 # D8: Websuche bleibt per "google" erreichbar (#1644 T-E5)
@@ -926,7 +1108,7 @@ class CalendarCommandHandler(CommandHandler):
             None,
         )
         if cached is not None:
-            return self._delete_event_by_id(cached.event_id, cached.summary)
+            return self._delete_single(cached)
 
         # (b) Titel-Suche in den letzten Events (inkl. "Mehrere Treffer")
         if self._last_events:
@@ -934,8 +1116,13 @@ class CalendarCommandHandler(CommandHandler):
             if by_title.success or by_title.kind != RESULT_KIND_NOT_FOUND:
                 return by_title
 
-        # (c) kein Titel-Treffer, Ziel sieht aus wie eine Event-ID
+        # (c) kein Titel-Treffer, Ziel sieht aus wie eine Event-ID. Kennt
+        # der Handler den Termin (Anlegen/Tagesabfrage), gilt die Duplikat-
+        # Sperre auch hier (#1769 D4).
         if _looks_like_event_id(id_target):
+            known = self._known_events.get(id_target)
+            if known is not None:
+                return self._delete_single(known)
             return self._delete_event_by_id(id_target)
 
         # (d) nichts gefunden -- erwartbar, kein Alarm (#1756 D2)
@@ -1035,36 +1222,93 @@ class CalendarCommandHandler(CommandHandler):
                 text=f"Termin '{event.summary}' hat keine ID.",
             )
 
-        try:
-            self._calendar.delete_event(event.event_id)
-            self._last_events.pop(index - 1)
+        return self._delete_single(event)
+
+    def _delete_single(self, event: CalendarEvent) -> CommandResult:
+        """Loescht genau einen bekannten Termin, mit Duplikat-Sperre.
+
+        #1769 D4 / #1775 (2): Wurde ein Termin mit gleichem Schluessel
+        (Titel normalisiert, Start bzw. Tag) in den letzten 120 s schon
+        geloescht, wird NICHT geloescht, sondern per PendingConfirmation
+        nachgefragt. Ohne Backend-Abfrage: gilt auch bei drei Kopien.
+        Unabhaengig vom Pfad (direkt, LLM, Multi-Line, Sequenz, Kette).
+        """
+        assert self._calendar is not None  # caller filtered
+        now = self._clock()
+        self._recent_deletions = {
+            k: t
+            for k, t in self._recent_deletions.items()
+            if now - t <= _DUPLICATE_DELETE_WINDOW
+        }
+        key = _event_key(event)
+        if key in self._recent_deletions:
+            today = now.astimezone(BERLIN).date()
             return CommandResult(
                 command="termin_delete",
                 success=True,
-                text=f"Termin gelöscht: {event.summary}",
+                text=f"'{event.summary}' {_event_when(event, today)} gab es doppelt, "
+                "eine Kopie habe ich gelöscht. Soll ich die zweite auch löschen?",
+                pending_confirmation=True,
+                pending_data={
+                    "action_type": "delete_event_duplicate",
+                    "event_id": event.event_id,
+                    "summary": event.summary,
+                },
             )
+        try:
+            self._calendar.delete_event(event.event_id)
         except Exception as e:
             return CommandResult(
                 command="termin_delete",
                 success=False,
                 text=user_friendly_error(e, "Termin löschen"),
             )
+        self._recent_deletions[key] = now
+        self._forget(event.event_id)
+        return CommandResult(
+            command="termin_delete",
+            success=True,
+            text=f"Termin gelöscht: {event.summary}",
+        )
 
-    def _delete_event_by_id(
-        self, event_id: str, summary: str | None = None
+    def execute_delete_event_confirmed(
+        self, event_id: str, summary: str = ""
     ) -> CommandResult:
-        """Löscht einen Termin direkt per Event-ID (Google-ID bzw. CalDAV-UID)."""
+        """#1769 D4: Bestaetigte Loeschung der zweiten Kopie (ConfirmationActions).
+
+        Laeuft bewusst NICHT durch die Duplikat-Sperre -- nur diese
+        Bestaetigung hebt sie auf, es gibt keine tippbare Umgehungsform.
+        """
+        if not self._calendar:
+            return self.not_configured("termin_delete", "Kalender", setup_step=4)
+        known = self._known_events.get(event_id)
+        try:
+            self._calendar.delete_event(event_id)
+        except Exception as e:
+            return CommandResult(
+                command="termin_delete",
+                success=False,
+                text=user_friendly_error(e, "Termin löschen"),
+            )
+        if known is not None:
+            self._recent_deletions[_event_key(known)] = self._clock()
+        self._forget(event_id)
+        return CommandResult(
+            command="termin_delete",
+            success=True,
+            text=f"Termin gelöscht: {summary or event_id}",
+        )
+
+    def _delete_event_by_id(self, event_id: str) -> CommandResult:
+        """Löscht einen unbekannten Termin direkt per Event-ID (Google/CalDAV-UID)."""
         assert self._calendar is not None  # caller filtered
         try:
             self._calendar.delete_event(event_id)
-            # Aus Cache entfernen
-            self._last_events = [e for e in self._last_events if e.event_id != event_id]
+            self._forget(event_id)
             return CommandResult(
                 command="termin_delete",
                 success=True,
-                text=f"Termin gelöscht: {summary}"
-                if summary
-                else f"Termin gelöscht (ID: {event_id}).",
+                text=f"Termin gelöscht (ID: {event_id}).",
             )
         except Exception as e:
             return CommandResult(
@@ -1107,23 +1351,7 @@ class CalendarCommandHandler(CommandHandler):
                 kind=RESULT_KIND_NEEDS_INPUT,
             )
 
-        event = matches[0]
-        try:
-            self._calendar.delete_event(event.event_id)
-            self._last_events = [
-                e for e in self._last_events if e.event_id != event.event_id
-            ]
-            return CommandResult(
-                command="termin_delete",
-                success=True,
-                text=f"Termin gelöscht: {event.summary}",
-            )
-        except Exception as e:
-            return CommandResult(
-                command="termin_delete",
-                success=False,
-                text=user_friendly_error(e, "Termin löschen"),
-            )
+        return self._delete_single(matches[0])
 
     @staticmethod
     def _parse_index(text: str) -> int | None:
