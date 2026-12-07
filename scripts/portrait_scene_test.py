@@ -21,6 +21,10 @@ Verwendung (Beispiele)::
     python scripts/portrait_scene_test.py fotos/zwei.jpg --scene s3_crypt \
         --quality medium --no-zdr
 
+    # Probelauf direkte OpenAI Image API (#1767): Parameter aus scenes.yaml
+    # generation.openai_direct, eigener OpenAI-Schluessel, gleiche CSV
+    python scripts/portrait_scene_test.py fotos/testfoto.jpg --provider openai --runs 2
+
 Ausgabe: ``results.csv`` und die Ergebnisbilder in einem neuen
 Temp-Verzeichnis, dessen Pfad am Ende ausgegeben wird. Die CSV enthaelt kein
 ``flagged_input`` und keinen Schluessel.
@@ -52,6 +56,9 @@ from elder_berry.llm.image_generator import (  # noqa: E402
     ImageGenerator,
     ImageRequest,
     ImageResult,
+)
+from elder_berry.llm.openai_image_generator import (  # noqa: E402
+    OpenAIImageGenerator,
 )
 from elder_berry.llm.openrouter_image_generator import (  # noqa: E402
     OpenRouterImageGenerator,
@@ -85,6 +92,8 @@ CSV_FIELDS = (
 
 #: (api_key, model, quality, provider_options) -> ImageGenerator
 GeneratorFactory = Callable[[str, str, str, dict[str, object]], ImageGenerator]
+#: (api_key, model, quality, size) -> ImageGenerator (direkte OpenAI Image API)
+OpenAIFactory = Callable[[str, str, str, str], ImageGenerator]
 
 
 @dataclass(frozen=True)
@@ -137,6 +146,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--provider",
+        choices=["openrouter", "openai"],
+        default="openrouter",
+        help=(
+            "Bildanbieter: openrouter (Default) oder openai (direkte Image API, "
+            "Parameter aus generation.openai_direct, #1767)"
+        ),
+    )
+    parser.add_argument(
         "--scenes-file",
         type=Path,
         default=None,
@@ -156,6 +174,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs muss >= 1 sein")
+    if args.provider == "openai" and (args.check_zdr or args.no_zdr):
+        parser.error("--check-zdr/--no-zdr gelten nur fuer --provider openrouter")
     return args
 
 
@@ -179,6 +199,12 @@ def default_generator_factory(
     return OpenRouterImageGenerator(
         api_key, model=model, quality=quality, provider_options=provider
     )
+
+
+def default_openai_factory(
+    api_key: str, model: str, quality: str, size: str
+) -> ImageGenerator:
+    return OpenAIImageGenerator(api_key, model=model, quality=quality, size=size)
 
 
 def _write_new(out_dir: Path, filename: str, data: bytes) -> str:
@@ -281,6 +307,7 @@ def main(
     *,
     read_key: Callable[[str], str] = getpass.getpass,
     generator_factory: GeneratorFactory = default_generator_factory,
+    openai_factory: OpenAIFactory = default_openai_factory,
     image_loader: Callable[[Path], bytes] = prepare_image,
 ) -> int:
     args = parse_args(argv)
@@ -323,20 +350,35 @@ def main(
         provider = {}
     else:
         provider = dict(catalog.generation.provider_options)
-    quality = args.quality or catalog.generation.quality
     runs = 1 if args.check_zdr else args.runs
+    direct = catalog.generation.openai_direct
+    if args.provider == "openai":
+        if direct is None:
+            print(
+                "Fehler: generation.openai_direct fehlt in der Szenendatei.",
+                file=sys.stderr,
+            )
+            return 2
+        model, quality, provider = direct.model, args.quality or direct.quality, {}
+    else:
+        model = catalog.generation.model
+        quality = args.quality or catalog.generation.quality
 
-    api_key = read_key("OpenRouter-Schluessel (Eingabe verdeckt): ").strip()
+    label = "OpenAI" if args.provider == "openai" else "OpenRouter"
+    api_key = read_key(f"{label}-Schluessel (Eingabe verdeckt): ").strip()
     if not api_key:
         print("Fehler: kein Schluessel eingegeben.", file=sys.stderr)
         return 2
-    generator = generator_factory(api_key, catalog.generation.model, quality, provider)
+    if args.provider == "openai" and direct is not None:
+        generator = openai_factory(api_key, model, quality, direct.size)
+    else:
+        generator = generator_factory(api_key, model, quality, provider)
     del api_key
 
     out_dir = args.out_dir or Path(tempfile.mkdtemp(prefix="portrait_scene_test_"))
     out_dir.mkdir(parents=True, exist_ok=True)
     print(
-        f"Modell {catalog.generation.model}, Qualitaet {quality}, "
+        f"Anbieter {label}, Modell {model}, Qualitaet {quality}, "
         f"provider={provider or '-'}, Laeufe={len(images) * len(scene_ids) * runs}"
     )
     try:

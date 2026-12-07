@@ -196,6 +196,36 @@ class TestLoad:
             SceneCatalog([], GenerationSettings(model="m", quality="low"))
 
 
+class TestOpenAIDirect:
+    """Phase 111 E5: Parameter fuer die direkte OpenAI Image API (#1767)."""
+
+    def test_packaged_file_has_openai_direct(self):
+        direct = SceneCatalog.load().generation.openai_direct
+        assert direct is not None
+        assert (direct.model, direct.quality, direct.size) == (
+            "gpt-image-2.6-flare",
+            "low",
+            "1536x864",
+        )
+
+    def test_optional(self, tmp_path):
+        assert SceneCatalog.load(_write(tmp_path, VALID_YAML)).generation.openai_direct is None
+
+    @pytest.mark.parametrize(
+        ("block", "match"),
+        [
+            ("  openai_direct: 3\n", "kein Mapping"),
+            ("  openai_direct:\n    quality: low\n    size: 1536x864\n", "model fehlt"),
+            ("  openai_direct:\n    model: m\n    quality: top\n    size: 1536x864\n", "quality"),
+            ("  openai_direct:\n    model: m\n    quality: low\n    size: gross\n", "size"),
+        ],
+    )
+    def test_invalid(self, tmp_path, block, match):
+        text = VALID_YAML.replace("scenes:", block + "scenes:", 1)
+        with pytest.raises(SceneCatalogError, match=match):
+            SceneCatalog.load(_write(tmp_path, text))
+
+
 def test_room_display_packages_import_nothing_heavy():
     """room_display/__init__ und portrait/__init__ laden kein pygame/httpx/LLM."""
     code = (

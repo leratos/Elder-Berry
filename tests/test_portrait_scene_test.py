@@ -349,3 +349,63 @@ class TestPrepareImage:
         with image_mod.open(io.BytesIO(data)) as result:
             assert result.format == "JPEG"
             assert result.size == (683, 1024)  # hochkant nach EXIF, lange Kante 1024
+
+
+# ---------------------------------------------------------------------------
+# Phase 111 E5: --provider openai (Probelauf direkte OpenAI Image API, #1767)
+# ---------------------------------------------------------------------------
+
+
+class TestProviderOpenAI:
+    def _run(self, tmp_path, *args):
+        harness = Harness(tmp_path)
+        calls = []
+
+        def openai_factory(api_key, model, quality, size):
+            calls.append((api_key, model, quality, size))
+            return harness.generator
+
+        argv = [*map(str, args), "--out-dir", str(harness.out)]
+        code = cli.main(
+            argv,
+            read_key=harness.read_key,
+            generator_factory=harness.factory,
+            openai_factory=openai_factory,
+            image_loader=lambda path: b"\xff\xd8JPEG-" + path.name.encode(),
+        )
+        return code, harness, calls
+
+    def test_uses_openai_direct_settings_and_own_prompt(self, tmp_path):
+        harness = Harness(tmp_path)
+        code, harness, calls = self._run(
+            tmp_path,
+            harness.images[0],
+            "--provider",
+            "openai",
+            "--scene",
+            "s1_moonlit_parlour",
+        )
+        assert code == 0
+        assert calls == [(SECRET, "gpt-image-2.6-flare", "low", "1536x864")]
+        assert harness.factory_calls == []  # kein OpenRouter
+        assert harness.prompts == ["OpenAI-Schluessel (Eingabe verdeckt): "]
+        assert len(harness.rows()) == 1
+
+    def test_quality_override(self, tmp_path):
+        harness = Harness(tmp_path)
+        _code, _h, calls = self._run(
+            tmp_path,
+            harness.images[0],
+            "--provider",
+            "openai",
+            "--scene",
+            "s1_moonlit_parlour",
+            "--quality",
+            "medium",
+        )
+        assert calls[0][2] == "medium"
+
+    @pytest.mark.parametrize("flag", ["--no-zdr", "--check-zdr"])
+    def test_zdr_flags_only_for_openrouter(self, flag):
+        with pytest.raises(SystemExit):
+            cli.parse_args(["a.jpg", "--provider", "openai", flag])

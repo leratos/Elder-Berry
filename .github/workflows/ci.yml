@@ -146,7 +146,7 @@ jobs:
         # ignore_missing_imports gedeckt, daher kein avatar-Install-Extra noetig.
         # Phase 111 (Ae8, #1474): room_display/ und NUR die zwei neuen
         # llm/-Dateien (nicht ganz llm/; Bestand ist Folgepunkt nach 111).
-        run: mypy src/elder_berry/core src/elder_berry/tools src/elder_berry/web src/elder_berry/comms src/elder_berry/agent src/elder_berry/robot src/elder_berry/avatar src/elder_berry/room_display src/elder_berry/llm/image_generator.py src/elder_berry/llm/openrouter_image_generator.py
+        run: mypy src/elder_berry/core src/elder_berry/tools src/elder_berry/web src/elder_berry/comms src/elder_berry/agent src/elder_berry/robot src/elder_berry/avatar src/elder_berry/room_display src/elder_berry/llm/image_generator.py src/elder_berry/llm/openrouter_image_generator.py src/elder_berry/llm/openai_image_generator.py
 
   security:
     runs-on: ubuntu-latest

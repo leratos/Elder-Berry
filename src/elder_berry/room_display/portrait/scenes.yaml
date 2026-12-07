@@ -23,6 +23,17 @@ generation:
   # nichts gespeichert wird.
   provider:
     data_collection: deny
+  # Direkte OpenAI Image API (POST /v1/images/edits, gepuffert, ohne
+  # Streaming), Kandidat fuer den Pi-Probelauf (elder-berry#1767). Gleiche
+  # Parameter wie die fuenf Messlaeufe #1764 (fertiges Bild nach 6,6-10,0 s).
+  # Welcher Anbieter laeuft, steht pro Rahmen in frame_config.yaml unter
+  # portrait.provider; es gibt keine automatische Weiterleitung. Die
+  # Datenpolitik dieses Kontos ist eine Konto-Einstellung bei OpenAI, kein
+  # Request-Feld (Party-Checkliste, docs/rahmen_setup.md).
+  openai_direct:
+    model: gpt-image-2.6-flare
+    quality: low
+    size: 1536x864
 
 scenes:
   - id: s1_moonlit_parlour

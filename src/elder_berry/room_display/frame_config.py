@@ -12,8 +12,10 @@ abweichenden Schluessel). Und ein ungueltiger Wert faellt NICHT still auf den
 Default zurueck, sondern bricht mit :class:`FrameConfigError` ab -- eine
 falsche Rotation soll beim Start auffallen, nicht auf dem Display.
 
-In E2 nur die Sektionen ``display`` und ``mode``. Die Generierungs-
-Einstellungen liegen in ``portrait/scenes.yaml`` (#1477 A1).
+Sektionen: ``display``, ``mode``, ``proximity``, ``thermal``, ``camera``,
+``face`` und (E5) ``portrait``. Modell und Qualitaet der Generierung liegen
+in ``portrait/scenes.yaml`` (#1477 A1); welcher Anbieter laeuft, steht pro
+Rahmen unter ``portrait.provider``.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from elder_berry.room_display.camera_config import (
     parse_face,
 )
 from elder_berry.room_display.config_values import FrameConfigError
+from elder_berry.room_display.portrait_config import PortraitConfig, parse_portrait
 from elder_berry.room_display.sensor_config import (
     ProximityConfig,
     ThermalConfig,
@@ -45,6 +48,7 @@ __all__ = [
     "FaceConfig",
     "FrameConfig",
     "FrameConfigError",
+    "PortraitConfig",
     "ProximityConfig",
     "ThermalConfig",
     "apply_overrides",
@@ -55,7 +59,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "frame_config.yaml"
 USER_CONFIG_PATH = Path.home() / ".elder-berry" / "frame_config.yaml"
 
 ALLOWED_ROTATIONS = (0, 90, 180, 270)
-ALLOWED_MODES = ("diagnostic",)
+ALLOWED_MODES = ("diagnostic", "portrait")
 DIAGNOSTIC_VIEWS = ("testbild", "ueberblendung", "naeherung", "kamera")
 
 
@@ -84,6 +88,7 @@ class FrameConfig:
     thermal: ThermalConfig
     camera: CameraConfig
     face: FaceConfig
+    portrait: PortraitConfig
     source: str
 
 
@@ -117,8 +122,13 @@ def apply_overrides(
     fps: int | None = None,
     video_driver: str | None = None,
     view: str | None = None,
+    mode: str | None = None,
 ) -> FrameConfig:
-    """CLI-Overrides anwenden; ``None`` laesst den Wert unveraendert."""
+    """CLI-Overrides anwenden; ``None`` laesst den Wert unveraendert.
+
+    ``view`` (``--frame-view``) schaltet zusaetzlich in den Diagnosemodus,
+    ausser ``mode`` sagt ausdruecklich etwas anderes.
+    """
     display = config.display
     if rotation is not None:
         display = replace(display, rotation=_rotation(rotation, "--frame-rotation"))
@@ -127,9 +137,17 @@ def apply_overrides(
     if video_driver is not None:
         display = replace(display, video_driver=video_driver or None)
     diagnostic = config.diagnostic
+    mode_name = config.mode
     if view is not None:
         diagnostic = replace(diagnostic, view=_view(view, "--frame-view"))
-    return replace(config, display=display, diagnostic=diagnostic)
+        mode_name = "diagnostic"
+    if mode is not None:
+        if mode not in ALLOWED_MODES:
+            raise FrameConfigError(
+                f"--frame-mode muss eins von {list(ALLOWED_MODES)} sein (war: {mode!r})"
+            )
+        mode_name = mode
+    return replace(config, display=display, diagnostic=diagnostic, mode=mode_name)
 
 
 # ----------------------------------------------------------------------
@@ -220,6 +238,7 @@ def _parse(data: Mapping[str, Any], source: str) -> FrameConfig:
         thermal=parse_thermal(data, source),
         camera=parse_camera(data, source),
         face=parse_face(data, source),
+        portrait=parse_portrait(data, source),
         source=source,
     )
 

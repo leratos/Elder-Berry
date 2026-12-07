@@ -1,0 +1,43 @@
+# ============================================================================
+# systemd-Unit fuer den Silvester-Rahmen (Phase 111, Profil "frame", E6).
+# Getrennt vom Stamm: kein RobotServer (Port 8000), kein ELDER_BERRY_ROBOT_TOKEN,
+# kein DISPLAY (kmsdrm direkt), kein Tunnel. Konzept §4.1, Ae12.
+#
+# Vor `systemctl enable` Platzhalter ersetzen (Anleitung docs/rahmen_setup.md):
+#   __DEPLOY_USER__   -> Benutzer des Rahmen-Pi (z.B. "pi")
+#   __DEPLOY_GROUP__  -> dessen Gruppe (oft gleich __DEPLOY_USER__)
+#   __APP_DIR__       -> Repo-Pfad (z.B. /home/pi/elder-berry)
+#
+# Der Bild-API-Schluessel liegt im Rahmen-SecretStore (~/.elder-berry/),
+# gesetzt mit scripts/set_frame_api_key.py -- NICHT hier eintragen.
+# ============================================================================
+[Unit]
+Description=Elder-Berry Rahmen (Silvester-Portrait)
+# Bewusst nur network.target, nicht network-online.target: Das Gemaelde soll
+# auch ohne Netz sofort erscheinen (A1); Netzfehler enden im Rueckfall.
+After=network.target systemd-user-sessions.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=__DEPLOY_USER__
+Group=__DEPLOY_GROUP__
+SupplementaryGroups=video render i2c
+WorkingDirectory=__APP_DIR__
+Environment="PATH=__APP_DIR__/.venv/bin:/usr/local/bin:/usr/bin"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=__APP_DIR__/.venv/bin/python scripts/start_rpi5.py --profile frame --frame-mode portrait
+# Exit 3 = Portrait-Watchdog (haengender Zyklus): Neustart gibt die Kamera frei.
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+
+# Sicherheit
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
