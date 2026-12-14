@@ -195,6 +195,13 @@ jobs:
         # (kein Server, keine Tenant-RBAC, kein trust_remote_code-Path).
         # Kein Fix released (Fix Versions leer im Advisory); bei
         # gepatchter Version erneut bewerten.
+        #
+        # PYSEC-2026-4403 / PYSEC-2026-4404 / PYSEC-2026-4405 /
+        # PYSEC-2026-4406: betreffen orjson, das ChromaDB transitiv
+        # installiert. PyPI bietet derzeit keine Version nach 3.13.0 an,
+        # und der Audit meldet fuer diese Advisories keine Fix-Version.
+        # Daher bis zu einem Upstream-Fix gezielt ausnehmen und danach
+        # erneut bewerten; alle anderen orjson-Advisories bleiben aktiv.
         run: >-
           pip-audit --desc on
           --ignore-vuln CVE-2026-3219
@@ -202,3 +209,7 @@ jobs:
           --ignore-vuln CVE-2026-45830
           --ignore-vuln CVE-2026-45831
           --ignore-vuln CVE-2026-45833
+          --ignore-vuln PYSEC-2026-4403
+          --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405
+          --ignore-vuln PYSEC-2026-4406
