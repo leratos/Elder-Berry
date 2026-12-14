@@ -337,7 +337,7 @@ class TestRPi5PublicMethods:
 
         ctrl.rotate_to(270)  # > MAX_DEGREES
         if ctrl._worker:
-            ctrl._worker.join(timeout=1.0)
+            ctrl._worker.join()
 
         assert ctrl.get_position() == pytest.approx(MAX_DEGREES, abs=0.2)
 
