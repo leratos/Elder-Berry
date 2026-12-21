@@ -1,7 +1,7 @@
 """ContactCommandHandler – Kontaktbuch-Commands.
 
 Commands:
-- kontakt: Name, Rolle, Email, Anrede       → Kontakt anlegen/aktualisieren
+- kontakt: Name, Rolle, Email, Anrede       → Kontakt NUR neu anlegen (#1788)
 - kontakt ändern #ID: Feld=Wert             → Kontakt bearbeiten
 - kontakt #ID Feld: Wert                    → Kontakt bearbeiten (LLM-Variante)
 - wer ist <Name>?                           → Kontakt abrufen
@@ -315,17 +315,7 @@ class ContactCommandHandler(CommandHandler):
                 success=False,
                 text="Mindestens ein Name ist nötig.",
             )
-        user_id = self._default_user_id
-        contact = self._store.add(
-            user_id,
-            name=fields.pop("name"),
-            **fields,
-        )
-        return CommandResult(
-            command="contact_add",
-            success=True,
-            text=f"📇 Kontakt gespeichert: {contact.format_short()}",
-        )
+        return self._add_new_contact("contact_add", fields)
 
     def _cmd_add_natural(self, raw_text: str) -> CommandResult:
         assert self._store is not None  # caller filtered
@@ -344,14 +334,30 @@ class ContactCommandHandler(CommandHandler):
                 text="Mindestens ein Name ist nötig.",
             )
         fields = self._parse_contact_fields(name)
-        user_id = self._default_user_id
-        contact = self._store.add(
-            user_id,
-            name=fields.pop("name"),
-            **fields,
-        )
+        return self._add_new_contact("contact_add_natural", fields)
+
+    def _add_new_contact(self, command: str, fields: dict[str, str]) -> CommandResult:
+        """Legt einen Kontakt NUR neu an; bestehende bleiben unverändert.
+
+        #1788 (STOPP-3 aus #1781): contact_add steht in
+        SAFE_PROPOSABLE_COMMANDS und darf daher nie einen bestehenden
+        Kontakt überschreiben. Früher war das ein Upsert per Name, der u.a.
+        Telefon/E-Mail auf leer setzte.
+        """
+        assert self._store is not None  # caller filtered
+        name = fields.pop("name")
+        contact = self._store.add_new(self._default_user_id, name=name, **fields)
+        if contact is None:
+            # Hinweis ohne Änderungs-Befehlsform: "kontakt ändern …" landet
+            # heute im Router bei contact_lookup (#1781 P2, Fix in F16 #1790).
+            return CommandResult(
+                command=command,
+                success=False,
+                text=f"📇 {name.strip()} gibt es schon, ich habe nichts geändert.",
+                kind="needs_input",
+            )
         return CommandResult(
-            command="contact_add_natural",
+            command=command,
             success=True,
             text=f"📇 Kontakt gespeichert: {contact.format_short()}",
         )
