@@ -295,7 +295,8 @@ class CardDAVSyncClient:
         Schreibt:
         - NOTE (Rolle + Notizen)
         - X-ELDERBERRY-FORMALITY
-        - ADR (Adresse, nur wenn lokal gesetzt und NC leer)
+        - ADR (nur wenn lokal gesetzt UND abweichend von der ersten NC-ADR;
+          dann nur diese ersetzen, siehe ``_apply_local_address``)
         """
         import vobject
 
@@ -325,16 +326,35 @@ class CardDAVSyncClient:
         if contact.formality:
             card.add("x-elderberry-formality").value = contact.formality
 
-        # ADR: Adresse lokal gesetzt → in vCard schreiben
         if contact.address:
-            # Bestehende ADR entfernen
-            for child in list(card.getChildren()):
-                if child.name.upper() == "ADR":
-                    card.remove(child)
-            adr = card.add("adr")
-            adr.value = self._parse_address_to_vcard(contact.address)
+            self._apply_local_address(card, contact.address)
 
         return cast(str, card.serialize())
+
+    @classmethod
+    def _apply_local_address(cls, card: Any, address: str) -> None:
+        """Schreibt die lokale Adresse in die erste ADR der NC-vCard.
+
+        #1781 STOPP-2: Früher wurden bei jedem Push ALLE ADR entfernt und
+        eine einzige ADR ohne TYPE neu geschrieben (zweite Adresse, TYPE und
+        Land gingen verloren, Region rutschte ins Land-Feld). Jetzt:
+
+        - Keine ADR in NC: neue ADR anlegen.
+        - Lokaler Freitext gleich dem aus der ersten ADR abgeleiteten
+          (``_adr_to_freetext``, wie beim Pull): ADR unangetastet lassen.
+        - Sonst nur den Wert der ersten ADR ersetzen; ihre Parameter (TYPE
+          usw.) und alle weiteren ADR bleiben erhalten.
+
+        Die erste ADR ist die, aus der der Pull den Freitext bildet.
+        """
+        adr_lines = card.contents.get("adr", [])
+        if not adr_lines:
+            card.add("adr").value = cls._parse_address_to_vcard(address)
+            return
+        primary = adr_lines[0]
+        if cls._adr_to_freetext(primary.value) == address.strip():
+            return
+        primary.value = cls._parse_address_to_vcard(address)
 
     # ── Pull ───────────────────────────────────────────────────────────
 
@@ -574,11 +594,17 @@ class CardDAVSyncClient:
         Erkennt deutsche Formate:
         - "Straße Nr, PLZ Ort"
         - "Straße Nr, PLZ Ort, Land"
+        - "Straße Nr, PLZ Ort, Region, Land" (Pull-Format mit Region)
         - Fallback: alles in street
+
+        Grenze: Bei drei Teilen ist der dritte immer das Land. Ein Pull-
+        Freitext "Straße, PLZ Ort, Region" (Region ohne Land) ist davon nicht
+        unterscheidbar; das betrifft nur geänderte Adressen, unveränderte
+        lässt ``_apply_local_address`` unangetastet.
         """
         import vobject
 
-        # Trenne an Kommas in maximal 3 Teile: Straße, PLZ+Ort, Land
+        # Trenne an Kommas: Straße, PLZ+Ort, [Region,] Land
         parts = [p.strip() for p in address.split(",")]
 
         street = parts[0] if parts else address
@@ -596,15 +622,45 @@ class CardDAVSyncClient:
             else:
                 city = plz_ort
 
-        if len(parts) >= 3:
+        region = ""
+        if len(parts) >= 4:
+            # Pull-Freitext "Straße, PLZ Ort, Region, Land" (_adr_to_freetext)
+            region = parts[2].strip()
+            country = parts[3].strip()
+        elif len(parts) == 3:
             country = parts[2].strip()
 
         return vobject.vcard.Address(
             street=street,
             city=city,
+            region=region,
             code=code,
             country=country,
         )
+
+    @staticmethod
+    def _adr_to_freetext(adr: Any) -> str:
+        """Formt einen ADR-Wert in den lokalen Freitext um (Pull-Format).
+
+        Format: "Straße, PLZ Ort, Region, Land" ohne leere Teile. Dieselbe
+        Funktion dient beim Push dem Vergleich, ob sich die lokale Adresse
+        gegenüber Nextcloud überhaupt geändert hat.
+        """
+        parts = []
+        if hasattr(adr, "street") and adr.street:
+            parts.append(adr.street)
+        code_city = []
+        if hasattr(adr, "code") and adr.code:
+            code_city.append(adr.code)
+        if hasattr(adr, "city") and adr.city:
+            code_city.append(adr.city)
+        if code_city:
+            parts.append(" ".join(code_city))
+        if hasattr(adr, "region") and adr.region:
+            parts.append(adr.region)
+        if hasattr(adr, "country") and adr.country:
+            parts.append(adr.country)
+        return ", ".join(p for p in parts if p)
 
     @staticmethod
     def _vcard_to_dict(vcard_str: str, user_id: str) -> dict[str, Any] | None:
@@ -662,25 +718,10 @@ class CardDAVSyncClient:
             else:
                 birthday = bday_val[:10]
 
-        # Address (ADR → Freitext)
+        # Address (erste ADR → Freitext)
         address = ""
         if hasattr(card, "adr"):
-            adr = card.adr.value
-            parts = []
-            if hasattr(adr, "street") and adr.street:
-                parts.append(adr.street)
-            code_city = []
-            if hasattr(adr, "code") and adr.code:
-                code_city.append(adr.code)
-            if hasattr(adr, "city") and adr.city:
-                code_city.append(adr.city)
-            if code_city:
-                parts.append(" ".join(code_city))
-            if hasattr(adr, "region") and adr.region:
-                parts.append(adr.region)
-            if hasattr(adr, "country") and adr.country:
-                parts.append(adr.country)
-            address = ", ".join(p for p in parts if p)
+            address = CardDAVSyncClient._adr_to_freetext(card.adr.value)
 
         # Organization
         organization = ""

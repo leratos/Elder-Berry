@@ -811,6 +811,124 @@ class TestInjectLocalFields:
         assert "Berlin" in result
 
 
+# ── ADR-Erhalt beim Push (#1781 STOPP-2) ───────────────────────────────
+
+
+_NC_VCARD_TWO_ADR = "\r\n".join(
+    [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "UID:abc-123",
+        "FN:Lisa",
+        "N:;Lisa;;;",
+        "TEL;TYPE=CELL:0170 1",
+        "TEL;TYPE=HOME:0341 2",
+        "EMAIL;TYPE=HOME:l@x.de",
+        "ADR;TYPE=HOME:;;Alte Str. 1;Leipzig;Sachsen;04109;Deutschland",
+        "ADR;TYPE=WORK:;;Firmenweg 5;Halle;;06108;",
+        "PHOTO;ENCODING=b;TYPE=JPEG:QUJD",
+        "CATEGORIES:Freunde",
+        "X-FOO:bar",
+        "END:VCARD",
+        "",
+    ]
+)
+
+
+def _adr_lines(vcard_str: str) -> list[tuple[str, list[str]]]:
+    """(Wert als Text, TYPE-Parameter) je ADR, in Dateireihenfolge."""
+    card = vobject.readOne(vcard_str)
+    return [
+        (str(a.value), [t.upper() for t in a.params.get("TYPE", [])])
+        for a in card.contents.get("adr", [])
+    ]
+
+
+class TestPushPreservesAdr:
+    def test_unchanged_address_leaves_all_adr_untouched(self, client):
+        """Pull-Freitext unverändert → beide ADR samt TYPE, Region, Land bleiben."""
+        pulled = CardDAVSyncClient._vcard_to_dict(_NC_VCARD_TWO_ADR, "@u:m")
+        assert pulled["address"] == "Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland"
+        contact = _make_contact(
+            name="Lisa", address=pulled["address"], vcard_uid="abc-123"
+        )
+
+        result = client._inject_local_fields(_NC_VCARD_TWO_ADR, contact)
+
+        assert _adr_lines(result) == _adr_lines(_NC_VCARD_TWO_ADR)
+
+    def test_changed_address_replaces_only_first_adr_keeping_type(self, client):
+        contact = _make_contact(
+            name="Lisa",
+            address="Böhlener Straße 7, 04571 Rötha",
+            vcard_uid="abc-123",
+        )
+
+        result = client._inject_local_fields(_NC_VCARD_TWO_ADR, contact)
+
+        card = vobject.readOne(result)
+        adrs = card.contents["adr"]
+        assert len(adrs) == 2
+        first, second = adrs
+        assert first.value.street == "Böhlener Straße 7"
+        assert first.value.code == "04571"
+        assert first.value.city == "Rötha"
+        assert [t.upper() for t in first.params["TYPE"]] == ["HOME"]
+        assert _adr_lines(result)[1] == _adr_lines(_NC_VCARD_TWO_ADR)[1]
+        assert [t.upper() for t in second.params["TYPE"]] == ["WORK"]
+
+    def test_changed_address_keeps_other_properties(self, client):
+        contact = _make_contact(
+            name="Lisa",
+            address="Böhlener Straße 7, 04571 Rötha",
+            vcard_uid="abc-123",
+            emails="[]",
+            role="",
+            notes="",
+            formality="",
+        )
+
+        result = client._inject_local_fields(_NC_VCARD_TWO_ADR, contact)
+
+        card = vobject.readOne(result)
+        assert [t.value for t in card.contents["tel"]] == ["0170 1", "0341 2"]
+        assert card.email.value == "l@x.de"
+        assert card.photo.value == b"ABC"
+        assert card.categories.value == ["Freunde"]
+        assert card.contents["x-foo"][0].value == "bar"
+        assert card.uid.value == "abc-123"
+
+    def test_pull_after_push_yields_same_freetext(self, client):
+        """Push→Pull ist für die erste ADR stabil (kein Drift über Syncs)."""
+        pulled = CardDAVSyncClient._vcard_to_dict(_NC_VCARD_TWO_ADR, "@u:m")
+        contact = _make_contact(
+            name="Lisa", address=pulled["address"], vcard_uid="abc-123"
+        )
+        pushed = client._inject_local_fields(_NC_VCARD_TWO_ADR, contact)
+
+        again = CardDAVSyncClient._vcard_to_dict(pushed, "@u:m")
+
+        assert again["address"] == pulled["address"]
+
+    def test_whitespace_around_local_address_is_not_a_change(self, client):
+        contact = _make_contact(
+            name="Lisa",
+            address="  Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland ",
+            vcard_uid="abc-123",
+        )
+
+        result = client._inject_local_fields(_NC_VCARD_TWO_ADR, contact)
+
+        assert _adr_lines(result) == _adr_lines(_NC_VCARD_TWO_ADR)
+
+    def test_no_local_address_leaves_adr_untouched(self, client):
+        contact = _make_contact(name="Lisa", address="", vcard_uid="abc-123")
+
+        result = client._inject_local_fields(_NC_VCARD_TWO_ADR, contact)
+
+        assert _adr_lines(result) == _adr_lines(_NC_VCARD_TWO_ADR)
+
+
 # ── Address Parsing (Push) ──────────────────────────────────────────────
 
 
@@ -832,6 +950,22 @@ class TestParseAddressToVcard:
         assert adr.code == "10115"
         assert adr.city == "Berlin"
         assert adr.country == "Deutschland"
+
+    def test_street_plz_city_region_country(self):
+        """Pull-Format mit Region: vierter Teil ist das Land (#1781 STOPP-2)."""
+        adr = CardDAVSyncClient._parse_address_to_vcard(
+            "Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland"
+        )
+        assert adr.street == "Alte Str. 1"
+        assert adr.code == "04109"
+        assert adr.city == "Leipzig"
+        assert adr.region == "Sachsen"
+        assert adr.country == "Deutschland"
+
+    def test_freetext_roundtrip_with_region(self):
+        original = "Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland"
+        adr = CardDAVSyncClient._parse_address_to_vcard(original)
+        assert CardDAVSyncClient._adr_to_freetext(adr) == original
 
     def test_street_city_without_plz(self):
         adr = CardDAVSyncClient._parse_address_to_vcard("Main Street 5, New York")
