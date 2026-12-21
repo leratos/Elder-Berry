@@ -67,7 +67,7 @@ frame = [
 ]
 robot = []
 agent = [
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.36",
     "sounddevice>=0.5.6",
     "numpy>=2.5.5",
 ]
@@ -140,7 +140,7 @@ harmony = [
 tower = [
     "matrix-nio>=0.26.0",
     "aiofiles>=24.1.0",
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.36",
     "coqui-tts>=0.28.0",
     "sounddevice>=0.5.6",
     "numpy>=2.5.5",
