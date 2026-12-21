@@ -1115,3 +1115,107 @@ class TestGroupExecution:
         r = handler.execute("contact_group", "kontakte gruppe Ärzte")
         assert r.success
         assert "📞" in r.text
+
+
+# ── #1788 STOPP-3: Anlegen nur neu, nie überschreiben ──
+
+
+def _raw_row(store: ContactStore, name: str) -> tuple:
+    """Kompletter DB-Datensatz (alle Spalten inkl. updated_at) für Bytegleichheit."""
+    return store._conn.execute(
+        "SELECT * FROM contacts WHERE name = ? COLLATE NOCASE", (name,)
+    ).fetchone()
+
+
+@pytest.fixture()
+def lisa(store: ContactStore) -> tuple:
+    store.add(
+        USER,
+        "Lisa",
+        role="Freundin",
+        formality="locker",
+        address="Alte Str. 1, 04109 Leipzig",
+        phones=_phones_json(("cell", "0170 1"), ("home", "0341 2")),
+        emails=_emails_json(("home", "l@x.de")),
+        notes="wichtig",
+    )
+    return _raw_row(store, "Lisa")
+
+
+class TestContactAddInsertOnly:
+    @pytest.mark.parametrize(
+        ("command", "text"),
+        [
+            ("contact_add", "kontakt: Lisa, adresse=Fremde Str. 9, 12345 X"),
+            ("contact_add", "kontakt: lisa, adresse=Fremde Str. 9, 12345 X"),
+            ("contact_add", "kontakt: LISA, Feindin, telefon=0999"),
+            (
+                "contact_add_natural",
+                "speicher dir Lisa, adresse=Fremde Str. 9 als kontakt",
+            ),
+            ("contact_add_natural", "füge lisa in meine kontakte hinzu"),
+        ],
+    )
+    def test_existing_name_is_not_changed(
+        self,
+        handler: ContactCommandHandler,
+        store: ContactStore,
+        lisa: tuple,
+        command: str,
+        text: str,
+    ) -> None:
+        """Regression upsert_probe (#1781): früher Adresse überschrieben,
+        Telefon/E-Mail auf [] und Anrede auf förmlich gesetzt."""
+        r = handler.execute(command, text)
+
+        assert r.success is False
+        assert r.kind == "needs_input"
+        assert "gibt es schon" in r.text
+        assert "nichts geändert" in r.text
+        assert _raw_row(store, "Lisa") == lisa
+        assert len(store.list_all(USER)) == 1
+
+    def test_new_name_is_created_as_before(
+        self, handler: ContactCommandHandler, store: ContactStore, lisa: tuple
+    ) -> None:
+        r = handler.execute("contact_add", "kontakt: Tom, Kollege, telefon=0123")
+
+        assert r.success is True
+        assert "Kontakt gespeichert" in r.text
+        tom = store.find_by_name(USER, "Tom")
+        assert tom is not None
+        assert tom.role == "Kollege"
+        assert tom.phone == "0123"
+        assert _raw_row(store, "Lisa") == lisa
+
+    def test_new_name_natural_is_created(
+        self, handler: ContactCommandHandler, store: ContactStore
+    ) -> None:
+        r = handler.execute("contact_add_natural", "füge Lisa in meine kontakte hinzu")
+
+        assert r.success is True
+        assert store.find_by_name(USER, "Lisa") is not None
+
+
+class TestContactAddRouting:
+    """Router-Test über parse_command (#1781 P8: bisher nur Pattern direkt)."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("kontakt: Lisa, Freundin", "contact_add"),
+            ("Kontakt: Lisa, adresse=Fremde Str. 9, 12345 X", "contact_add"),
+            ("neuer kontakt: Tom, Kollege", "contact_add"),
+            ("füge Lisa in meine kontakte hinzu", "contact_add_natural"),
+            ("nimm Lisa als kontakt auf", "contact_add_natural"),
+            ("speicher dir Lisa als kontakt", "contact_add_natural"),
+            ("erstell einen neuen kontakt für Lisa", "contact_add_natural"),
+        ],
+    )
+    def test_add_forms_route_to_add(
+        self, store: ContactStore, text: str, expected: str
+    ) -> None:
+        from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+        rc = RemoteCommandHandler(contact_store=store)
+        assert rc.parse_command(text) == expected

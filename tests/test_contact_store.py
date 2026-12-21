@@ -563,3 +563,61 @@ class TestClose:
 
         s._conn = _Boom()  # type: ignore[assignment]
         s.close()
+
+
+class TestAddNew:
+    """#1788: insert-only für die Befehlspfade; add() bleibt Upsert (Sync)."""
+
+    def test_new_name_inserts(self, store: ContactStore) -> None:
+        c = store.add_new(USER, "Lisa", role="Freundin")
+        assert c is not None
+        assert c.name == "Lisa"
+        assert c.role == "Freundin"
+        assert c.formality == "förmlich"
+        assert c.emails == "[]"
+        assert c.phones == "[]"
+
+    def test_existing_name_returns_none_and_changes_nothing(
+        self, store: ContactStore
+    ) -> None:
+        store.add(USER, "Lisa", phones=_phones_json(("cell", "0170 1")))
+        before = store.find_by_name(USER, "Lisa")
+
+        assert store.add_new(USER, "lisa", phones="[]", address="X") is None
+        assert store.add_new(USER, "  Lisa  ") is None
+
+        assert store.find_by_name(USER, "Lisa") == before
+        assert len(store.list_all(USER)) == 1
+
+    def test_same_name_other_user_is_allowed(self, store: ContactStore) -> None:
+        store.add(USER, "Lisa")
+        assert store.add_new(USER_B, "Lisa") is not None
+
+    def test_name_is_trimmed(self, store: ContactStore) -> None:
+        c = store.add_new(USER, "  Tom ")
+        assert c is not None
+        assert c.name == "Tom"
+
+    def test_integrity_error_counts_as_exists_and_store_stays_usable(
+        self, store: ContactStore
+    ) -> None:
+        """Gleichzeitige Anlage: der Konkurrent gewinnt zwischen Prüfung und
+        INSERT. add_new prüft nicht vorab, der UNIQUE-Index entscheidet."""
+        import sqlite3
+        from unittest.mock import patch
+
+        with patch.object(
+            store, "_insert", side_effect=sqlite3.IntegrityError("UNIQUE")
+        ):
+            assert store.add_new(USER, "Lisa") is None
+
+        assert store.add_new(USER, "Lisa") is not None
+        assert store.add_new(USER, "Tom") is not None
+
+    def test_add_still_upserts(self, store: ContactStore) -> None:
+        """Sync-Pfad (add_or_update_by_vcard_uid -> add) bleibt unverändert."""
+        first = store.add(USER, "Lisa", role="Freundin")
+        second = store.add(USER, "lisa", address="Neu 1")
+        assert second.id == first.id
+        assert second.address == "Neu 1"
+        assert second.role == "Freundin"

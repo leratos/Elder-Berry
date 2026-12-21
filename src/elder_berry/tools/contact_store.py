@@ -539,11 +539,36 @@ class ContactStore:
             address, organization, title, categories, nickname,
             anniversary, url, vcard_uid
         """
-        now = datetime.now(timezone.utc).isoformat()
         existing = self.find_by_name(user_id, name)
         if existing:
             return self._upsert_existing(existing, **kwargs)
+        return self._insert(user_id, name, **kwargs)
 
+    def add_new(self, user_id: str, name: str, **kwargs: str) -> Contact | None:
+        """Kontakt NUR neu anlegen; existiert der Name schon: nichts schreiben.
+
+        Für die Befehlspfade ``contact_add``/``contact_add_natural`` (#1788,
+        STOPP-3 aus #1781): Sie dürfen keinen bestehenden Kontakt verändern,
+        auch nicht über einen bestätigten Initiativ-Vorschlag.
+
+        "Existiert" entscheidet allein der UNIQUE-Index
+        ``(user_id, name COLLATE NOCASE)``: Einfügen ohne Vorab-Prüfung,
+        ``IntegrityError`` heißt "gibt es schon" (race-sicher). Der Name wird
+        wie bei :meth:`find_by_name` getrimmt.
+
+        Returns:
+            Der neue Kontakt oder ``None``, wenn der Name schon existiert.
+        """
+        try:
+            return self._insert(user_id, name.strip(), **kwargs)
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            logger.info("Kontakt existiert schon, nichts geschrieben: %r", name)
+            return None
+
+    def _insert(self, user_id: str, name: str, **kwargs: str) -> Contact:
+        """Fügt einen neuen Kontakt ein (wirft ``IntegrityError`` bei Duplikat)."""
+        now = datetime.now(timezone.utc).isoformat()
         formality = kwargs.get("formality", "") or "förmlich"
         values = {f: kwargs.get(f, "") for f in self._ALL_FIELDS}
         values["formality"] = formality

@@ -90,6 +90,9 @@ INITIATIVE_CONFIRM_WORDS = frozenset(
 # 2) Einige destruktive Commands (z.B. contact_delete, einzelne
 #    termin_delete) loeschen sofort OHNE eigene PendingConfirmation -- sie
 #    duerfen daher nie ueber den Initiativ-Pfad laufen.
+# 3) "Anlegen" muss wirklich NUR anlegen: Ein Upsert waere ein verdeckter
+#    Schreib-/Ueberschreibbefehl (contact_add war bis #1788 einer und hat
+#    u.a. Telefon/E-Mail eines bestehenden Kontakts geleert, #1781 STOPP-3).
 # Alles, was nicht hier steht, wird abgelehnt ("tipp den Befehl direkt").
 # Erweitern nur um nachweislich umkehrbare/harmlose Commands.
 SAFE_PROPOSABLE_COMMANDS = frozenset(
@@ -100,6 +103,8 @@ SAFE_PROPOSABLE_COMMANDS = frozenset(
         "reminder",
         "reminder_date",
         "recurring_reminder",
+        # Nur Neuanlage, kein Ueberschreiben (#1788): bestehender Name ->
+        # nichts geschrieben, Hinweis "gibt es schon" (ContactStore.add_new).
         "contact_add",
         "contact_add_natural",
         # #1661: rein lesend; Vorschlag "im ganzen Text suchen?" nach einer

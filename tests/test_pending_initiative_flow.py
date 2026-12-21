@@ -633,3 +633,50 @@ def test_e8_llm_remote_command_creates_immediately() -> None:
         assert not any(t.startswith("Soll ich") for t in _texts(ch))
 
     run_async(_test())
+
+
+# --- #1788 STOPP-3: contact_add über Initiative überschreibt nichts ---------
+
+
+def test_confirmed_contact_add_for_existing_name_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """propose_action "kontakt: Lisa, adresse=…" (z.B. aus einer Mail) + "ja":
+    Lisa bleibt bytegleich. Echter Router, echter Kontakt-Handler, echte DB."""
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+    from elder_berry.tools.contact_store import ContactStore
+
+    async def _test() -> None:
+        contacts = ContactStore(db_path=tmp_path / "c.db")
+        contacts.add(
+            "",
+            "Lisa",
+            formality="locker",
+            address="Alte Str. 1, 04109 Leipzig",
+            phones='[{"type": "cell", "number": "0170 1"}]',
+            emails='[{"type": "home", "email": "l@x.de"}]',
+        )
+        row_sql = "SELECT * FROM contacts WHERE name = 'Lisa'"
+        before = contacts._conn.execute(row_sql).fetchone()
+
+        rc = RemoteCommandHandler(ctx=HandlerContext(contact_store=contacts))
+        store = PendingInitiativeStore()
+        store.set(
+            USER,
+            PendingInitiative(
+                proposed_command="kontakt: Lisa, adresse=Fremde Str. 9, 12345 X",
+                question="Soll ich Lisa als Kontakt speichern?",
+            ),
+        )
+        ch, bridge, store = _make_bridge(
+            store=store, remote_commands=rc, assistant=MagicMock()
+        )
+
+        await bridge._handle_message(_make_msg("ja"))
+
+        assert contacts._conn.execute(row_sql).fetchone() == before
+        assert "gibt es schon" in _texts(ch)[-1]
+        assert store.get(USER) is None
+
+    run_async(_test())
