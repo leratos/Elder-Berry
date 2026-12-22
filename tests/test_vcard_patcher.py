@@ -1,0 +1,154 @@
+"""Tests für VCardPatcher (F16 E4, #1790/#1822): genau eine Eigenschaft ändern."""
+
+from __future__ import annotations
+
+import pytest
+
+vobject = pytest.importorskip("vobject", reason="vobject nicht installiert")
+
+from elder_berry.tools.contact_change import ContactChange  # noqa: E402
+from elder_berry.tools.vcard_patcher import (  # noqa: E402
+    VCardPatcher,
+    VCardPatchQuestion,
+)
+
+REAL = "\r\n".join(
+    [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "UID:abc-123",
+        "FN:Lisa",
+        "N:;Lisa;;;",
+        "TEL;TYPE=CELL:0170 1",
+        "TEL;TYPE=HOME:0341 2",
+        "EMAIL;TYPE=HOME:l@x.de",
+        "ADR;TYPE=HOME:;;Alte Str. 1;Leipzig;Sachsen;04109;Deutschland",
+        "ADR;TYPE=WORK:;;Firmenweg 5;Halle;;06108;",
+        "BDAY:1990-06-15",
+        "PHOTO;ENCODING=b;TYPE=JPEG:QUJD",
+        "CATEGORIES:Freunde",
+        "NOTE:[Rolle: Freundin]\\nmag Katzen",
+        "X-FOO:bar",
+        "END:VCARD",
+        "",
+    ]
+)
+
+
+def _props(text: str) -> list[tuple[str, str, str]]:
+    """Alle Eigenschaften als (Name, TYPE, Wert) -- semantisch, sortiert."""
+    card = vobject.readOne(text)
+    out = []
+    for c in card.getChildren():
+        types = ",".join(sorted(str(t).upper() for t in c.params.get("TYPE", [])))
+        value = c.value
+        shown = repr(sorted(vars(value).items())) if hasattr(value, "__dict__") else repr(value)
+        out.append((c.name.upper(), types, shown))
+    return sorted(out)
+
+
+def _changed(before: str, after: str) -> set[tuple[str, str, str]]:
+    return set(_props(before)) ^ set(_props(after))
+
+
+class TestOnlyTargetChanges:
+    """Roundtrip je K1-Feld: alle anderen Eigenschaften semantisch gleich."""
+
+    @pytest.mark.parametrize(
+        ("change", "prop"),
+        [
+            (ContactChange("address", "Böhlener Straße 7, 04571 Rötha", "home"), "ADR"),
+            (ContactChange("phone", "0171 9", "cell"), "TEL"),
+            (ContactChange("email", "neu@x.de", "home"), "EMAIL"),
+            (ContactChange("birthday", "14.03.1991"), "BDAY"),
+            (ContactChange("note", "mag Hunde"), "NOTE"),
+        ],
+    )
+    def test_only_target_property_differs(self, change, prop):
+        plan = VCardPatcher.plan(REAL, change, role="Freundin")
+        diff = _changed(REAL, plan.new_vcard)
+        assert diff, "Änderung fehlt"
+        assert {name for name, _, _ in diff} == {prop}
+
+    def test_address_keeps_type_and_second_adr(self):
+        plan = VCardPatcher.plan(
+            REAL, ContactChange("address", "Böhlener Straße 7 in 04571 Rötha", "home")
+        )
+        card = vobject.readOne(plan.new_vcard)
+        home, work = card.contents["adr"]
+        assert (home.value.street, home.value.code, home.value.city) == (
+            "Böhlener Straße 7",
+            "04571",
+            "Rötha",
+        )
+        assert [t.upper() for t in home.params["TYPE"]] == ["HOME"]
+        assert work.value.street == "Firmenweg 5"
+        assert plan.before == "Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland"
+        assert plan.after == "Böhlener Straße 7, 04571 Rötha"
+
+
+class TestQuestionsInsteadOfGuessing:
+    def test_two_addresses_without_type_ask(self):
+        with pytest.raises(VCardPatchQuestion, match="2 Adressen"):
+            VCardPatcher.plan(REAL, ContactChange("address", "Weg 1, 12345 Ort"))
+
+    def test_two_phones_without_type_ask(self):
+        with pytest.raises(VCardPatchQuestion, match="Handy"):
+            VCardPatcher.plan(REAL, ContactChange("phone", "0171 9"))
+
+    def test_address_without_plz_asks(self):
+        with pytest.raises(VCardPatchQuestion, match="PLZ"):
+            VCardPatcher.plan(REAL, ContactChange("address", "Hauptstraße 5 Leipzig", "home"))
+
+    def test_bad_phone_email_date_ask(self):
+        for change in (
+            ContactChange("phone", "ruf mich an", "cell"),
+            ContactChange("email", "keine-mail", "home"),
+            ContactChange("birthday", "irgendwann"),
+        ):
+            with pytest.raises(VCardPatchQuestion):
+                VCardPatcher.plan(REAL, change)
+
+
+class TestPhoneEmail:
+    def test_typed_phone_missing_is_added(self):
+        plan = VCardPatcher.plan(REAL, ContactChange("phone", "0341 7", "work"))
+        tels = vobject.readOne(plan.new_vcard).contents["tel"]
+        assert len(tels) == 3
+        assert plan.before == "(keine)"
+
+    def test_additional_email_is_added(self):
+        plan = VCardPatcher.plan(REAL, ContactChange("email", "zwei@x.de", "work", add=True))
+        emails = [str(e.value) for e in vobject.readOne(plan.new_vcard).contents["email"]]
+        assert emails == ["l@x.de", "zwei@x.de"]
+
+
+class TestNote:
+    def test_marker_kept_rest_replaced_full_note_shown(self):
+        plan = VCardPatcher.plan(REAL, ContactChange("note", "mag Hunde"), role="Freundin")
+        assert plan.before == "[Rolle: Freundin]\nmag Katzen"
+        assert plan.after == "[Rolle: Freundin]\nmag Hunde"
+
+    def test_existing_marker_kept_without_local_role(self):
+        plan = VCardPatcher.plan(REAL, ContactChange("note", "neu"), role="")
+        assert plan.after == "[Rolle: Freundin]\nneu"
+
+
+class TestBirthday:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("14.03.1990", "1990-03-14"),
+            ("1.2.1980", "1980-02-01"),
+            ("14.03.", "--03-14"),
+            ("14.03", "--03-14"),
+            ("1990-03-14", "1990-03-14"),
+        ],
+    )
+    def test_formats(self, value, expected):
+        assert VCardPatcher.normalize_birthday(value) == expected
+
+
+def test_unchanged_value_is_detected():
+    plan = VCardPatcher.plan(REAL, ContactChange("phone", "0170 1", "cell"))
+    assert plan.unchanged

@@ -1739,3 +1739,46 @@ def test_reset_aborts_on_duplicate_uid_before_deleting(client, cstore):
     with pytest.raises(CardDAVSyncError, match="mehrfach"):
         _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
     assert len(cstore.list_all(USER_ID, 10)) == 2
+
+
+class TestSyncIfMatch:
+    """F16 E6 (#1822): Sync-Update-PUT mit If-Match, 412 -> übersprungen."""
+
+    def _run_push(self, client, cstore, put_status):
+        c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
+        get = MagicMock(
+            return_value=MagicMock(
+                status_code=200, text=_vc("uuid-m", "Max"), headers={"ETag": '"e7"'}
+            )
+        )
+        put = MagicMock(return_value=MagicMock(status_code=put_status))
+        with (
+            patch("elder_berry.tools.carddav_sync.httpx.get", get),
+            patch("elder_berry.tools.carddav_sync.httpx.put", put),
+        ):
+            result = client.push_contacts(
+                [c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore
+            )
+        return result, put
+
+    def test_put_sends_if_match_from_get(self, client, cstore):
+        result, put = self._run_push(client, cstore, 204)
+        assert put.call_args.kwargs["headers"]["If-Match"] == '"e7"'
+        assert result.pushed == 1
+
+    def test_412_is_skipped_not_error(self, client, cstore, caplog):
+        with caplog.at_level("WARNING"):
+            result, _ = self._run_push(client, cstore, 412)
+        assert (result.pushed, result.skipped, result.errors) == (0, 1, [])
+        assert "inzwischen in Nextcloud geändert" in caplog.text
+
+    def test_no_etag_no_if_match_header(self, client, cstore):
+        c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
+        get = MagicMock(return_value=MagicMock(status_code=200, text=_vc("uuid-m", "Max"), headers={}))
+        put = MagicMock(return_value=MagicMock(status_code=204))
+        with (
+            patch("elder_berry.tools.carddav_sync.httpx.get", get),
+            patch("elder_berry.tools.carddav_sync.httpx.put", put),
+        ):
+            client.push_contacts([c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore)
+        assert "If-Match" not in put.call_args.kwargs["headers"]
