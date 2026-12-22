@@ -218,8 +218,10 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
         offen -- der Handler liefert dann erneut ``pending_confirmation``.
         """
         rc = self._p._remote_commands
-        handler = getattr(rc, "_contact", None) if rc else None
-        if handler is None:
+        # Öffentliche Schnittstelle des Orchestrators (Codex PR #456 P1).
+        handler = rc.get_handler("contact") if rc else None
+        confirm = getattr(handler, "execute_update_confirmed", None)
+        if confirm is None:
             self._p._pending.clear(msg.sender)
             await self._p._channel.send_text(msg.room_id, "❌ Kontaktbuch nicht verfügbar.")
             return
@@ -227,9 +229,7 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
         try:
             loop = asyncio.get_running_loop()
             result = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None, handler.execute_update_confirmed, dict(action.data)
-                ),
+                loop.run_in_executor(None, confirm, dict(action.data)),
                 timeout=60.0,
             )
         except Exception as e:

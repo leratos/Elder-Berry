@@ -160,7 +160,9 @@ class ContactUpdateParser:
 
     @classmethod
     def parse_natural(cls, text: str) -> ParsedUpdate | None:
-        stripped = text.strip().rstrip(".!")
+        # Satzzeichen am Ende NICHT pauschal entfernen: bei Notiz/Rolle
+        # gehören sie zum Wert ("… anrufen!", "..."), Codex PR #456.
+        stripped = text.strip()
         for pattern in CONTACT_UPDATE_NATURAL_PATTERNS:
             m = pattern.match(stripped)
             if not m:
@@ -208,6 +210,9 @@ class ContactUpdateParser:
             )
         field, kind = field_kind
         value = value.strip().strip("'\"„“”").strip()
+        if field not in ("note", "role"):
+            # Strukturierte Werte: Satzende-Zeichen sind kein Teil des Werts.
+            value = value.rstrip(".!").strip()
         if not value:
             return None, "Mir fehlt der neue Wert."
         if add and field not in ("phone", "email"):

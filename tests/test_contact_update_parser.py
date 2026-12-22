@@ -150,3 +150,13 @@ def test_genitive_candidates():
 def test_role_and_formality(text, change):
     parsed = P.parse_formal(text) or P.parse_natural(text)
     assert parsed is not None and parsed.change == change
+
+
+def test_free_text_keeps_trailing_punctuation():
+    """Codex PR #456: Notiz/Rolle verbatim, strukturierte Werte ohne Satzende."""
+    note = P.parse_natural("Lisas Notiz ist jetzt Unbedingt vorher anrufen!")
+    assert note.change.value == "Unbedingt vorher anrufen!"
+    dots = P.parse_natural("Lisas Notiz ist jetzt kommt später...")
+    assert dots.change.value == "kommt später..."
+    addr = P.parse_natural("ändere Lisas Adresse auf Weg 1, 12345 Ort.")
+    assert addr.change.value == "Weg 1, 12345 Ort"
