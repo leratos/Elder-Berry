@@ -296,3 +296,68 @@ class TestRoleAndFormality:
         c = store.add(USER, "Max")
         r = ContactUpdateFlow(store, USER, None).propose(c, ContactChange("formality", "lässig"))
         assert r.kind == "needs_input" and "förmlich" in r.text
+
+
+class TestCodexReview456:
+    """Codex PR #456 (a5b655b): UID exakt, Besitzwechsel, unklarer PUT."""
+
+    def test_uid_prefix_never_selects_other_contact(self, client, store):
+        """UID "abc" darf nicht die vCard mit "abc-long" treffen (Scan)."""
+        nc = FakeNC(
+            {
+                "a.vcf": _vc("abc-long", "Fremd", "ADR:;;Fremdweg 1;X;;11111;"),
+                "b.vcf": _vc("abc", "Lisa", "ADR:;;Alte Str. 1;Leipzig;;04109;"),
+            }
+        )
+        c = store.add(USER, "Lisa", vcard_uid="abc")
+        change = ContactChange("address", "Neu 2, 22222 B")
+        r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, change))
+        assert r.pending_data["href"] == f"{BASE}b.vcf"
+        assert "Alte Str. 1" in r.text and "Fremdweg" not in r.text
+
+    def test_fetch_refuses_card_with_other_uid(self, client, store):
+        nc = FakeNC({"a.vcf": _vc("fremd", "Fremd")})
+        c = store.add(USER, "Lisa", vcard_uid="abc")
+        with patch.object(client, "_find_vcard_href", return_value=f"{BASE}a.vcf"):
+            r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, ADDRESS))
+        assert not r.pending_confirmation and "nichts geändert" in r.text
+
+    def test_local_contact_got_nc_uid_before_ja_asks_again(self, client, store):
+        c = store.add(USER, "Zuhause", address="Alt 1, 11111 A")
+        flow = ContactUpdateFlow(store, USER, client)
+        r = flow.propose(c, ContactChange("address", "Neu 2, 22222 B"))
+        store.update(c.id, vcard_uid="elderberry-contact-1")  # Briefing-Sync dazwischen
+        done = flow.confirm(r.pending_data)
+        assert not done.success and "inzwischen mit Nextcloud verbunden" in done.text
+        assert store.get_by_id(c.id).address == "Alt 1, 11111 A"
+
+    def _uncertain(self, client, store, accepted: bool):
+        nc, c, flow = _setup(client, store)
+        r = nc.run(lambda: flow.propose(c, ADDRESS))
+        original_put = nc.put
+
+        def lost_answer(url, content=b"", headers=None, **kw):
+            if accepted:
+                original_put(url, content=content, headers=headers)
+            raise httpx.ReadTimeout("Antwort weg")
+
+        nc.put = lost_answer
+        return nc, c, nc.run(lambda: flow.confirm(r.pending_data))
+
+    def test_uncertain_put_that_was_accepted_counts_as_saved(self, client, store):
+        nc, c, done = self._uncertain(client, store, accepted=True)
+        assert done.success and done.text.startswith("📇 Gespeichert")
+        assert store.get_by_id(c.id).address == "Böhlener Straße 7, 04571 Rötha"
+
+    def test_uncertain_put_not_accepted_says_so(self, client, store):
+        nc, c, done = self._uncertain(client, store, accepted=False)
+        assert not done.success and "nicht der neue Wert" in done.text
+        assert store.get_by_id(c.id).address == ""
+
+    def test_uncertain_put_and_no_check_possible_is_honest(self, client, store):
+        nc, c, flow = _setup(client, store)
+        r = nc.run(lambda: flow.propose(c, ADDRESS))
+        nc.put = MagicMock(side_effect=httpx.ReadTimeout("weg"))
+        nc.get = MagicMock(side_effect=httpx.ConnectError("auch weg"))
+        done = nc.run(lambda: flow.confirm(r.pending_data))
+        assert "unklar" in done.text and "nichts geändert" not in done.text.split("--")[0]

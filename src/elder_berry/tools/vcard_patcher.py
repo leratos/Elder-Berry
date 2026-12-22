@@ -173,7 +173,7 @@ class VCardPatcher:
 
         street, code, city = cls.normalize_address(change.value)
         new_value = vobject.vcard.Address(street=street, code=code, city=city)
-        after = CardDAVSyncClient._adr_to_freetext(new_value)
+        after = CardDAVSyncClient.adr_to_freetext(new_value)
         lines = card.contents.get("adr", [])
         targets = cls._matching(lines, change.kind) if change.kind else lines
         if len(targets) > 1:
@@ -182,7 +182,7 @@ class VCardPatcher:
                 "'ändere die Privatadresse von …' oder '… Arbeitsadresse …'."
             )
         if targets:
-            before = CardDAVSyncClient._adr_to_freetext(targets[0].value) or _NONE
+            before = CardDAVSyncClient.adr_to_freetext(targets[0].value) or _NONE
             targets[0].value = new_value
             return before, after
         line = card.add("adr")

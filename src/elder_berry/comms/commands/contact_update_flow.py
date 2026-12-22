@@ -164,6 +164,7 @@ class ContactUpdateFlow:
         from elder_berry.tools.carddav_sync import (
             CardDAVSyncBusy,
             CardDAVSyncError,
+            CardDAVWriteUncertain,
             exclusive_sync,
         )
 
@@ -172,30 +173,19 @@ class ContactUpdateFlow:
             return CommandResult(
                 command=COMMAND, success=False, text="Nextcloud ist nicht verbunden."
             )
-        refresh_failed = False
+        status = 0
         try:
             with exclusive_sync("kontakt ändern"):
-                status = self._carddav.put_vcard_if_match(
-                    str(data["href"]), str(data["new_vcard"]), str(data["etag"])
-                )
-                if status in (200, 201, 204):
-                    refreshed = self._carddav.refresh_local(
-                        self._store,
-                        self._user_id,
-                        str(data["href"]),
-                        str(data["new_vcard"]),
-                        take_notes=bool(data.get("take_notes")),
+                try:
+                    status = self._carddav.put_vcard_if_match(
+                        str(data["href"]), str(data["new_vcard"]), str(data["etag"])
                     )
-                    refresh_failed = bool(refreshed.errors)
+                except CardDAVWriteUncertain as exc:
+                    return self._reconcile_uncertain(data, exc)
+                if status in (200, 201, 204):
+                    return self._saved(data)
         except CardDAVSyncBusy:
-            return CommandResult(
-                command=COMMAND,
-                success=False,
-                text="Der Kontakt-Sync läuft gerade, bitte gleich nochmal 'ja'.",
-                kind="needs_input",
-                pending_confirmation=True,
-                pending_data=dict(data),
-            )
+            return self._busy(data)
         except CardDAVSyncError as exc:
             logger.warning("Kontakt ändern %s: PUT fehlgeschlagen: %s", name, exc)
             return CommandResult(
@@ -214,32 +204,126 @@ class ContactUpdateFlow:
                 ),
                 kind="needs_input",
             )
-        if status not in (200, 201, 204):
-            return CommandResult(
-                command=COMMAND,
-                success=False,
-                text=(
-                    f"Nextcloud hat das Speichern abgelehnt (HTTP {status}). "
-                    "Ich habe nichts geändert."
-                ),
-            )
+        return CommandResult(
+            command=COMMAND,
+            success=False,
+            text=(
+                f"Nextcloud hat das Speichern abgelehnt (HTTP {status}). "
+                "Ich habe nichts geändert."
+            ),
+        )
+
+    def _saved(self, data: dict[str, Any]) -> CommandResult:
+        """PUT angenommen: lokal nachziehen, erst dann Erfolg melden.
+
+        Läuft noch unter der Sync-Sperre des Aufrufers.
+        """
+        assert self._carddav is not None
+        name = str(data.get("name", "?"))
+        refreshed = self._carddav.refresh_local(
+            self._store,
+            self._user_id,
+            str(data["href"]),
+            str(data["new_vcard"]),
+            take_notes=bool(data.get("take_notes")),
+        )
         logger.info("Kontakt ändern %s: %s gespeichert", name, data.get("label"))
         text = f"📇 Gespeichert: {name} – {data.get('label')}: {data.get('after')}"
-        if refresh_failed:
+        if refreshed.errors:
             text += (
                 "\n⚠️ In Nextcloud gespeichert, lokal noch nicht nachgezogen "
                 "(beim nächsten Sync)."
             )
         return CommandResult(command=COMMAND, success=True, text=text)
 
+    def _reconcile_uncertain(self, data: dict[str, Any], exc: Exception) -> CommandResult:
+        """PUT-Antwort verloren: aktuellen Stand holen statt zu raten.
+
+        Codex PR #456 P2: weder "gespeichert" noch "nichts geändert"
+        behaupten, solange es nicht feststeht.
+        """
+        from elder_berry.tools.carddav_sync import CardDAVSyncClient, CardDAVSyncError
+
+        assert self._carddav is not None
+        name = str(data.get("name", "?"))
+        logger.warning("Kontakt ändern %s: Ergebnis unklar (%s), gleiche ab", name, exc)
+        try:
+            current = self._carddav.get_vcard(str(data["href"]))
+        except CardDAVSyncError:
+            current = None
+        else:
+            if current is not None and CardDAVSyncClient._same_content(
+                current.text, str(data["new_vcard"])
+            ):
+                return self._saved(data)
+            if current is not None:
+                return CommandResult(
+                    command=COMMAND,
+                    success=False,
+                    text=(
+                        f"{name}: Die Antwort von Nextcloud ging verloren; dort steht "
+                        "nicht der neue Wert. Ich habe lokal nichts geändert, bitte "
+                        "noch einmal."
+                    ),
+                    kind="needs_input",
+                )
+        return CommandResult(
+            command=COMMAND,
+            success=False,
+            text=(
+                f"{name}: Ob gespeichert wurde, ist unklar (Antwort von Nextcloud "
+                "fehlt). Bitte in Nextcloud prüfen -- lokal habe ich nichts geändert."
+            ),
+        )
+
+    @staticmethod
+    def _busy(data: dict[str, Any]) -> CommandResult:
+        return CommandResult(
+            command=COMMAND,
+            success=False,
+            text="Der Kontakt-Sync läuft gerade, bitte gleich nochmal 'ja'.",
+            kind="needs_input",
+            pending_confirmation=True,
+            pending_data=dict(data),
+        )
+
     def _confirm_local(self, data: dict[str, Any]) -> CommandResult:
-        contact = self._store.update(int(data["contact_id"]), **dict(data["updates"]))
-        if contact is None:
-            return CommandResult(
-                command=COMMAND,
-                success=False,
-                text=f"{data.get('name')} gibt es nicht mehr. Nichts geändert.",
-            )
+        """Lokal speichern -- vorher unter der Sync-Sperre neu prüfen.
+
+        Codex PR #456 P2: Hat der Kontakt seit der Frage eine vcard_uid
+        bekommen (z.B. Briefing-Auto-Sync), gehören Adresse/Telefon/E-Mail/
+        Geburtstag/Notiz jetzt Nextcloud; eine nur lokale Änderung würde der
+        nächste Pull zurücksetzen. Dann neu fragen statt still zu speichern.
+        """
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy, exclusive_sync
+
+        updates = dict(data["updates"])
+        try:
+            with exclusive_sync("kontakt ändern (lokal)"):
+                current = self._store.get_by_id(int(data["contact_id"]))
+                if current is None:
+                    return CommandResult(
+                        command=COMMAND,
+                        success=False,
+                        text=f"{data.get('name')} gibt es nicht mehr. Nichts geändert.",
+                    )
+                nc_owned = set(updates) - set(LOCAL_FIELDS)
+                if nc_owned and current.vcard_uid and not data.get("synced"):
+                    return CommandResult(
+                        command=COMMAND,
+                        success=False,
+                        text=(
+                            f"{current.name} ist inzwischen mit Nextcloud verbunden. "
+                            "Ich habe nichts geändert -- bitte die Änderung noch "
+                            "einmal schicken, dann frage ich mit dem Stand aus "
+                            "Nextcloud."
+                        ),
+                        kind="needs_input",
+                    )
+                contact = self._store.update(current.id, **updates)
+        except CardDAVSyncBusy:
+            return self._busy(data)
+        assert contact is not None
         where = "" if data.get("synced") else " (nur lokal)"
         return CommandResult(
             command=COMMAND,

@@ -123,6 +123,14 @@ def exclusive_sync(what: str) -> Iterator[None]:
         _SYNC_LOCK.release()
 
 
+class CardDAVWriteUncertain(CardDAVSyncError):
+    """PUT evtl. angekommen, Antwort aber verloren (Timeout/Abbruch).
+
+    Aufrufer dürfen weder "gespeichert" noch "nichts geändert" behaupten,
+    sondern gleichen den aktuellen Stand ab.
+    """
+
+
 # ── DTOs ───────────────────────────────────────────────────────────────
 
 
@@ -508,7 +516,7 @@ class CardDAVSyncClient:
 
         - Keine ADR in NC: neue ADR anlegen.
         - Lokaler Freitext gleich dem aus der ersten ADR abgeleiteten
-          (``_adr_to_freetext``, wie beim Pull): ADR unangetastet lassen.
+          (``adr_to_freetext``, wie beim Pull): ADR unangetastet lassen.
         - Sonst nur den Wert der ersten ADR ersetzen; ihre Parameter (TYPE
           usw.) und alle weiteren ADR bleiben erhalten.
 
@@ -519,7 +527,7 @@ class CardDAVSyncClient:
             card.add("adr").value = cls._parse_address_to_vcard(address)
             return
         primary = adr_lines[0]
-        if cls._adr_to_freetext(primary.value) == address.strip():
+        if cls.adr_to_freetext(primary.value) == address.strip():
             return
         primary.value = cls._parse_address_to_vcard(address)
 
@@ -640,7 +648,47 @@ class CardDAVSyncClient:
         etag = self._etag_of(resp)
         if not etag:
             raise CardDAVSyncError("Nextcloud liefert kein ETag für die vCard")
+        if not vcard_uid.startswith(_FILENAME_UID_PREFIX):
+            found = self.uid_of(resp.text)
+            if found != vcard_uid:
+                # Nie eine fremde vCard zur Bearbeitung anbieten.
+                raise CardDAVSyncError(
+                    f"vCard unter {self._href_filename(href)} hat UID {found!r}, "
+                    f"erwartet {vcard_uid!r}"
+                )
         return FetchedVCard(href=href, etag=etag, text=resp.text)
+
+    def get_vcard(self, href: str) -> FetchedVCard | None:
+        """Lädt die vCard unter ``href`` (für den Abgleich nach unklarem PUT).
+
+        Raises:
+            CardDAVSyncError: Netz-/HTTP-Fehler.
+        """
+        try:
+            resp = httpx.get(
+                self._href_to_url(href),
+                auth=self._auth,
+                headers=with_user_agent(),
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            raise CardDAVSyncError(f"vCard laden fehlgeschlagen: {exc}") from exc
+        if resp.status_code in (404, 410):
+            return None
+        if resp.status_code != 200:
+            raise CardDAVSyncError(f"vCard laden: HTTP {resp.status_code}")
+        return FetchedVCard(href=href, etag=self._etag_of(resp) or "", text=resp.text)
+
+    @staticmethod
+    def uid_of(text: str) -> str | None:
+        """UID-Eigenschaft einer vCard (exakt, geparst) oder None."""
+        import vobject
+
+        try:
+            card = vobject.readOne(text)
+        except Exception:
+            return None
+        return str(card.uid.value) if hasattr(card, "uid") else None
 
     def put_vcard_if_match(self, href: str, text: str, etag: str) -> int:
         """Schreibt ``text`` nach ``href`` NUR, wenn das ETag noch passt.
@@ -649,7 +697,8 @@ class CardDAVSyncClient:
             HTTP-Status (2xx ok, 412 = inzwischen geändert).
 
         Raises:
-            CardDAVSyncError: Netzfehler.
+            CardDAVSyncError: Verbindung kam nicht zustande (nicht gespeichert).
+            CardDAVWriteUncertain: Antwort fehlt -- Ergebnis unklar.
         """
         try:
             resp = httpx.put(
@@ -661,8 +710,14 @@ class CardDAVSyncClient:
                 content=text.encode("utf-8"),
                 timeout=15.0,
             )
-        except httpx.HTTPError as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol) as exc:
+            # Verbindung kam nicht zustande -> Anfrage sicher nicht angekommen.
             raise CardDAVSyncError(f"vCard speichern fehlgeschlagen: {exc}") from exc
+        except httpx.HTTPError as exc:
+            # Anfrage evtl. angekommen, Antwort verloren (Codex PR #456 P2).
+            raise CardDAVWriteUncertain(
+                f"Antwort auf das Speichern fehlt: {exc}"
+            ) from exc
         return int(resp.status_code)
 
     def refresh_local(
@@ -1115,7 +1170,7 @@ class CardDAVSyncClient:
 
         region = ""
         if len(parts) >= 4:
-            # Pull-Freitext "Straße, PLZ Ort, Region, Land" (_adr_to_freetext)
+            # Pull-Freitext "Straße, PLZ Ort, Region, Land" (adr_to_freetext)
             region = parts[2].strip()
             country = parts[3].strip()
         elif len(parts) == 3:
@@ -1130,7 +1185,7 @@ class CardDAVSyncClient:
         )
 
     @staticmethod
-    def _adr_to_freetext(adr: Any) -> str:
+    def adr_to_freetext(adr: Any) -> str:
         """Formt einen ADR-Wert in den lokalen Freitext um (Pull-Format).
 
         Format: "Straße, PLZ Ort, Region, Land" ohne leere Teile. Dieselbe
@@ -1212,7 +1267,7 @@ class CardDAVSyncClient:
         # Address (erste ADR → Freitext)
         address = ""
         if hasattr(card, "adr"):
-            address = CardDAVSyncClient._adr_to_freetext(card.adr.value)
+            address = CardDAVSyncClient.adr_to_freetext(card.adr.value)
 
         # Organization
         organization = ""
@@ -1421,7 +1476,9 @@ class CardDAVSyncClient:
                 raise CardDAVSyncError(
                     f"vCard-Fetch {href} lieferte HTTP {resp.status_code}"
                 )
-            if f"UID:{vcard_uid}" in resp.text:
+            # Exakter Vergleich der geparsten UID -- ein Teilstring-Test fand
+            # für "abc" auch "abc-long" (Codex PR #456 P1).
+            if self.uid_of(resp.text) == vcard_uid:
                 return href
 
         return None

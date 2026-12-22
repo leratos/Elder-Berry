@@ -967,7 +967,7 @@ class TestParseAddressToVcard:
     def test_freetext_roundtrip_with_region(self):
         original = "Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland"
         adr = CardDAVSyncClient._parse_address_to_vcard(original)
-        assert CardDAVSyncClient._adr_to_freetext(adr) == original
+        assert CardDAVSyncClient.adr_to_freetext(adr) == original
 
     def test_street_city_without_plz(self):
         adr = CardDAVSyncClient._parse_address_to_vcard("Main Street 5, New York")
