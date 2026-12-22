@@ -892,6 +892,22 @@ class RemoteCommandHandler:
         routed = self.route_command(text)
         return routed.command if routed is not None else None
 
+    def execute_from_llm(self, command: str, raw_text: str) -> CommandResult:
+        """Wie :meth:`execute`, aber für vom LLM ausgelöste Befehle.
+
+        STOPP-5 (#1837 S5-3a): Privacy-Schalten aus einem LLM-Pfad
+        (Einzelbefehl, Retry, action_sequence, Multi-Line) darf nie direkt
+        EINschalten, sondern stellt nur die Frage (ja/nein). Alle LLM-Pfade
+        laufen über diese eine Methode.
+        """
+        if command == "privacy":
+            system = self.get_handler("system")
+            from_llm = getattr(system, "execute_privacy_from_llm", None)
+            if from_llm is not None:
+                result: CommandResult = from_llm(raw_text)
+                return result
+        return self.execute(command, raw_text)
+
     def execute(self, command: str, raw_text: str) -> CommandResult:
         """Führt einen erkannten Command aus.
 

@@ -58,7 +58,11 @@ class SubCommandMixin(BridgeHandlerBase):
             result: CommandResult = await asyncio.wait_for(
                 loop.run_in_executor(
                     None,
-                    self._remote_commands.execute,
+                    (
+                        self._remote_commands.execute_from_llm
+                        if parsed_cmd == "privacy"
+                        else self._remote_commands.execute
+                    ),
                     parsed_cmd,
                     command_text,
                 ),
@@ -153,7 +157,11 @@ class SubCommandMixin(BridgeHandlerBase):
                 result: CommandResult = await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
-                        self._remote_commands.execute,
+                        (
+                            self._remote_commands.execute_from_llm
+                            if parsed_cmd == "privacy"
+                            else self._remote_commands.execute
+                        ),
                         parsed_cmd,
                         raw_line,
                     ),

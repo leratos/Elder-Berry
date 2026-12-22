@@ -191,12 +191,11 @@ class BridgeMessageHandler(
         # STOPP-5 (#1837 S5-3a): Vom LLM ausgelöstes Privacy-Schalten darf
         # nie direkt EINschalten (Live 22.12.: "privat" -> Privatmodus an,
         # ohne lokales LLM ausgesperrt). Dann nur eine Frage (ja/nein).
-        run_command: Callable[[str, str], CommandResult] = self._remote_commands.execute
-        if command == "privacy" and msg.sender in self._in_llm_command:
-            system = self._remote_commands.get_handler("system")
-            from_llm = getattr(system, "execute_privacy_from_llm", None)
-            if from_llm is not None:
-                run_command = lambda _command, body: from_llm(body)  # noqa: E731
+        run_command: Callable[[str, str], CommandResult] = (
+            self._remote_commands.execute_from_llm
+            if command == "privacy" and msg.sender in self._in_llm_command
+            else self._remote_commands.execute
+        )
 
         try:
             loop = asyncio.get_running_loop()

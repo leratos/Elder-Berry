@@ -1403,9 +1403,19 @@ def _local_llm_probe(llm):
     STOPP-5 (#1837): ``LLMRouter.fallback_available``. Ohne Router (Tests,
     Sonderkonfiguration) None -- dann schaltet der Privatmodus ohne Probe.
     """
-    if llm is None or not hasattr(llm, "fallback_available"):
+    # Auf der KLASSE prüfen: hasattr(llm, ...) würde die Property auswerten
+    # und schon beim Start eine HTTP-Probe auslösen (Codex PR #457).
+    if llm is None or not hasattr(type(llm), "fallback_available"):
         return None
-    return lambda: bool(llm.fallback_available)
+
+    def probe() -> bool:
+        try:
+            return bool(llm.fallback_available)
+        except Exception:  # noqa: BLE001 -- jeder Fehler heisst: nicht erreichbar
+            logger.warning("Probe lokales LLM fehlgeschlagen", exc_info=True)
+            return False
+
+    return probe
 
 
 def run_matrix(

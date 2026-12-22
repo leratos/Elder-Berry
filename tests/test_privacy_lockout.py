@@ -257,6 +257,75 @@ def test_typed_privacy_on_with_local_llm_is_direct(env):
     assert env.privacy.is_enabled is True
 
 
+# Codex PR #457: JEDER LLM-Pfad fragt nur (action_sequence, Multi-Line, Retry)
+
+
+def test_llm_action_sequence_privacy_on_never_switches_on(env):
+    env.ollama_up = True
+    env.assistant.process.return_value = AssistantResult(
+        response="Mach ich.",
+        action_executed="action_sequence",
+        action_success=True,
+        action_params={
+            "steps": [
+                {"action": "remote_command", "params": {"command": "privacy an"}},
+                {"action": "remote_command", "params": {"command": "status"}},
+            ]
+        },
+    )
+    env.say("mach privat und zeig status")
+    assert env.privacy.is_enabled is False
+    env.say("ja")
+    assert env.privacy.is_enabled is False
+
+
+def test_llm_multi_line_privacy_on_only_asks(env):
+    env.ollama_up = True
+    env.llm_says("privacy an\nstatus")
+    text = env.say("privat und status bitte")
+    assert env.privacy.is_enabled is False
+    assert "Privatmodus einschalten?" in text
+    env.say("nein")
+    assert env.privacy.is_enabled is False
+
+
+def test_llm_retry_privacy_on_only_asks(env):
+    env.ollama_up = True
+    env.llm_says("schalte bitte irgendwie den geheimen kram ein xyz")
+    env.assistant.generate_raw.return_value = "privacy an"
+    text = env.say("ich will privat sein")
+    assert env.privacy.is_enabled is False
+    assert "Privatmodus einschalten?" in text
+
+
+def test_local_llm_probe_does_not_touch_network_at_startup(monkeypatch):
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "start_saleria.py"
+    spec = importlib.util.spec_from_file_location("_start_saleria_probe", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "_start_saleria_probe", mod)
+    spec.loader.exec_module(mod)
+
+    calls: list[str] = []
+
+    class _Router:
+        @property
+        def fallback_available(self) -> bool:
+            calls.append("probe")
+            raise OSError("ReadError")
+
+    probe = mod._local_llm_probe(_Router())
+    assert calls == []  # Bau der Probe loest KEINE Netzwerkprobe aus
+    assert probe is not None
+    assert probe() is False  # unerwarteter Fehler -> nicht erreichbar
+    assert calls == ["probe"]
+    assert mod._local_llm_probe(None) is None
+    assert mod._local_llm_probe(object()) is None
+
+
 def test_privacy_not_proposable():
     from elder_berry.comms.pending_initiative import SAFE_PROPOSABLE_COMMANDS
 
