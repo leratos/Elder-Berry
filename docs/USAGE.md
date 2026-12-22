@@ -80,7 +80,6 @@ Wenn ein Kontakt zum Absender existiert (Phase 29), wird dessen Kontext
 | `kontakt löschen #<ID>` | Kontakt löschen |
 | `kontakte sync` | Nextcloud CardDAV Sync (bidirektional) |
 | `kontakte sync pull` | Nur Nextcloud → lokal |
-| `kontakte sync push` | Nur lokal → Nextcloud |
 | `kontakte sync reset` | Alles löschen + frischer Pull |
 | `wann hat <Name> Geburtstag?` | Geburtstag abfragen |
 | `was ist die Adresse von <Name>?` | Adresse abfragen |

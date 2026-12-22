@@ -9,7 +9,7 @@ Commands:
 - kontakte suche <Begriff>                   → Volltextsuche
 - kontakt löschen #<ID>                      → Per ID löschen
 - kontakt löschen <Name>                     → Per Name löschen
-- kontakte sync [push|pull|reset]            → CardDAV-Sync
+- kontakte sync [pull|reset]                 → CardDAV-Sync (push → normaler Sync, #1808)
 - wann hat <Name> geburtstag?               → Feld-Abfrage
 - was ist die adresse von <Name>?           → Feld-Abfrage
 - kontakte gruppe <Name>                     → Gruppen-Listing
@@ -265,7 +265,6 @@ class ContactCommandHandler(CommandHandler):
             "kontakte gruppe <Name> – Kontakte einer Gruppe anzeigen",
             "kontakt löschen #<ID> – Kontakt löschen",
             "kontakte sync – Kontakte mit Nextcloud synchronisieren",
-            "kontakte sync push – Nur lokal → Nextcloud",
             "kontakte sync pull – Nur Nextcloud → lokal",
             "kontakte sync reset – Alles löschen + frischer Pull",
         ]
@@ -789,35 +788,38 @@ class ContactCommandHandler(CommandHandler):
                 "CardDAV-Sync (Nextcloud)",
                 setup_step=4,
             )
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy
+
         match = CONTACT_SYNC_PATTERN.match(raw_text.strip())
         direction = match.group(1).lower() if match and match.group(1) else None
         user_id = self._default_user_id
+        prefix = ""
 
         try:
-            if direction == "push":
-                contacts = self._store.list_all(user_id, limit=1000)
-                result = self._carddav_sync.push_contacts(contacts)
-            elif direction == "pull":
-                remote_data = self._carddav_sync.pull_contacts(user_id)
-                pulled = 0
-                for data in remote_data:
-                    vcard_uid = data.pop("vcard_uid", "")
-                    self._store.add_or_update_by_vcard_uid(
-                        user_id,
-                        vcard_uid=vcard_uid,
-                        **data,
-                    )
-                    pulled += 1
-                from elder_berry.tools.carddav_sync import SyncResult
-
-                result = SyncResult(pulled=pulled)
+            if direction == "pull":
+                result = self._carddav_sync.pull_into(self._store, user_id)
             elif direction == "reset":
                 result = self._carddav_sync.reset_and_pull(
                     self._store,
                     user_id,
                 )
             else:
+                # #1808 V2: keine eigene Push-Richtung mehr. "sync push"
+                # schrieb ALLE vCards neu und legte in NC gelöschte Kontakte
+                # als Kopie wieder an (#1806). Jetzt: normaler Sync.
+                if direction == "push":
+                    prefix = (
+                        "ℹ️ 'push' gibt es nicht mehr, ich habe normal "
+                        "synchronisiert.\n"
+                    )
                 result = self._carddav_sync.sync(self._store, user_id)
+        except CardDAVSyncBusy:
+            return CommandResult(
+                command="contact_sync",
+                success=False,
+                text="📇 Kontakt-Sync läuft bereits, bitte kurz warten.",
+                kind="needs_input",
+            )
         except Exception as exc:
             logger.error("CardDAV Sync fehlgeschlagen: %s", exc)
             return CommandResult(
@@ -826,7 +828,7 @@ class ContactCommandHandler(CommandHandler):
                 text=f"Sync fehlgeschlagen: {exc}",
             )
 
-        text = f"📇 Kontakte-Sync abgeschlossen: {result}"
+        text = f"{prefix}📇 Kontakte-Sync abgeschlossen: {result}"
         if result.errors:
             text += "\n⚠️ Fehler:\n" + "\n".join(f"  - {e}" for e in result.errors)
         return CommandResult(command="contact_sync", success=True, text=text)
@@ -946,7 +948,7 @@ HELP_SECTION_CONTACT = """Kontakte:
   wer ist <Name>? -- Kontakt abrufen
   kontakte / kontakte suche <Begriff>
   kontakt loeschen #<ID>
-  kontakte sync [push|pull|reset]
+  kontakte sync [pull|reset]
   wann hat <Name> geburtstag? / was ist die adresse von <Name>?"""
 
 

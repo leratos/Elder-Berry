@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 # vobject ist optionale Dependency – Tests überspringen wenn nicht installiert
@@ -296,7 +297,8 @@ class TestPush:
         ]
         mock_resp = MagicMock(status_code=201)
         with patch("elder_berry.tools.carddav_sync.httpx.put", return_value=mock_resp):
-            result = client.push_contacts(contacts)
+            # Neuanlage nur mit Store (UID wird lokal eingetragen, #1807 V1)
+            result = client.push_contacts(contacts, contact_store=MagicMock())
         assert result.pushed == 2
         assert result.errors == []
 
@@ -304,7 +306,7 @@ class TestPush:
         contacts = [_make_contact()]
         mock_resp = MagicMock(status_code=500)
         with patch("elder_berry.tools.carddav_sync.httpx.put", return_value=mock_resp):
-            result = client.push_contacts(contacts)
+            result = client.push_contacts(contacts, contact_store=MagicMock())
         assert result.pushed == 0
 
     def test_push_empty_list(self, client):
@@ -647,7 +649,7 @@ class TestSync:
         store = ContactStore(db_path=tmp_path / "c.db")
         store.add("@user:matrix.org", "Lisa", vcard_uid="uid-lisa", role="Schwester")
 
-        def fake_pull(user_id, uid_href_map=None):
+        def fake_pull(user_id, uid_href_map=None, failed_hrefs=None):
             """Simuliert Pull und befüllt die Map."""
             if uid_href_map is not None:
                 uid_href_map["uid-lisa"] = "/dav/contacts/ABCD.vcf"
@@ -727,7 +729,7 @@ class TestSync:
         with patch("elder_berry.tools.carddav_sync.httpx.put", return_value=mock_resp):
             ok = client._create_new_vcard(contact, contact_store=store)
 
-        assert ok is True
+        assert ok == "geschrieben"
         # Lokaler Kontakt hat jetzt eine vcard_uid
         updated = store.get_by_id(contact.id)
         assert updated.vcard_uid == f"elderberry-contact-{contact.id}"
@@ -1153,7 +1155,7 @@ class TestWAFUserAgent:
         with patch(
             "elder_berry.tools.carddav_sync.httpx.put", return_value=resp
         ) as mock_put:
-            client._create_new_vcard(contact)
+            client._create_new_vcard(contact, contact_store=MagicMock())
 
         headers = mock_put.call_args.kwargs["headers"]
         assert headers["User-Agent"] == USER_AGENT
@@ -1206,3 +1208,534 @@ class TestWAFUserAgent:
         ]
 
         assert ohne_header == [], f"httpx-Aufrufe ohne UA in Zeile {ohne_header}"
+
+
+# ══ STOPP-4 (#1799 mit #1806-#1809): keine Neuanlage, stabile Zuordnung, ══
+# ══ NOTE bleibt, kein Leer-PUT, Sync-Sperre                              ══
+
+_BASE = "/remote.php/dav/addressbooks/users/testuser/contacts/"
+_HOST = "https://cloud.example.com"
+USER_ID = "@user:matrix.org"
+
+
+def _vc(uid: str, fn: str, *extra: str) -> str:
+    lines = ["BEGIN:VCARD", "VERSION:3.0"]
+    if uid:
+        lines.append(f"UID:{uid}")
+    lines += [f"FN:{fn}", f"N:;{fn};;;", *extra, "END:VCARD", ""]
+    return "\r\n".join(lines)
+
+
+class _FakeNC:
+    """Nextcloud-Attrappe: PROPFIND/GET/PUT auf einem dict href -> vCard.
+
+    Dateinamen sind absichtlich != UID (wie bei Fremd-Clients), damit der
+    teure Scan in _find_vcard_href greift. PUT respektiert If-None-Match.
+    """
+
+    def __init__(self, cards: dict[str, str]) -> None:
+        self.cards = {f"{_BASE}{k}": v for k, v in cards.items()}
+        self.puts: list[tuple[str, dict[str, str]]] = []
+        self.fail_get: dict[str, object] = {}  # href-Dateiname -> Status/Exception
+
+    def request(self, method, url, **kw):
+        self.propfinds = getattr(self, "propfinds", 0) + 1
+        body = "".join(
+            f"<d:response><d:href>{h}</d:href></d:response>" for h in self.cards
+        )
+        return MagicMock(
+            status_code=207,
+            text=f'<d:multistatus xmlns:d="DAV:">{body}</d:multistatus>',
+        )
+
+    def get(self, url, **kw):
+        href = url[len(_HOST):]
+        fail = self.fail_get.get(href.rsplit("/", 1)[-1])
+        if isinstance(fail, Exception):
+            raise fail
+        if fail is not None:
+            return MagicMock(status_code=fail, text="")
+        if href in self.cards:
+            return MagicMock(status_code=200, text=self.cards[href])
+        return MagicMock(status_code=404, text="")
+
+    def put(self, url, content=b"", headers=None, **kw):
+        href = url[len(_HOST):]
+        headers = dict(headers or {})
+        self.puts.append((href, headers))
+        if headers.get("If-None-Match") == "*" and href in self.cards:
+            return MagicMock(status_code=412)
+        self.cards[href] = content.decode("utf-8")
+        return MagicMock(status_code=201)
+
+    def files(self) -> list[str]:
+        return sorted(h.rsplit("/", 1)[-1] for h in self.cards)
+
+    def card(self, filename: str) -> str:
+        return self.cards[f"{_BASE}{filename}"]
+
+    def patches(self):
+        mod = "elder_berry.tools.carddav_sync.httpx"
+        return (
+            patch(f"{mod}.request", self.request),
+            patch(f"{mod}.get", self.get),
+            patch(f"{mod}.put", self.put),
+        )
+
+
+def _run(nc: _FakeNC, fn):
+    p1, p2, p3 = nc.patches()
+    with p1, p2, p3:
+        return fn()
+
+
+@pytest.fixture
+def cstore(tmp_path: Path) -> ContactStore:
+    s = ContactStore(db_path=tmp_path / "stopp4.db")
+    yield s
+    s.close()
+
+
+class TestNoRecreate:
+    """V1: Für Kontakte mit vcard_uid wird NIE neu angelegt."""
+
+    def test_sync_does_not_resurrect_contact_deleted_in_nc(self, client, cstore):
+        """#1806 S-B: Leiche mit Adresse (in Push-Auswahl), vCard in NC weg."""
+        nc = _FakeNC({"a.vcf": _vc("uuid-a", "Anna")})
+        cstore.add(USER_ID, "Anna", vcard_uid="uuid-a")
+        cstore.add(
+            USER_ID, "Nadine Zuhause", vcard_uid="4a4ff1ca", address="Weg 1, 04109 Leipzig"
+        )
+
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+
+        assert nc.files() == ["a.vcf"]  # keine elderberry-Kopie
+        assert nc.puts == []
+        assert result.skipped == 1
+        assert result.pushed == 0
+        assert cstore.find_by_name(USER_ID, "Nadine Zuhause").vcard_uid == "4a4ff1ca"
+
+    def test_second_sync_keeps_uid_no_relink_to_copy(self, client, cstore):
+        """Früher: Kopie angelegt, nächster Pull hängte lokal per Name um."""
+        nc = _FakeNC({"a.vcf": _vc("uuid-a", "Anna")})
+        cstore.add(USER_ID, "Nadine", vcard_uid="gone", address="Weg 1, 04109 Leipzig")
+        for _ in range(2):
+            _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.files() == ["a.vcf"]
+        assert cstore.find_by_name(USER_ID, "Nadine").vcard_uid == "gone"
+
+    def test_push_contacts_with_uid_never_creates(self, client, cstore):
+        nc = _FakeNC({"a.vcf": _vc("uuid-a", "Anna")})
+        leiche = cstore.add(USER_ID, "Weg", vcard_uid="gone", role="x")
+        result = _run(
+            nc, lambda: client.push_contacts([leiche], contact_store=cstore)
+        )
+        assert nc.puts == []
+        assert result.skipped == 1
+
+    def test_local_only_contact_is_created_with_if_none_match(self, client, cstore):
+        nc = _FakeNC({})
+        c = cstore.add(USER_ID, "Zuhause", address="Musterstr. 5, 12345 Berlin")
+
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+
+        assert result.pushed == 1
+        assert nc.files() == [f"elderberry-contact-{c.id}.vcf"]
+        assert nc.puts[0][1]["If-None-Match"] == "*"
+        assert cstore.get_by_id(c.id).vcard_uid == f"elderberry-contact-{c.id}"
+
+    def test_create_without_store_is_refused(self, client):
+        nc = _FakeNC({})
+        result = _run(nc, lambda: client.push_contacts([_make_contact(id=7)]))
+        assert nc.puts == []
+        assert result.skipped == 1
+
+    def test_create_does_not_overwrite_existing_file(self, client, cstore):
+        """#1806 P0.9: PUT ohne If-None-Match hätte die Datei ersetzt."""
+        c = cstore.add(USER_ID, "Neu")
+        existing = _vc("elderberry-contact-x", "Andere Person")
+        nc = _FakeNC({f"elderberry-contact-{c.id}.vcf": existing})
+
+        result = _run(nc, lambda: client.push_contacts([c], contact_store=cstore))
+
+        assert nc.card(f"elderberry-contact-{c.id}.vcf") == existing
+        assert result.skipped == 1
+        assert cstore.get_by_id(c.id).vcard_uid == ""
+
+
+class TestLookupFailClosed:
+    """N1 (nur Test): Lookup-Fehler -> übersprungen, keine Neuanlage."""
+
+    @pytest.mark.parametrize(
+        "failure", [503, 429, httpx.ReadTimeout("langsam")], ids=["503", "429", "timeout"]
+    )
+    def test_lookup_error_skips_contact_and_continues(self, client, cstore, failure):
+        nc = _FakeNC(
+            {
+                "x1.vcf": _vc("uuid-other", "Other"),
+                "x2.vcf": _vc("uuid-b", "Bert", "NOTE:[Rolle: Alt]"),
+            }
+        )
+        nc.fail_get["x1.vcf"] = failure  # Scan nach uuid-a scheitert hier
+        a = cstore.add(USER_ID, "Anna", vcard_uid="uuid-a", role="Freundin")
+        b = cstore.add(USER_ID, "Bert", vcard_uid="uuid-b", role="Neu")
+
+        result = _run(
+            nc,
+            lambda: client.push_contacts(
+                [a, b], uid_href_map={"uuid-b": f"{_BASE}x2.vcf"}, contact_store=cstore
+            ),
+        )
+
+        assert [h for h, _ in nc.puts] == [f"{_BASE}x2.vcf"]  # nur Bert
+        assert result.skipped == 1
+        assert result.pushed == 1
+        assert not any("elderberry" in f for f in nc.files())
+
+
+class TestStableMapping:
+    """V3: Namens-Rückfallregel hängt eine bestehende UID nicht mehr um."""
+
+    @pytest.mark.parametrize("order", [["A", "B"], ["B", "A"]])
+    def test_second_vcard_same_name_is_not_taken(self, client, cstore, order, caplog):
+        cstore.add(USER_ID, "Lisa", vcard_uid="A")
+        nc = _FakeNC({f"{u}x.vcf": _vc(u, "Lisa") for u in order})
+
+        with caplog.at_level("WARNING"):
+            result = _run(nc, lambda: client.sync(cstore, USER_ID))
+
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "A"
+        assert result.skipped == 1
+        assert "zweite vCard gleichen Namens" in caplog.text
+
+    def test_relink_when_old_uid_gone_from_complete_listing(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="OLD")
+        nc = _FakeNC({"n.vcf": _vc("NEW", "Lisa")})
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "NEW"
+
+    def test_no_relink_when_listing_incomplete(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="OLD")
+        nc = _FakeNC({"n.vcf": _vc("NEW", "Lisa"), "o.vcf": _vc("OLD", "Lisa")})
+        nc.fail_get["o.vcf"] = 500  # alte vCard nicht lesbar -> nicht "weg"
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "OLD"
+
+    def test_vcard_without_uid_maps_by_filename_and_creates_no_copy(
+        self, client, cstore
+    ):
+        """#1806 P4: früher legte der erste Sync eine elderberry-Kopie an."""
+        nc = _FakeNC({"ohne-uid.vcf": _vc("", "Ohne Uid", "ADR:;;Weg 1;Ort;;12345;")})
+        for _ in range(2):
+            _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.files() == ["ohne-uid.vcf"]
+        assert cstore.find_by_name(USER_ID, "Ohne Uid").vcard_uid == "href:ohne-uid"
+        # Einmal X-ELDERBERRY-FORMALITY in DIESELBE Datei, danach unverändert.
+        assert [h for h, _ in nc.puts] == [f"{_BASE}ohne-uid.vcf"]
+        assert "If-None-Match" not in nc.puts[0][1]
+
+    def test_filename_identity_never_merges_with_real_uid(self, client, cstore):
+        """Codex PR #455 P2: a.vcf ohne UID (Alice) vs. b.vcf mit UID:a (Bob)."""
+        nc = _FakeNC(
+            {
+                "a.vcf": _vc("", "Alice", "ADR:;;Weg 1;Ort;;12345;"),
+                "b.vcf": _vc("a", "Bob", "ADR:;;Bobweg 2;Ort;;12345;"),
+            }
+        )
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        alice = cstore.find_by_name(USER_ID, "Alice")
+        bob = cstore.find_by_name(USER_ID, "Bob")
+        assert (alice.vcard_uid, bob.vcard_uid) == ("href:a", "a")
+        assert alice.id != bob.id
+        cstore.update(alice.id, notes="nur Alice")
+
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+
+        assert "nur Alice" in nc.card("a.vcf")
+        assert "nur Alice" not in nc.card("b.vcf")
+        assert "Bobweg" in cstore.find_by_name(USER_ID, "Bob").address
+        assert cstore.find_by_name(USER_ID, "Alice").notes == "nur Alice"
+
+    def test_find_href_for_filename_identity_uses_filename_only(self, client):
+        nc = _FakeNC({"a.vcf": _vc("", "Alice"), "x.vcf": _vc("href:a", "Fake")})
+        assert _run(nc, lambda: client._find_vcard_href("href:a")) == f"{_BASE}a.vcf"
+        assert _run(nc, lambda: client._find_vcard_href("href:fehlt")) is None
+
+    def test_pull_into_uses_same_rule(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="A")
+        nc = _FakeNC({"a.vcf": _vc("A", "Lisa"), "b.vcf": _vc("B", "Lisa")})
+        result = _run(nc, lambda: client.pull_into(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "A"
+        assert result.skipped == 1
+        assert nc.puts == []
+
+    def test_reset_aborts_on_unreadable_vcard(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="A")
+        nc = _FakeNC({"a.vcf": _vc("A", "Lisa"), "b.vcf": _vc("B", "Bert")})
+        nc.fail_get["b.vcf"] = 500
+        with pytest.raises(CardDAVSyncError):
+            _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa") is not None
+
+
+class TestNoteKept:
+    """V4: NOTE in NC wird nie entfernt und ohne lokale notes nicht ersetzt."""
+
+    def _setup(self, cstore, nc_note: str | None, **local):
+        extra = ["ADR:;;Weg 1;Leipzig;;04109;"]
+        if nc_note is not None:
+            extra.append(f"NOTE:{nc_note}")
+        nc = _FakeNC({"m.vcf": _vc("uuid-m", "Max", *extra)})
+        cstore.add(
+            USER_ID, "Max", vcard_uid="uuid-m", address="Weg 1, 04109 Leipzig", **local
+        )
+        return nc
+
+    def test_nc_note_survives_sync_for_contact_in_push_selection(self, client, cstore):
+        """#1806 S-D: Kontakt mit Adresse + nachträgliche NC-Notiz."""
+        nc = self._setup(cstore, "Allergie Penicillin")
+        for _ in range(2):
+            _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert "NOTE:Allergie Penicillin" in nc.card("m.vcf")
+
+    def test_role_only_does_not_overwrite_foreign_note(self, client, cstore):
+        nc = self._setup(cstore, "Allergie Penicillin", role="Freund")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert "NOTE:Allergie Penicillin" in nc.card("m.vcf")
+
+    def test_role_only_updates_own_role_marker(self, client, cstore):
+        nc = self._setup(cstore, "[Rolle: Alt]", role="Neu")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert "NOTE:[Rolle: Neu]" in nc.card("m.vcf")
+
+    def test_role_only_adds_note_when_none(self, client, cstore):
+        nc = self._setup(cstore, None, role="Neu")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert "NOTE:[Rolle: Neu]" in nc.card("m.vcf")
+
+    def test_local_notes_are_written(self, client, cstore):
+        nc = self._setup(cstore, "alt", notes="lokal geführt")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert "lokal geführt" in nc.card("m.vcf")
+
+
+class TestNoEmptyPut:
+    """N3: kein PUT ohne inhaltliche Änderung."""
+
+    def _lisa(self, cstore, nc_extra: tuple[str, ...]):
+        nc = _FakeNC(
+            {
+                "l.vcf": _vc(
+                    "uuid-l",
+                    "Lisa",
+                    "TEL;TYPE=CELL:0170 1",
+                    "PHOTO;ENCODING=b;TYPE=JPEG:QUJD",
+                    *nc_extra,
+                )
+            }
+        )
+        cstore.add(
+            USER_ID,
+            "Lisa",
+            vcard_uid="uuid-l",
+            role="Freundin",
+            notes="mag Katzen",
+            formality="persönlich",
+            address="Alte Str. 1, 04109 Leipzig",
+        )
+        return nc
+
+    def test_unchanged_contact_is_not_put(self, client, cstore, caplog):
+        nc = self._lisa(
+            cstore,
+            (
+                "ADR:;;Alte Str. 1;Leipzig;;04109;",
+                "NOTE:[Rolle: Freundin]\\nmag Katzen",
+                "X-ELDERBERRY-FORMALITY:persönlich",
+            ),
+        )
+        with caplog.at_level("INFO"):
+            result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.puts == []
+        assert result.pushed == 0
+        assert result.unchanged == 1
+        assert "Push Lisa: unverändert" in caplog.text
+        assert "Kontakt-Sync fertig in" in caplog.text
+
+    def test_changed_contact_is_put_once_then_unchanged(self, client, cstore):
+        nc = self._lisa(cstore, ())  # NC kennt Rolle/Adresse/Anrede noch nicht
+        first = _run(nc, lambda: client.sync(cstore, USER_ID))
+        second = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert len(nc.puts) == 1
+        assert (first.pushed, second.pushed, second.unchanged) == (1, 0, 1)
+        assert "PHOTO" in nc.card("l.vcf")
+
+    def test_same_content_detects_region_change(self):
+        a = _vc("u", "X", "ADR;TYPE=HOME:;;Weg 1;Leipzig;Sachsen;04109;DE")
+        b = _vc("u", "X", "ADR;TYPE=HOME:;;Weg 1;Leipzig;;04109;DE")
+        assert CardDAVSyncClient._same_content(a, a) is True
+        assert CardDAVSyncClient._same_content(a, b) is False
+
+    def test_same_content_ignores_property_order(self):
+        a = _vc("u", "X", "TEL:1", "EMAIL:a@b.de")
+        b = _vc("u", "X", "EMAIL:a@b.de", "TEL:1")
+        assert CardDAVSyncClient._same_content(a, b) is True
+
+
+class TestSyncLock:
+    """N4: höchstens ein Sync gleichzeitig, sofortige Ablehnung, Freigabe."""
+
+    def test_second_sync_is_refused_immediately(self, client, cstore):
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy, exclusive_sync
+
+        with exclusive_sync("test"):
+            with pytest.raises(CardDAVSyncBusy):
+                client.sync(cstore, USER_ID)
+            with pytest.raises(CardDAVSyncBusy):
+                client.pull_into(cstore, USER_ID)
+            with pytest.raises(CardDAVSyncBusy):
+                client.reset_and_pull(cstore, USER_ID)
+
+    def test_lock_released_after_exception(self, client, cstore):
+        from elder_berry.tools.carddav_sync import exclusive_sync
+
+        with patch.object(client, "pull_contacts", side_effect=RuntimeError("kaputt")):
+            with pytest.raises(RuntimeError):
+                client.sync(cstore, USER_ID)
+        with exclusive_sync("danach"):
+            pass  # wäre ohne Freigabe CardDAVSyncBusy
+
+    def test_parallel_threads_only_one_runs(self, client, cstore):
+        import threading
+
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_pull(*a, **kw):
+            entered.set()
+            release.wait(5)
+            return []
+
+        outcome: list[str] = []
+        with patch.object(client, "pull_contacts", side_effect=slow_pull):
+            t = threading.Thread(target=lambda: client.sync(cstore, USER_ID))
+            t.start()
+            assert entered.wait(5)
+            try:
+                client.sync(cstore, USER_ID)
+                outcome.append("lief")
+            except CardDAVSyncBusy:
+                outcome.append("abgelehnt")
+            release.set()
+            t.join(5)
+        assert outcome == ["abgelehnt"]
+
+
+class TestStoppFourErrorPaths:
+    """Fehlerzweige, die fachlich zählen (Codecov PR #455)."""
+
+    def test_pull_get_exception_marks_listing_incomplete(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="OLD")
+        nc = _FakeNC({"n.vcf": _vc("NEW", "Lisa"), "o.vcf": _vc("OLD", "Lisa")})
+        nc.fail_get["o.vcf"] = httpx.ConnectError("weg")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "OLD"
+
+    def test_failed_update_put_is_not_counted_as_pushed(self, client, cstore):
+        nc = _FakeNC({"m.vcf": _vc("uuid-m", "Max")})
+        nc.put = lambda url, **kw: MagicMock(status_code=500)
+        c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
+        result = _run(
+            nc,
+            lambda: client.push_contacts(
+                [c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore
+            ),
+        )
+        assert (result.pushed, result.skipped, result.unchanged) == (0, 0, 0)
+        assert result.errors == ["PUT Max: Fehler: PUT HTTP 500"]  # Copilot #455
+
+    def test_same_content_unparsable_counts_as_changed(self):
+        assert CardDAVSyncClient._same_content("kaputt", _vc("u", "X")) is False
+
+
+class TestCopilotReview455:
+    """Copilot-Review PR #455 (c033b58), je Befund ein Test."""
+
+    def test_unparsable_vcard_counts_as_failed_read(self, client, cstore):
+        """Parsefehler/ohne FN: Reset bricht ab, kein Umhängen."""
+        cstore.add(USER_ID, "Lisa", vcard_uid="OLD")
+        nc = _FakeNC({"n.vcf": _vc("NEW", "Lisa"), "o.vcf": "kein vcard"})
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "OLD"
+        assert "GET o.vcf: nicht lesbar" in result.errors
+        with pytest.raises(CardDAVSyncError):
+            _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa") is not None
+
+    def test_duplicate_uid_is_neither_taken_nor_pushed(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="D", notes="lokal")
+        nc = _FakeNC({"a.vcf": _vc("D", "Lisa"), "b.vcf": _vc("D", "Bob")})
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.puts == []
+        assert cstore.find_by_name(USER_ID, "Bob") is None
+        assert result.skipped == 3  # 2x Pull + 1x Push
+
+    def test_sync_pull_takes_role_and_notes_from_nc(self, client, cstore):
+        cstore.add(USER_ID, "Max", vcard_uid="m", role="Alt", notes="alt")
+        nc = _FakeNC({"m.vcf": _vc("m", "Max", "NOTE:[Rolle: Neu]\\nneu aus NC")})
+        _run(nc, lambda: client.pull_into(cstore, USER_ID))
+        max_ = cstore.find_by_name(USER_ID, "Max")
+        assert (max_.role, max_.notes) == ("Neu", "neu aus NC")
+        assert nc.puts == []
+
+    def test_no_new_vcard_while_listing_incomplete(self, client, cstore):
+        """Lokaler Kontakt ohne UID + gleichnamige, gerade nicht lesbare vCard."""
+        cstore.add(USER_ID, "Zuhause", address="Weg 1, 04109 Leipzig")
+        nc = _FakeNC({"z.vcf": _vc("uuid-z", "Zuhause")})
+        nc.fail_get["z.vcf"] = 503
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.puts == []
+        assert nc.files() == ["z.vcf"]
+        assert result.skipped == 1
+
+    def test_role_marker_replaced_rest_of_note_kept(self, client, cstore):
+        nc = _FakeNC(
+            {
+                "m.vcf": _vc(
+                    "m", "Max", "ADR:;;Weg 1;Leipzig;;04109;",
+                    "NOTE:[Rolle: Alt]\\nAllergie Penicillin",
+                )
+            }
+        )
+        cstore.add(
+            USER_ID, "Max", vcard_uid="m", role="Neu", address="Weg 1, 04109 Leipzig"
+        )
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        import vobject as _vo
+
+        note = _vo.readOne(nc.card("m.vcf")).note.value
+        assert note == "[Rolle: Neu]\nAllergie Penicillin"
+
+    def test_failed_reads_reported_by_pull_into(self, client, cstore):
+        nc = _FakeNC({"a.vcf": _vc("a", "A"), "b.vcf": _vc("b", "B")})
+        nc.fail_get["b.vcf"] = 503
+        result = _run(nc, lambda: client.pull_into(cstore, USER_ID))
+        assert result.errors == ["GET b.vcf: nicht lesbar"]
+
+    def test_missing_uid_after_complete_listing_needs_no_scan(self, client, cstore):
+        nc = _FakeNC({f"x{i}.vcf": _vc(f"u{i}", f"P{i}") for i in range(5)})
+        cstore.add(USER_ID, "Leiche", vcard_uid="gone", address="Weg 1, 04109 Leipzig")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.propfinds == 1  # nur das Pull-Listing, kein Such-Scan
+
+
+def test_reset_aborts_on_duplicate_uid_before_deleting(client, cstore):
+    """Codex PR #455 (a14efeb): Reset löschte erst, übersprang dann beide."""
+    cstore.add(USER_ID, "Lisa", vcard_uid="D")
+    cstore.add(USER_ID, "Tom", vcard_uid="t")
+    nc = _FakeNC({"a.vcf": _vc("D", "Lisa"), "b.vcf": _vc("D", "Bob")})
+    with pytest.raises(CardDAVSyncError, match="mehrfach"):
+        _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
+    assert len(cstore.list_all(USER_ID, 10)) == 2

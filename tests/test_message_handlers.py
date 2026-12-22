@@ -2522,3 +2522,31 @@ class TestHandleLocationMessage:
             channel.send_text.assert_not_called()
 
         run_async(_test())
+
+
+# ── #1799 N5: ehrliche Meldung nach Timeout des Kontakt-Syncs ──
+
+
+class TestContactSyncTimeoutNotice:
+    def _timeout(self, handler, command):
+        async def _test():
+            with patch(
+                "elder_berry.comms.message_handlers.asyncio.wait_for",
+                side_effect=asyncio.TimeoutError,
+            ):
+                await handler.handle_remote_command(_make_msg("kontakte sync"), command)
+
+        run_async(_test())
+
+    def test_contact_sync_says_still_running_without_error_log(
+        self, handler, channel, caplog
+    ):
+        with caplog.at_level("WARNING"):
+            self._timeout(handler, "contact_sync")
+        text = channel.send_text.call_args[0][1]
+        assert "läuft noch im Hintergrund" in text
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+    def test_other_command_keeps_timeout_message(self, handler, channel):
+        self._timeout(handler, "status")
+        assert "Zeitüberschreitung" in channel.send_text.call_args[0][1]
