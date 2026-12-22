@@ -20,6 +20,26 @@ def _with_default_tag(name: str) -> str:
     return name if ":" in name else f"{name}:latest"
 
 
+def model_names_match(a: str, b: str) -> bool:
+    """Gleiches Ollama-Modell? ``llama3`` == ``llama3:latest`` (B1-Regel)."""
+    return _with_default_tag(a.strip()) == _with_default_tag(b.strip())
+
+
+def listed_model_names(tags_payload: object) -> list[str]:
+    """Modellnamen aus einer ``/api/tags``-Antwort; Kaputtes wird ignoriert."""
+    if not isinstance(tags_payload, dict):
+        return []
+    names: list[str] = []
+    for entry in tags_payload.get("models") or []:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("name", "model"):
+            value = entry.get(key)
+            if isinstance(value, str) and value not in names:
+                names.append(value)
+    return names
+
+
 class OllamaClient(LLMClient):
     name = "ollama"
 
@@ -52,18 +72,12 @@ class OllamaClient(LLMClient):
             resp = httpx.get(f"{self.base_url}/api/tags", timeout=PROBE_TIMEOUT)
             if resp.status_code != 200:
                 return False
-            models = resp.json().get("models") or []
+            names = listed_model_names(resp.json())
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             logger.info("Ollama-Modellprüfung fehlgeschlagen: %s", exc)
             return False
-        wanted = _with_default_tag(self.model)
-        for entry in models:
-            if not isinstance(entry, dict):
-                continue
-            for key in ("name", "model"):
-                value = entry.get(key)
-                if isinstance(value, str) and _with_default_tag(value) == wanted:
-                    return True
+        if any(model_names_match(n, self.model) for n in names):
+            return True
         logger.info("Ollama-Modell %s fehlt unter %s", self.model, self.base_url)
         return False
 

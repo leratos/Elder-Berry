@@ -736,7 +736,7 @@ def run_agent(port: int = 8090):
         sys.exit(1)
 
     print("\n─── Saleria Agent-Modus (TowerServer) ───")
-    print("  Endpunkte: /status, /tts, /stt, /action, /screenshot")
+    print("  Endpunkte: /status, /tts, /stt, /action, /screenshot, /llm/models, /llm/chat")
     print(f"  Port: {port}")
     print(
         f"  Token: {'aus Env' if os.environ.get('ELDER_BERRY_TOWER_TOKEN') == tower_token else 'aus SecretStore'}"

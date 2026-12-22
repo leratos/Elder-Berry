@@ -1,6 +1,7 @@
 """TowerServer – FastAPI-Service für Tower-Dienste.
 
-Exponiert TTS, STT, PC-Steuerung und Screenshot über HTTP.
+Exponiert TTS, STT, PC-Steuerung, Screenshot und (B3 #1881) einen
+Chat-Fallback auf das lokale Ollama (``/llm/models``, ``/llm/chat``) über HTTP.
 Läuft auf dem Tower-PC und wird vom Server via SSH-Tunnel erreicht.
 
 Phase 57.3: Alle Endpoints sind mit ``X-Saleria-Tower-Token`` geschützt.
@@ -340,6 +341,12 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Elder-Berry Tower Server", lifespan=lifespan)
 app.add_middleware(TowerTokenMiddleware)
+
+# B3 (a2) #1881 T1: Chat-Fallback fuer den Rootserver. Liegt hinter derselben
+# Token-Middleware; nur /llm/models und /llm/chat, keine Ollama-Admin-Pfade.
+from tower.llm_proxy import create_llm_router  # noqa: E402
+
+app.include_router(create_llm_router())
 
 
 @app.get("/status")
