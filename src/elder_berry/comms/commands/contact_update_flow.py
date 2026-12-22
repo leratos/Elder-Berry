@@ -23,7 +23,13 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from elder_berry.comms.commands.base import CommandResult
-from elder_berry.tools.contact_change import ContactChange, PatchPlan
+from elder_berry.tools.contact_change import (
+    FORMALITY_FOERMLICH,
+    FORMALITY_LOCKER,
+    LOCAL_FIELDS,
+    ContactChange,
+    PatchPlan,
+)
 from elder_berry.tools.vcard_patcher import VCardPatcher, VCardPatchQuestion
 
 if TYPE_CHECKING:
@@ -54,7 +60,9 @@ class ContactUpdateFlow:
     def propose(self, contact: Contact, change: ContactChange) -> CommandResult:
         """Vorher/Nachher-Frage erzeugen; schreibt nichts."""
         try:
-            if contact.vcard_uid:
+            # Rolle/Anrede sind Elder-Berry-Felder: immer lokal, auch bei
+            # Nextcloud-Kontakten -- der Sync überträgt sie danach.
+            if contact.vcard_uid and change.field not in LOCAL_FIELDS:
                 return self._propose_nextcloud(contact, change)
             return self._propose_local(contact, change)
         except VCardPatchQuestion as q:
@@ -104,7 +112,10 @@ class ContactUpdateFlow:
             return self._needs_input(
                 f"{contact.name} – {plan.label} ist schon {plan.after}."
             )
-        return self._question(contact, plan, {"mode": "local", "updates": updates})
+        synced = bool(contact.vcard_uid)
+        return self._question(
+            contact, plan, {"mode": "local", "updates": updates, "synced": synced}
+        )
 
     def _question(
         self, contact: Contact, plan: PatchPlan, extra: dict[str, Any]
@@ -116,7 +127,9 @@ class ContactUpdateFlow:
             )
         else:
             body = f"📇 {contact.name} – {plan.label}: {plan.before} → {plan.after}"
-        if extra["mode"] == "local":
+        if extra["mode"] == "local" and extra.get("synced"):
+            body += "\n(Wird lokal gespeichert und beim nächsten Sync nach Nextcloud übertragen.)"
+        elif extra["mode"] == "local":
             body += "\n(Nur lokal gespeichert, dieser Kontakt ist nicht in Nextcloud.)"
         return CommandResult(
             command=COMMAND,
@@ -225,11 +238,12 @@ class ContactUpdateFlow:
                 success=False,
                 text=f"{data.get('name')} gibt es nicht mehr. Nichts geändert.",
             )
+        where = "" if data.get("synced") else " (nur lokal)"
         return CommandResult(
             command=COMMAND,
             success=True,
             text=(
-                f"📇 Gespeichert (nur lokal): {contact.name} – {data.get('label')}: "
+                f"📇 Gespeichert{where}: {contact.name} – {data.get('label')}: "
                 f"{data.get('after')}"
             ),
         )
@@ -259,6 +273,15 @@ class ContactUpdateFlow:
         if change.field == "note":
             after = change.value.strip()
             return PatchPlan(label, contact.notes or "(keine)", after), {"notes": after}
+        if change.field == "role":
+            after = change.value.strip()
+            return PatchPlan(label, contact.role or "(keine)", after), {"role": after}
+        if change.field == "formality":
+            after = cls.normalize_formality(change.value)
+            return (
+                PatchPlan(label, contact.formality or "(keine)", after),
+                {"formality": after},
+            )
         if change.field == "phone":
             value = VCardPatcher.normalize_phone(change.value)
             items = contact.get_phones_list()
@@ -273,6 +296,18 @@ class ContactUpdateFlow:
         return (
             PatchPlan(label, before, value if not change.add else f"{before} + {value}"),
             {"emails": json.dumps(new_items)},
+        )
+
+    @staticmethod
+    def normalize_formality(value: str) -> str:
+        """Anrede auf "förmlich" bzw. "locker" abbilden; sonst Rückfrage."""
+        word = value.strip().lower()
+        if word in FORMALITY_FOERMLICH:
+            return "förmlich"
+        if word in FORMALITY_LOCKER:
+            return "locker"
+        raise VCardPatchQuestion(
+            "Anrede bitte als 'förmlich' (Sie) oder 'locker' (Du) angeben."
         )
 
     @staticmethod

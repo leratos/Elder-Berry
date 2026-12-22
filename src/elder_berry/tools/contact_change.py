@@ -11,7 +11,28 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-FieldName = Literal["address", "phone", "email", "birthday", "note"]
+FieldName = Literal[
+    "address", "phone", "email", "birthday", "note", "role", "formality"
+]
+
+#: Elder-Berry-eigene Felder: nur lokal geändert, der Sync überträgt sie
+#: (Rollen-Marker in NOTE bzw. X-ELDERBERRY-FORMALITY).
+LOCAL_FIELDS: frozenset[str] = frozenset({"role", "formality"})
+
+#: Anrede-Synonyme -> gespeicherter Wert (auch von contact_add genutzt).
+FORMALITY_FOERMLICH = frozenset({"förmlich", "formell", "sie", "höflich", "distanziert"})
+FORMALITY_LOCKER = frozenset(
+    {
+        "locker",
+        "informell",
+        "du",
+        "persönlich",
+        "freundschaftlich",
+        "casual",
+        "vertraut",
+        "familiär",
+    }
+)
 
 #: Typ-Kürzel je Feld: "" = ohne Typangabe, sonst vCard-TYPE (klein).
 FIELD_KINDS: dict[str, tuple[str, ...]] = {
@@ -20,6 +41,8 @@ FIELD_KINDS: dict[str, tuple[str, ...]] = {
     "email": ("home", "work"),
     "birthday": (),
     "note": (),
+    "role": (),
+    "formality": (),
 }
 
 _LABELS: dict[tuple[str, str], str] = {
@@ -35,6 +58,8 @@ _LABELS: dict[tuple[str, str], str] = {
     ("email", "work"): "Arbeits-E-Mail",
     ("birthday", ""): "Geburtstag",
     ("note", ""): "Notiz",
+    ("role", ""): "Rolle",
+    ("formality", ""): "Anrede",
 }
 
 

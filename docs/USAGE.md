@@ -76,7 +76,7 @@ Wenn ein Kontakt zum Absender existiert (Phase 29), wird dessen Kontext
 | `wer ist <Name>?` | Kontakt abrufen (kein Treffer → LLM beantwortet) |
 | `kontakte` | Alle Kontakte anzeigen |
 | `kontakte suche <Begriff>` | Volltextsuche |
-| `ändere <Name>s <Feld> auf <Wert>` | Kontakt ändern, mit Vorher/Nachher-Rückfrage (Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, Notiz) |
+| `ändere <Name>s <Feld> auf <Wert>` | Kontakt ändern, mit Vorher/Nachher-Rückfrage (Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, Notiz, Rolle, Anrede; Rolle/Anrede werden lokal geführt und per Sync übertragen) |
 | `neue Handynummer für <Name>: <Nummer>` | Nummer ersetzen (mit Rückfrage); `zusätzliche E-Mail für <Name>: …` fügt hinzu |
 | `<Name>s Geburtstag ist jetzt <Datum>` / `<Name> ist umgezogen nach <Adresse>` | weitere natürliche Formen |
 | `kontakt <Name>: feld=wert` | formale Form, ebenfalls mit Rückfrage |

@@ -31,6 +31,7 @@ from elder_berry.comms.commands.base import (
     HandlerContext,
 )
 from elder_berry.comms.commands.contact_update_flow import ContactUpdateFlow
+from elder_berry.tools.contact_change import FORMALITY_FOERMLICH, FORMALITY_LOCKER
 from elder_berry.comms.commands.contact_update_parser import (
     CONTACT_UPDATE_NATURAL_PATTERNS,
     CONTACT_UPDATE_PATTERN,
@@ -117,17 +118,8 @@ CONTACT_GROUP_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-_FORMALITY_FOERMLICH = {"förmlich", "formell", "sie", "höflich", "distanziert"}
-_FORMALITY_LOCKER = {
-    "locker",
-    "informell",
-    "du",
-    "persönlich",
-    "freundschaftlich",
-    "casual",
-    "vertraut",
-    "familiär",
-}
+_FORMALITY_FOERMLICH = FORMALITY_FOERMLICH
+_FORMALITY_LOCKER = FORMALITY_LOCKER
 
 
 _FIELD_ALIASES: dict[str, str] = {
@@ -266,7 +258,8 @@ class ContactCommandHandler(CommandHandler):
             "kontakt: Name, Rolle, Email, Anrede – Kontakt anlegen",
             "ändere <Name>s <Feld> auf <Wert> – Kontakt ändern, mit Rückfrage "
             "(Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, "
-            "Notiz; z.B. ändere Lisas Adresse auf Musterstr. 1, 04109 Leipzig)",
+            "Notiz, Rolle, Anrede; z.B. ändere Lisas Adresse auf Musterstr. 1, "
+            "04109 Leipzig)",
             "neue Handynummer für <Name>: <Nummer> – Nummer ersetzen (mit Rückfrage)",
             "kontakt <Name>: feld=wert – Kontakt ändern (mit Rückfrage)",
             "wer ist <Name>? – Kontakt abrufen",
@@ -964,6 +957,7 @@ HELP_SECTION_CONTACT = """Kontakte:
   kontakt: Name, Rolle, Email, Anrede -- Kontakt anlegen
   aendere Lisas Adresse auf <Strasse Nr, PLZ Ort> -- Kontakt aendern (mit Rueckfrage)
   neue Handynummer fuer <Name>: <Nummer> / <Name>s Geburtstag ist jetzt <Datum>
+  <Name>s Rolle ist jetzt <Rolle> / <Name>s Anrede ist jetzt locker|foermlich
   wer ist <Name>? -- Kontakt abrufen
   kontakte / kontakte suche <Begriff>
   kontakt loeschen #<ID>

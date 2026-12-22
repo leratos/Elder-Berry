@@ -261,3 +261,38 @@ def test_href_uid_contact_is_found_by_filename(client, store):
     nc.run(lambda: flow.confirm(r.pending_data))
     assert store.get_by_id(c.id).address == "Neu 3, 33333 C"
     assert store.get_by_id(c.id).vcard_uid == "href:ohne-uid"
+
+
+class TestRoleAndFormality:
+    """Nachpflege Lera 2026-12-22: Rolle/Anrede lokal, mit Rückfrage."""
+
+    def test_role_of_nc_contact_changes_locally_without_http(self, client, store):
+        nc, c, flow = _setup(client, store, role="Freundin")
+        r = nc.run(lambda: flow.propose(c, ContactChange("role", "Schwester")))
+        assert r.pending_confirmation
+        assert "Freundin → Schwester" in r.text
+        assert "beim nächsten Sync" in r.text
+        assert nc.puts == []
+        done = flow.confirm(r.pending_data)
+        assert done.text.startswith("📇 Gespeichert: Lisa – Rolle: Schwester")
+        assert store.get_by_id(c.id).role == "Schwester"
+
+    def test_role_reaches_nc_on_next_sync(self, client, store):
+        nc, c, flow = _setup(client, store, role="Freundin")
+        r = flow.propose(c, ContactChange("role", "Schwester"))
+        flow.confirm(r.pending_data)
+        nc.run(lambda: client.sync(store, USER))
+        assert "[Rolle: Schwester]" in vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value
+
+    @pytest.mark.parametrize(("word", "stored"), [("du", "locker"), ("Sie", "förmlich")])
+    def test_formality_synonyms(self, store, word, stored):
+        c = store.add(USER, "Max", formality="förmlich" if stored == "locker" else "locker")
+        flow = ContactUpdateFlow(store, USER, None)
+        r = flow.propose(c, ContactChange("formality", word))
+        flow.confirm(r.pending_data)
+        assert store.get_by_id(c.id).formality == stored
+
+    def test_unknown_formality_asks(self, store):
+        c = store.add(USER, "Max")
+        r = ContactUpdateFlow(store, USER, None).propose(c, ContactChange("formality", "lässig"))
+        assert r.kind == "needs_input" and "förmlich" in r.text

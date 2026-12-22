@@ -141,6 +141,9 @@ class VCardPatcher:
         if change.field == "birthday":
             new = cls.normalize_birthday(change.value)
             return cls._apply_single(card, "bday", new)
+        if change.field != "note":
+            # Rolle/Anrede sind lokal geführt (ContactUpdateFlow), nie per Patch.
+            raise ValueError(f"Feld {change.field!r} wird nicht in der vCard gepatcht")
         existing = str(card.note.value) if hasattr(card, "note") else ""
         new = cls.note_with_marker(existing, change.value, role)
         return cls._apply_single(card, "note", new)

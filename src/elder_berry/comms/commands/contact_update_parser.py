@@ -12,7 +12,8 @@ Natürliche Formen (E2, ``CONTACT_UPDATE_NATURAL_PATTERNS``):
     <Name> ist umgezogen nach|in <Wert>            (Feld = Adresse)
     neue|zusätzliche <Feld> von|für <Name>: <Wert>  / … ist <Wert>
 
-Felder nur aus K1 (Adresse, Telefon, E-Mail, Geburtstag, Notiz) mit Typen
+Felder aus K1 (Adresse, Telefon, E-Mail, Geburtstag, Notiz) mit Typen, dazu
+Rolle und Anrede (lokal geführt, Nachpflege Lera 2026-12-22)
 (Handy/Festnetz/Arbeit, privat/Arbeit). Genau EIN Feld pro Befehl.
 """
 
@@ -69,12 +70,15 @@ FIELD_WORDS: dict[str, tuple[FieldName, str]] = {
     "notizen": ("note", ""),
     "anmerkung": ("note", ""),
     "vermerk": ("note", ""),
+    "rolle": ("role", ""),
+    "beziehung": ("role", ""),
+    "anrede": ("formality", ""),
 }
 
 #: Bewusst NICHT änderbar in F16 (K1): freundliche Absage statt Fallthrough.
 NAME_WORDS = frozenset({"name", "namen", "vorname", "nachname"})
 
-ALLOWED_DISPLAY = "Adresse, Telefon, E-Mail, Geburtstag, Notiz"
+ALLOWED_DISPLAY = "Adresse, Telefon, E-Mail, Geburtstag, Notiz, Rolle, Anrede"
 
 _FIELD_ALT = "|".join(
     re.escape(w)

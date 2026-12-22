@@ -130,10 +130,23 @@ def test_command_key_roundtrip_for_pick():
 
 def test_one_field_per_command_and_k1_only():
     assert "ein Feld" in P.parse_formal("kontakt #3: adresse=A, telefon=1").problem
-    assert "nicht ändern" in P.parse_formal("kontakt Lisa: rolle=Freundin").problem
+    assert "nicht ändern" in P.parse_formal("kontakt Lisa: firma=ACME").problem
 
 
 def test_genitive_candidates():
     assert P.genitive_candidates("Lisas") == ("Lisa", "Lisas")
     assert P.genitive_candidates("Klaus'") == ("Klaus",)
     assert P.genitive_candidates("Bo") == ("Bo",)
+
+
+@pytest.mark.parametrize(
+    ("text", "change"),
+    [
+        ("ändere Lisas Rolle auf Schwester", ContactChange("role", "Schwester")),
+        ("Lisas Anrede ist jetzt locker", ContactChange("formality", "locker")),
+        ("kontakt Lisa: beziehung=Nachbarin", ContactChange("role", "Nachbarin")),
+    ],
+)
+def test_role_and_formality(text, change):
+    parsed = P.parse_formal(text) or P.parse_natural(text)
+    assert parsed is not None and parsed.change == change
