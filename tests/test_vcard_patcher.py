@@ -192,3 +192,12 @@ class TestCopilotReview456:
         plan = VCardPatcher.plan(text, ContactChange("phone", "0341 9", "home"))
         tels = [str(t.value) for t in vobject.readOne(plan.new_vcard).contents["tel"]]
         assert tels == ["0170 1", "0341 9"]
+
+
+def test_fax_is_never_overwritten():
+    """Codex PR #456: HOME,FAX ist kein Festnetz-Sprachanschluss."""
+    text = REAL.replace("TEL;TYPE=HOME:0341 2", "TEL;TYPE=HOME,FAX:0341 FAX0")
+    plan = VCardPatcher.plan(text, ContactChange("phone", "0341 9999", "home"))
+    tels = [(str(t.value), sorted(t.params["TYPE"])) for t in vobject.readOne(plan.new_vcard).contents["tel"]]
+    assert ("0341 FAX0", ["FAX", "HOME"]) in tels
+    assert ("0341 9999", ["HOME"]) in tels

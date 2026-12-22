@@ -38,6 +38,7 @@ _KIND_TYPES: dict[str, frozenset[str]] = {
     "home": frozenset({"HOME"}),
     "work": frozenset({"WORK"}),
 }
+_NON_VOICE = frozenset({"FAX", "PAGER", "MODEM"})
 _KIND_LABEL = {"cell": "Handy", "home": "privat", "work": "Arbeit"}
 _NONE = "(keine)"
 
@@ -229,13 +230,19 @@ class VCardPatcher:
     def _apply_multi(
         cls, card: Any, prop: str, change: ContactChange, value: str, what: str
     ) -> tuple[str, str]:
-        lines = card.contents.get(prop, [])
+        all_lines = card.contents.get(prop, [])
+        # Fax/Pager/Modem sind keine Sprechnummern: nie als Ziel wählen, sonst
+        # ginge die Faxnummer verloren (Codex PR #456).
+        lines = [
+            line for line in all_lines if not cls._types(line) & _NON_VOICE
+        ] if prop == "tel" else all_lines
         if change.add:
+            lines = list(lines)  # Stand VOR dem Hinzufügen
             line = card.add(prop)
             line.value = value
             if change.kind:
                 line.type_param = change.kind.upper()
-            current = ", ".join(str(x.value) for x in lines[:-1]) or _NONE
+            current = ", ".join(str(x.value) for x in lines) or _NONE
             return current, f"{current} + {value}" if current != _NONE else value
         targets = cls._matching(lines, change.kind) if change.kind else lines
         if len(targets) > 1:
