@@ -247,7 +247,7 @@ def test_ja_without_local_llm_is_refused(env):
 def test_typed_privacy_on_without_local_llm_is_refused(env):
     """PA1."""
     text = env.say("privacy an")
-    assert "Lokales Sprachmodell nicht erreichbar" in text
+    assert "Lokales Sprachmodell" in text and "NICHT eingeschaltet" in text
     assert env.privacy.is_enabled is False
 
 
@@ -323,7 +323,7 @@ def test_local_llm_probe_does_not_touch_network_at_startup(monkeypatch):
 
     class _Router:
         @property
-        def fallback_available(self) -> bool:
+        def fallback_model_available(self) -> bool:
             calls.append("probe")
             raise OSError("ReadError")
 

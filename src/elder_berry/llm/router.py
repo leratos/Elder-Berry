@@ -281,3 +281,16 @@ class LLMRouter(LLMClient):
     def fallback_available(self) -> bool:
         """Ist das Fallback-Backend erreichbar?"""
         return self._fallback.is_available()
+
+    @property
+    def fallback_model_available(self) -> bool:
+        """Ist das Fallback-Backend erreichbar UND sein Chat-Modell vorhanden?
+
+        STOPP-5b (#1859 B1): Grundlage der Privatmodus-Probe. Backends ohne
+        Modellprüfung (kein ``model_available``) fallen auf
+        :meth:`LLMClient.is_available` zurück.
+        """
+        check = getattr(self._fallback, "model_available", None)
+        if callable(check):
+            return bool(check())
+        return self._fallback.is_available()

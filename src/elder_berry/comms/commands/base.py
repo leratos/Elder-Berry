@@ -504,7 +504,11 @@ class HandlerContext:
     privacy_state: PrivacyState | None = None
     local_llm_probe: Callable[[], bool] | None = None
     """STOPP-5 (#1837 S5-3b): Ist das lokale Sprachmodell erreichbar? Wird vor
-    jedem Einschalten des Privatmodus gefragt (LLMRouter.fallback_available)."""
+    jedem Einschalten des Privatmodus gefragt. STOPP-5b (#1859 B1): prüft das
+    konfigurierte Chat-Modell (LLMRouter.fallback_model_available). Fehlt die
+    Probe, wird NICHT eingeschaltet (B2, fail-closed)."""
+    local_llm_name: str | None = None
+    """Name des lokalen Chat-Modells für die Absage (LLMRouter.fallback_name)."""
 
     # --- Tools ---
     weather: WeatherClient | None = None

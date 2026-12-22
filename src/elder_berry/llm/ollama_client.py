@@ -1,5 +1,7 @@
 """Ollama-Client – lokales LLM auf dem Tower."""
 
+import logging
+
 import httpx
 
 from .base import LLMClient
@@ -8,6 +10,14 @@ OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_MODEL = "phi4:14b"
 VISION_MODEL = "llava:7b"
 TIMEOUT = 120.0
+PROBE_TIMEOUT = 3.0
+
+logger = logging.getLogger(__name__)
+
+
+def _with_default_tag(name: str) -> str:
+    """Ollama-Modellname mit Tag; ohne Tag gilt ``:latest``."""
+    return name if ":" in name else f"{name}:latest"
 
 
 class OllamaClient(LLMClient):
@@ -29,6 +39,33 @@ class OllamaClient(LLMClient):
             return resp.status_code == 200
         except (httpx.ConnectError, httpx.TimeoutException):
             return False
+
+    def model_available(self) -> bool:
+        """Ist das konfigurierte Chat-Modell unter ``/api/tags`` gelistet?
+
+        STOPP-5b (#1859 B1): Erreichbarkeit allein reicht nicht. Auf dem
+        Rootserver antwortet ein Embedding-Ollama (nur ``nomic-embed-text``)
+        mit 200, das Chat-Modell fehlt dort aber. Vergleich mit Tag, ein Name
+        ohne Tag gilt als ``:latest``. Jeder Fehler heißt: nicht verfügbar.
+        """
+        try:
+            resp = httpx.get(f"{self.base_url}/api/tags", timeout=PROBE_TIMEOUT)
+            if resp.status_code != 200:
+                return False
+            models = resp.json().get("models") or []
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.info("Ollama-Modellprüfung fehlgeschlagen: %s", exc)
+            return False
+        wanted = _with_default_tag(self.model)
+        for entry in models:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("name", "model"):
+                value = entry.get(key)
+                if isinstance(value, str) and _with_default_tag(value) == wanted:
+                    return True
+        logger.info("Ollama-Modell %s fehlt unter %s", self.model, self.base_url)
+        return False
 
     def generate(self, prompt: str, system: str = "") -> str:
         messages = []

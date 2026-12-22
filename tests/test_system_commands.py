@@ -590,7 +590,19 @@ class TestPrivacyPattern:
 
 class TestPrivacyCommand:
     def _handler(self, state):
-        return SystemCommandHandler(privacy_state=state)
+        # STOPP-5b (#1859 B2): ohne Probe wird nicht eingeschaltet -> explizite
+        # Fake-Probe "lokales Modell verfügbar".
+        return SystemCommandHandler(privacy_state=state, local_llm_probe=lambda: True)
+
+    def test_enable_without_probe_is_refused(self):
+        """STOPP-5b (#1859 B2): fail-closed ohne verdrahtete Probe."""
+        state = PrivacyState()
+        result = SystemCommandHandler(privacy_state=state).execute(
+            "privacy", "privatmodus an"
+        )
+        assert result.success is False
+        assert state.is_enabled is False
+        assert "NICHT eingeschaltet" in result.text
 
     def test_enable(self):
         state = PrivacyState()
