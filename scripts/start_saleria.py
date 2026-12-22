@@ -211,6 +211,49 @@ from elder_berry.comms.allowed_senders import load_allowed_senders  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
+def _llm_fallback_model(store=None) -> str:
+    """Chat-Modell des Fallbacks (B3 #1881 T3).
+
+    Quelle (Priorität): Env ``ELDER_BERRY_LLM_FALLBACK_MODEL`` -> SecretStore
+    ``llm_fallback_model`` -> ``phi4:14b``. Muss dem Tower-Modell
+    (``tower_llm_model`` auf dem Tower) entsprechen, sonst lehnt die Probe ab.
+    """
+    from elder_berry.llm.ollama_client import DEFAULT_MODEL
+
+    env = os.environ.get("ELDER_BERRY_LLM_FALLBACK_MODEL", "").strip()
+    if env:
+        return env
+    if store is not None:
+        try:
+            stored = store.get_or_none("llm_fallback_model")
+        except Exception as e:  # pragma: no cover - defensiv
+            logger.debug("llm_fallback_model nicht lesbar: %s", e)
+            stored = None
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip()
+    return DEFAULT_MODEL
+
+
+def _init_llm_fallback(store=None):
+    """Chat-Fallback des Routers (B3 #1881 T3).
+
+    Mit konfiguriertem Tower (``tower_host``): TowerLLMClient über den
+    TowerAgent (Laptop-Ollama via Tunnel). Ohne Tower: OllamaClient auf
+    localhost (Bot läuft auf dem Rechner mit dem Modell). Das Server-Ollama
+    für Embeddings (Memory/RAG, Rezepte) bleibt davon unberührt.
+    """
+    from elder_berry.llm.ollama_client import OllamaClient
+    from elder_berry.llm.tower_llm_client import TowerLLMClient
+
+    model = _llm_fallback_model(store)
+    tower = _init_tower_agent(store) if store is not None else None
+    if tower is not None:
+        logger.info("LLM-Fallback: Tower-LLM (%s, Modell %s)", tower.host, model)
+        return TowerLLMClient(tower, model=model)
+    logger.info("LLM-Fallback: Ollama localhost (Modell %s)", model)
+    return OllamaClient(model=model)
+
+
 def init_llm(secret_store=None, privacy_state=None):
     """LLMRouter erstellen + persistierten Modus zurücklesen (Phase 98).
 
@@ -227,8 +270,6 @@ def init_llm(secret_store=None, privacy_state=None):
     )
     from elder_berry.llm.router import LLMRouter
 
-    router = LLMRouter.create_default(privacy_state=privacy_state)
-
     # Phase 98 (Bug 2): in /api/llm/mode bzw. im Settings-Dashboard gesetzter
     # Modus wird im SecretStore persistiert, aber bisher beim Start nie
     # zurückgelesen → nach Restart immer api_preferred. Hier nachgezogen.
@@ -241,6 +282,12 @@ def init_llm(secret_store=None, privacy_state=None):
         except Exception as e:  # pragma: no cover - defensiv
             logger.debug("SecretStore für LLM-Mode-Read-Back nicht verfügbar: %s", e)
             store = None
+
+    router = LLMRouter.create_default(
+        privacy_state=privacy_state,
+        fallback_client=_init_llm_fallback(store),
+    )
+
     if store is not None:
         stored = store.get_or_none(LLM_MODE_KEY)
         mode = normalize_llm_mode(stored) or DEFAULT_LLM_MODE

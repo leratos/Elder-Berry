@@ -38,7 +38,7 @@ from elder_berry.comms.handlers.bridge_llmflow import LlmFlowMixin
 from elder_berry.comms.handlers.bridge_picks import PickDispatchMixin
 from elder_berry.comms.handlers.bridge_subcommand import SubCommandMixin
 from elder_berry.comms.pending_confirmation import PendingAction
-from elder_berry.llm.router import LocalLLMUnavailable
+from elder_berry.llm.router import LLMBackendsUnavailable, LocalLLMUnavailable
 from elder_berry.comms.pending_initiative import (
     PendingInitiative,
     PendingInitiativeStore,
@@ -79,6 +79,12 @@ LLM_COMMAND_FALLTHROUGH_NOTICE = (
 PRIVACY_LLM_UNAVAILABLE_NOTICE = (
     "🔒 Privatmodus ist an und das lokale Sprachmodell ist nicht erreichbar. "
     "Mit 'privacy aus' schaltest du ihn ab."
+)
+
+#: B3 #1881 T4: Cloud gestört UND Tower-LLM aus.
+LLM_BACKENDS_UNAVAILABLE_NOTICE = (
+    "Claude ist gerade nicht erreichbar und das lokale Sprachmodell auf dem "
+    "Tower auch nicht. Bitte später nochmal."
 )
 
 
@@ -622,6 +628,13 @@ class BridgeMessageHandler(
                 await self._channel.send_text(msg.room_id, PRIVACY_LLM_UNAVAILABLE_NOTICE)
             except Exception:
                 logger.error("Konnte Privacy-Hinweis nicht senden")
+        except LLMBackendsUnavailable as e:
+            # B3 #1881 T4: ehrliche Meldung, WARNING statt ERROR (kein Alarm).
+            logger.warning("Kein LLM-Backend erreichbar: %s", e)
+            try:
+                await self._channel.send_text(msg.room_id, LLM_BACKENDS_UNAVAILABLE_NOTICE)
+            except Exception:
+                logger.error("Konnte Backend-Hinweis nicht senden")
         except Exception as e:
             logger.error(
                 "Fehler bei Nachrichtenverarbeitung: %s",

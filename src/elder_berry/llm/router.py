@@ -49,6 +49,15 @@ class LocalLLMUnavailable(RuntimeError):
     """
 
 
+class LLMBackendsUnavailable(RuntimeError):
+    """Kein Backend der Kette hat geantwortet (außerhalb des Privatmodus).
+
+    B3 #1881 T4: z.B. Anthropic gestört UND Tower-LLM aus. Unterklasse von
+    RuntimeError (bestehende Aufrufer fangen weiter); die Bridge sendet
+    dafür eine ehrliche Meldung statt "RuntimeError" und loggt WARNING.
+    """
+
+
 class LLMRouter(LLMClient):
     """Wählt zur Laufzeit das beste verfügbare LLM-Backend.
 
@@ -102,6 +111,7 @@ class LLMRouter(LLMClient):
         fallback_model: str | None = None,
         *,
         privacy_state: PrivacyLike | None = None,
+        fallback_client: LLMClient | None = None,
     ) -> "LLMRouter":
         """Router mit Standard-Kette: Anthropic → Ollama (phi4:14b).
 
@@ -110,12 +120,14 @@ class LLMRouter(LLMClient):
                             DEFAULT_ANTHROPIC_MODEL, siehe anthropic_model.py).
             fallback_model: Ollama-Modell    (default: phi4:14b).
             privacy_state:  Optionaler Privacy-Schalter (hart lokal).
+            fallback_client: Fertiges Fallback-Backend (B3 #1881 T3: der
+                            TowerLLMClient); überstimmt ``fallback_model``.
         """
         kwargs_primary = {"model": primary_model} if primary_model else {}
         kwargs_fallback = {"model": fallback_model} if fallback_model else {}
         return cls(
             primary=AnthropicClient(**kwargs_primary),
-            fallback=OllamaClient(**kwargs_fallback),
+            fallback=fallback_client or OllamaClient(**kwargs_fallback),
             privacy_state=privacy_state,
         )
 
@@ -213,7 +225,7 @@ class LLMRouter(LLMClient):
                 f"Alle Kandidaten erschöpft (letzter Fehler: {last_error})."
             )
         mode_hint = f" (Modus: {self._mode})"
-        raise RuntimeError(
+        raise LLMBackendsUnavailable(
             "Kein LLM-Backend verfügbar" + mode_hint + ". "
             f"Alle Kandidaten erschöpft (letzter Fehler: {last_error})."
         )
@@ -294,3 +306,16 @@ class LLMRouter(LLMClient):
         if callable(check):
             return bool(check())
         return self._fallback.is_available()
+
+    @property
+    def fallback_backend(self) -> str:
+        """Backend-Name des Fallbacks (``tower`` bzw. ``ollama``)."""
+        return self._name(self._fallback)
+
+    @property
+    def fallback_status(self) -> str:
+        """``ok`` | ``offline`` | ``model_missing`` (Selfcheck/Dashboard, T5)."""
+        probe = getattr(self._fallback, "probe_status", None)
+        if callable(probe):
+            return str(probe())
+        return "ok" if self._fallback.is_available() else "offline"
