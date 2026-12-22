@@ -1275,3 +1275,11 @@ class TestContactListsWithoutHashId:
         assert "#<ID>" not in text.replace("kontakt löschen #<ID>", "")
         assert "ändere <Name>s <Feld>" in text
         assert "push" not in text
+
+
+def test_single_fulltext_hit_is_offered_for_selection(handler, store) -> None:
+    """Copilot PR #456: Volltext trifft Rollen/Notizen -> nie direkt ändern."""
+    store.add(USER, "Marie", role="Schwester von Lisa")
+    r = handler.execute("contact_update", "ändere Lisas Adresse auf Weg 1, 12345 Ort")
+    assert r.list_type == "contact_pick" and not r.pending_confirmation
+    assert [i["name"] for i in r.list_items] == ["Marie"]

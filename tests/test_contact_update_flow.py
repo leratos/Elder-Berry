@@ -351,7 +351,8 @@ class TestCodexReview456:
 
     def test_uncertain_put_not_accepted_says_so(self, client, store):
         nc, c, done = self._uncertain(client, store, accepted=False)
-        assert not done.success and "nicht der neue Wert" in done.text
+        # Ungleicher Stand kann auch eine fremde Änderung sein -> "unklar".
+        assert not done.success and "unklar" in done.text
         assert store.get_by_id(c.id).address == ""
 
     def test_uncertain_put_and_no_check_possible_is_honest(self, client, store):
@@ -451,3 +452,15 @@ class TestCodexReview456Round5:
         )
         assert not r.pending_confirmation and "nicht eindeutig" in r.text
         assert nc.puts == []
+
+
+def test_href_identity_file_now_has_uid_is_refused(client, store):
+    """Copilot PR #456: UID-lose Datei wurde durch eine vCard mit UID ersetzt."""
+    nc = FakeNC({"ohne-uid.vcf": _vc("fremd-uid", "Fremd")})
+    c = store.add(USER, "Ohne", vcard_uid="href:ohne-uid")
+    r = nc.run(
+        lambda: ContactUpdateFlow(store, USER, client).propose(
+            c, ContactChange("address", "Neu 3, 33333 C")
+        )
+    )
+    assert not r.pending_confirmation and "kontakte sync" in r.text

@@ -400,9 +400,14 @@ class CardDAVSyncClient:
 
         # Zurückschreiben -- F16 E6 (#1822): mit If-Match, damit eine
         # Änderung am Handy zwischen GET und PUT nicht verloren geht.
-        headers = {"Content-Type": "text/vcard; charset=utf-8"}
-        if etag:
-            headers["If-Match"] = etag
+        if not etag:
+            logger.warning(
+                "Push %s: Nextcloud liefert kein ETag -- ohne Konfliktschutz "
+                "schreibe ich nicht, übersprungen",
+                contact.name,
+            )
+            return f"{_OUTCOME_SKIPPED} (kein ETag, kein Konfliktschutz)"
+        headers = {"Content-Type": "text/vcard; charset=utf-8", "If-Match": etag}
         resp = httpx.put(
             url,
             auth=self._auth,
@@ -648,7 +653,13 @@ class CardDAVSyncClient:
         etag = self._etag_of(resp)
         if not etag:
             raise CardDAVSyncError("Nextcloud liefert kein ETag für die vCard")
-        if not vcard_uid.startswith(_FILENAME_UID_PREFIX):
+        if vcard_uid.startswith(_FILENAME_UID_PREFIX):
+            if (found_uid := self.uid_of(resp.text)) is not None:
+                raise CardDAVSyncError(
+                    f"Die Datei trägt inzwischen die UID {found_uid!r} -- bitte "
+                    "erst 'kontakte sync', dann noch einmal"
+                )
+        else:
             found = self.uid_of(resp.text)
             if found != vcard_uid:
                 # Nie eine fremde vCard zur Bearbeitung anbieten.

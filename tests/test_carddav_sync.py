@@ -1256,8 +1256,10 @@ class _FakeNC:
         if fail is not None:
             return MagicMock(status_code=fail, text="")
         if href in self.cards:
-            return MagicMock(status_code=200, text=self.cards[href])
-        return MagicMock(status_code=404, text="")
+            # ETag = Inhalts-Hash: ändert sich mit jedem PUT (wie Nextcloud).
+            etag = f'"{abs(hash(self.cards[href]))}"'
+            return MagicMock(status_code=200, text=self.cards[href], headers={"ETag": etag})
+        return MagicMock(status_code=404, text="", headers={})
 
     def put(self, url, content=b"", headers=None, **kw):
         href = url[len(_HOST):]
@@ -1772,7 +1774,8 @@ class TestSyncIfMatch:
         assert (result.pushed, result.skipped, result.errors) == (0, 1, [])
         assert "inzwischen in Nextcloud geändert" in caplog.text
 
-    def test_no_etag_no_if_match_header(self, client, cstore):
+    def test_no_etag_means_no_unprotected_write(self, client, cstore):
+        """Copilot PR #456: ohne ETag kein PUT ohne Konfliktschutz."""
         c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
         get = MagicMock(return_value=MagicMock(status_code=200, text=_vc("uuid-m", "Max"), headers={}))
         put = MagicMock(return_value=MagicMock(status_code=204))
@@ -1780,5 +1783,8 @@ class TestSyncIfMatch:
             patch("elder_berry.tools.carddav_sync.httpx.get", get),
             patch("elder_berry.tools.carddav_sync.httpx.put", put),
         ):
-            client.push_contacts([c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore)
-        assert "If-Match" not in put.call_args.kwargs["headers"]
+            result = client.push_contacts(
+                [c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore
+            )
+        put.assert_not_called()
+        assert result.skipped == 1

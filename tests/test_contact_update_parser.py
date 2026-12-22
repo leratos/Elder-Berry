@@ -169,3 +169,40 @@ def test_note_with_assignment_text_survives_pick_roundtrip():
     picked = P.parse_formal(f"kontakt #2 {change.as_command_key()}={change.value}")
     assert picked.problem == "" and picked.change == change
     assert "ein Feld" in P.parse_formal("kontakt #2: adresse=A, telefon=1").problem
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mein Handy ist jetzt kaputt",
+        "Meine Schwester ist umgezogen nach Berlin",
+        "Neue Mail von Chef ist da",
+        "Seine Nummer ist jetzt egal",
+        "ändere meine Adresse auf Weg 1, 12345 Ort",
+    ],
+)
+def test_chat_sentences_are_not_updates(text):
+    """Copilot PR #456: normale Sätze gehen ans LLM, nicht an contact_update."""
+    assert P.parse_natural(text) is None
+
+
+def test_ist_form_accepts_complete_phone():
+    parsed = P.parse_natural("neue Handynummer von Lisa ist 0170 1234567")
+    assert parsed.change == ContactChange("phone", "0170 1234567", "cell")
+
+
+def test_typed_second_assignment_is_detected():
+    parsed = P.parse_formal("kontakt #3 adresse=Weg 1, 12345 Ort, phone:cell=0171")
+    assert "ein Feld" in parsed.problem
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('Lisas Notiz ist jetzt mag "Katzen"', 'mag "Katzen"'),
+        ("Lisas Notiz ist jetzt 'ganz wichtig'", "ganz wichtig"),
+        ('ändere Lisas Adresse auf „Weg 1, 12345 Ort“', "Weg 1, 12345 Ort"),
+    ],
+)
+def test_only_enclosing_quote_pair_is_removed(text, value):
+    assert P.parse_natural(text).change.value == value

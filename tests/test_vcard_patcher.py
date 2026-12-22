@@ -164,3 +164,31 @@ def test_impossible_birthdays_ask(value):
 def test_leap_day_without_year_is_allowed():
     assert VCardPatcher.normalize_birthday("29.02.") == "--02-29"
     assert VCardPatcher.normalize_birthday("29.02.2024") == "2024-02-29"
+
+
+class TestCopilotReview456:
+    """Copilot PR #456: weitere Absicherungen."""
+
+    def test_phone_needs_a_digit(self):
+        with pytest.raises(VCardPatchQuestion):
+            VCardPatcher.normalize_phone("(())")
+
+    def test_region_and_country_are_not_put_into_city(self):
+        with pytest.raises(VCardPatchQuestion, match="ohne Bundesland"):
+            VCardPatcher.normalize_address("Weg 1, 12345 Ort, Sachsen, Deutschland")
+
+    def test_several_notes_ask(self):
+        text = REAL.replace("X-FOO:bar", "NOTE:zweite\r\nX-FOO:bar")
+        with pytest.raises(VCardPatchQuestion, match="mehrere Notizen"):
+            VCardPatcher.plan(text, ContactChange("note", "neu"))
+
+    def test_old_role_line_is_kept_as_marker(self):
+        text = REAL.replace("NOTE:[Rolle: Freundin]\\nmag Katzen", "NOTE:Rolle: Nachbarin\\nalt")
+        plan = VCardPatcher.plan(text, ContactChange("note", "neu"), role="")
+        assert plan.after == "[Rolle: Nachbarin]\nneu"
+
+    def test_cell_home_is_not_landline(self):
+        text = REAL.replace("TEL;TYPE=CELL:0170 1\r\nTEL;TYPE=HOME:0341 2", "TEL;TYPE=CELL,HOME:0170 1")
+        plan = VCardPatcher.plan(text, ContactChange("phone", "0341 9", "home"))
+        tels = [str(t.value) for t in vobject.readOne(plan.new_vcard).contents["tel"]]
+        assert tels == ["0170 1", "0341 9"]

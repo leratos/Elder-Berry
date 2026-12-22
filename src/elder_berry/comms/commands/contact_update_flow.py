@@ -270,17 +270,6 @@ class ContactUpdateFlow:
                 current.text, str(data["new_vcard"])
             ):
                 return self._saved(data)
-            if current is not None:
-                return CommandResult(
-                    command=COMMAND,
-                    success=False,
-                    text=(
-                        f"{name}: Die Antwort von Nextcloud ging verloren; dort steht "
-                        "nicht der neue Wert. Ich habe lokal nichts geändert, bitte "
-                        "noch einmal."
-                    ),
-                    kind="needs_input",
-                )
         return CommandResult(
             command=COMMAND,
             success=False,

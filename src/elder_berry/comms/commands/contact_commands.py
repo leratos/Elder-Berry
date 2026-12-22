@@ -406,14 +406,18 @@ class ContactCommandHandler(CommandHandler):
             found = self._store.find_by_name(user_id, name)
             if found is not None:
                 hits[found.id] = found
+        fulltext = False
         if not hits:
+            # Volltext trifft auch Rollen/Notizen ("Schwester von Lisa") --
+            # solche Treffer nie direkt nehmen, immer zur Auswahl (Copilot #456).
+            fulltext = True
             for found in self._store.search(user_id, parsed.names[0], limit=5):
                 hits[found.id] = found
         if not hits:
             return self._update_needs_input(
                 f"Keinen Kontakt '{parsed.names[0]}' gefunden."
             )
-        if len(hits) == 1:
+        if len(hits) == 1 and not fulltext:
             return self._update_flow().propose(next(iter(hits.values())), change)
         return self._contact_list_result(
             "contact_update",

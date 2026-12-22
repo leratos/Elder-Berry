@@ -30,6 +30,7 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DATE_DE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})?$")
 _DATE_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
+_OLD_ROLE_LINE = re.compile(r"^Rolle: ([^\n]+)")
 
 _KIND_TYPES: dict[str, frozenset[str]] = {
     "cell": frozenset({"CELL", "MOBILE"}),
@@ -80,13 +81,18 @@ class VCardPatcher:
                 "Bei der Adresse bin ich mir nicht sicher. Bitte so: "
                 "Straße Nr, PLZ Ort (z.B. Böhlener Straße 7, 04571 Rötha)."
             )
+        if "," in m.group("city"):
+            raise VCardPatchQuestion(
+                "Bitte nur Straße Nr, PLZ Ort angeben (ohne Bundesland/Land), "
+                "z.B. Böhlener Straße 7, 04571 Rötha."
+            )
         street = m.group("street").strip().rstrip(",")
         return street, m.group("code"), m.group("city").strip()
 
     @staticmethod
     def normalize_phone(value: str) -> str:
         text = value.strip()
-        if not _PHONE.match(text):
+        if not _PHONE.match(text) or not any(ch.isdigit() for ch in text):
             raise VCardPatchQuestion(
                 f"'{text}' sieht nicht wie eine Telefonnummer aus."
             )
@@ -134,6 +140,9 @@ class VCardPatcher:
         marker = f"[Rolle: {role}]" if role else ""
         if not marker and (m := _ROLE_MARKER.match(existing)):
             marker = m.group(0)
+        if not marker and (old := _OLD_ROLE_LINE.match(existing)):
+            # Altes Format "Rolle: X" (vom Pull ebenfalls erkannt) übernehmen.
+            marker = f"[Rolle: {old.group(1).strip()}]"
         return "\n".join(p for p in (marker, value.strip()) if p)
 
     # ── intern ─────────────────────────────────────────────────────────
@@ -156,6 +165,11 @@ class VCardPatcher:
         if change.field != "note":
             # Rolle/Anrede sind lokal geführt (ContactUpdateFlow), nie per Patch.
             raise ValueError(f"Feld {change.field!r} wird nicht in der vCard gepatcht")
+        if len(card.contents.get("note", [])) > 1:
+            raise VCardPatchQuestion(
+                "Dieser Kontakt hat mehrere Notizen in Nextcloud. Welche gemeint "
+                "ist, kann ich nicht erkennen -- bitte in Nextcloud zusammenführen."
+            )
         existing = str(card.note.value) if hasattr(card, "note") else ""
         new = cls.note_with_marker(existing, change.value, role)
         return cls._apply_single(card, "note", new)
@@ -167,7 +181,14 @@ class VCardPatcher:
     @classmethod
     def _matching(cls, lines: list[Any], kind: str) -> list[Any]:
         wanted = _KIND_TYPES[kind]
-        return [line for line in lines if cls._types(line) & wanted]
+        mobile = _KIND_TYPES["cell"]
+        return [
+            line
+            for line in lines
+            if cls._types(line) & wanted
+            # TYPE=CELL,HOME ist ein privates Handy, kein Festnetz (Copilot #456).
+            and (kind == "cell" or not cls._types(line) & mobile)
+        ]
 
     @classmethod
     def _describe(cls, lines: list[Any], what: str) -> str:

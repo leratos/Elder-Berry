@@ -90,7 +90,11 @@ _FIELD_ALT = "|".join(
 )
 _VERB = r"(?:ändere|ändre|änder|aendere|aendre|aktualisiere|aktualisier)"
 _TARGET = r"(?:auf|in|zu|nach)"
-_NO_ARTICLE = r"(?!(?:die|der|das|den|dem|meine[mnrs]?|deine[mnrs]?)\s)"
+_NO_ARTICLE = (
+    r"(?!(?:die|der|das|den|dem|des|ein|eine[mnrs]?|kein|keine[mnrs]?"
+    r"|mein|meine[mnrs]?|dein|deine[mnrs]?|sein|seine[mnrs]?|ihr|ihre[mnrs]?"
+    r"|unser|unsere[mnrs]?|euer|eure[mnrs]?)\s)"
+)
 
 CONTACT_UPDATE_PATTERN = re.compile(
     r"^kontakt\s+(?:(?:ändern|aendern|bearbeiten|update|aktualisieren)\s+)?"
@@ -121,19 +125,20 @@ CONTACT_UPDATE_NATURAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     # Lisa ist umgezogen nach …
     re.compile(
-        r"^(?P<name>\S.*?)\s+ist\s+umgezogen\s+(?:nach|in|zu)\s+(?P<value>.+)$",
+        rf"^{_NO_ARTICLE}(?P<name>\S.*?)\s+ist\s+umgezogen\s+(?:nach|in|zu)\s+"
+        r"(?P<value>.+)$",
         re.IGNORECASE | re.DOTALL,
     ),
     # neue Handynummer für Lisa: … / zusätzliche E-Mail von Lisa ist …
     re.compile(
         r"^(?P<new>neue[nrs]?|zusätzliche[nrs]?|weitere[nrs]?)\s+"
         rf"(?P<field>{_FIELD_ALT})\s+(?:von|für)\s+(?P<name>.+?)"
-        r"(?:\s*:\s*|\s+ist\s+)(?P<value>.+)$",
+        r"(?:\s*:\s*|\s+(?P<ist>ist)\s+)(?P<value>.+)$",
         re.IGNORECASE | re.DOTALL,
     ),
 )
 
-_ONE_FIELD_HINT = re.compile(r",\s*\+?[\wäöüß-]+\s*=", re.IGNORECASE)
+_ONE_FIELD_HINT = re.compile(r",\s*\+?[\wäöüß-]+(?::\w+)?\s*=", re.IGNORECASE)
 
 
 class ContactUpdateParser:
@@ -180,8 +185,27 @@ class ContactUpdateParser:
                 ("zusätzlich", "weitere")
             )
             change, problem = cls._change(key, groups["value"], add=add)
+            if groups.get("ist") and not cls._is_complete_contact_value(change):
+                # "Neue Mail von Chef ist da" ist Chat, keine Änderung.
+                continue
             return ParsedUpdate(names=names, change=change, problem=problem)
         return None
+
+    @staticmethod
+    def _is_complete_contact_value(change: ContactChange | None) -> bool:
+        """Für die "ist"-Form: nur vollständige Telefonnummer oder E-Mail."""
+        from elder_berry.tools.vcard_patcher import VCardPatcher, VCardPatchQuestion
+
+        if change is None or change.field not in ("phone", "email"):
+            return False
+        try:
+            if change.field == "phone":
+                VCardPatcher.normalize_phone(change.value)
+            else:
+                VCardPatcher.normalize_email(change.value)
+        except VCardPatchQuestion:
+            return False
+        return True
 
     @staticmethod
     def genitive_candidates(word: str) -> tuple[str, ...]:
@@ -212,7 +236,7 @@ class ContactUpdateParser:
                 f"{ALLOWED_DISPLAY}."
             )
         field, kind = field_kind
-        value = value.strip().strip("'\"„“”").strip()
+        value = cls._unquote(value.strip())
         if field not in ("note", "role"):
             # Strukturierte Werte: Satzende-Zeichen sind kein Teil des Werts.
             value = value.rstrip(".!").strip()
@@ -221,6 +245,14 @@ class ContactUpdateParser:
         if add and field not in ("phone", "email"):
             add = False
         return ContactChange(field=field, value=value, kind=kind, add=add), ""
+
+    @staticmethod
+    def _unquote(value: str) -> str:
+        """Nur ein vollständig umschließendes Paar entfernen (Copilot #456)."""
+        pairs = {"'": "'", '"': '"', "„": "“", "“": "”", "»": "«"}
+        if len(value) >= 2 and pairs.get(value[0]) == value[-1]:
+            return value[1:-1].strip()
+        return value
 
     @staticmethod
     def _resolve_key(raw: str) -> tuple[FieldName, str] | None:
