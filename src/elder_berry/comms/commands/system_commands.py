@@ -78,6 +78,21 @@ PRIVACY_ENABLE_QUESTION = (
     "Sprachmodell nur lokal (Tower/Ollama). (ja/nein)"
 )
 
+#: STOPP-5b (#1859 B2): Ohne verdrahtete Probe wird NICHT eingeschaltet.
+PRIVACY_NO_PROBE_REFUSAL = (
+    "🔓 Prüfung des lokalen Sprachmodells nicht eingerichtet – "
+    "Privatmodus NICHT eingeschaltet."
+)
+
+
+def privacy_model_refusal(model_name: str | None) -> str:
+    """Absage, wenn das lokale Chat-Modell fehlt oder nicht erreichbar ist."""
+    label = f"'{model_name}' " if model_name else ""
+    return (
+        f"🔓 Lokales Sprachmodell {label}nicht verfügbar "
+        "(nicht erreichbar oder Modell fehlt) – Privatmodus NICHT eingeschaltet."
+    )
+
 # Gueltige Emotionen fuer Avatar-Rendering (lowercase -> Emotion-Name)
 AVATAR_EMOTIONS = {
     "neutral",
@@ -104,11 +119,13 @@ class SystemCommandHandler(CommandHandler):
         tower_agent: TowerAgent | None = None,
         privacy_state: PrivacyState | None = None,
         local_llm_probe: Callable[[], bool] | None = None,
+        local_llm_name: str | None = None,
     ) -> None:
         self._monitor = system_monitor
-        # STOPP-5 (#1837 S5-3b): Erreichbarkeit des lokalen Sprachmodells
-        # vor jedem Einschalten des Privatmodus.
+        # STOPP-5 (#1837 S5-3b) / STOPP-5b (#1859 B1): Ist das konfigurierte
+        # lokale Chat-Modell verfügbar? Vor jedem Einschalten des Privatmodus.
         self._local_llm_probe = local_llm_probe
+        self._local_llm_name = local_llm_name
         self._controller = controller
         self._avatar_renderer = avatar_renderer
         self._tower_agent = tower_agent
@@ -895,22 +912,26 @@ class SystemCommandHandler(CommandHandler):
         return self._privacy_result(self._enable_privacy_checked())
 
     def _enable_privacy_checked(self) -> str | None:
-        """Einschalten nur bei erreichbarem lokalem LLM; sonst Absagetext."""
+        """Einschalten nur mit verfügbarem lokalem Chat-Modell; sonst Absagetext.
+
+        STOPP-5b (#1859): B1 – die Probe prüft das konfigurierte Modell, nicht
+        nur die Erreichbarkeit. B2 – ohne verdrahtete Probe fail-closed.
+        """
         assert self._privacy_state is not None
-        if self._local_llm_probe is not None:
-            try:
-                reachable = bool(self._local_llm_probe())
-            except Exception as exc:  # Probe darf nie den Befehl kippen
-                logger.warning("Probe lokales LLM fehlgeschlagen: %s", exc)
-                reachable = False
-            if not reachable:
-                logger.info("Privatmodus NICHT eingeschaltet: lokales LLM nicht erreichbar")
-                return (
-                    "🔓 Lokales Sprachmodell nicht erreichbar (Tower aus?) – "
-                    "Privatmodus NICHT eingeschaltet."
-                )
-        else:
-            logger.warning("Privatmodus ohne Erreichbarkeitsprobe eingeschaltet")
+        if self._local_llm_probe is None:
+            logger.warning("Privatmodus NICHT eingeschaltet: keine Probe verdrahtet")
+            return PRIVACY_NO_PROBE_REFUSAL
+        try:
+            available = bool(self._local_llm_probe())
+        except Exception as exc:  # Probe darf nie den Befehl kippen
+            logger.warning("Probe lokales LLM fehlgeschlagen: %s", exc)
+            available = False
+        if not available:
+            logger.info(
+                "Privatmodus NICHT eingeschaltet: lokales Modell %s nicht verfügbar",
+                self._local_llm_name or "?",
+            )
+            return privacy_model_refusal(self._local_llm_name)
         self._privacy_state.enable()
         return None
 
@@ -981,6 +1002,7 @@ def _factory(ctx: HandlerContext) -> CommandHandler | None:
         tower_agent=ctx.tower_agent,
         privacy_state=ctx.privacy_state,
         local_llm_probe=ctx.local_llm_probe,
+        local_llm_name=ctx.local_llm_name,
     )
 
 

@@ -1398,24 +1398,31 @@ def _init_context_and_tools(secrets, assistant, svc, tower_agent=None):
 
 
 def _local_llm_probe(llm):
-    """Erreichbarkeitsprobe des lokalen Backends (Ollama /api/tags, 3 s).
+    """Probe des lokalen Chat-Modells (Ollama /api/tags, 3 s, Modell gelistet).
 
-    STOPP-5 (#1837): ``LLMRouter.fallback_available``. Ohne Router (Tests,
-    Sonderkonfiguration) None -- dann schaltet der Privatmodus ohne Probe.
+    STOPP-5 (#1837) / STOPP-5b (#1859 B1): ``LLMRouter.fallback_model_available``
+    -- erreichbar UND das konfigurierte Modell vorhanden. Ohne Router (Tests,
+    Sonderkonfiguration) None -- dann lehnt der Privatmodus ab (B2).
     """
     # Auf der KLASSE prüfen: hasattr(llm, ...) würde die Property auswerten
     # und schon beim Start eine HTTP-Probe auslösen (Codex PR #457).
-    if llm is None or not hasattr(type(llm), "fallback_available"):
+    if llm is None or not hasattr(type(llm), "fallback_model_available"):
         return None
 
     def probe() -> bool:
         try:
-            return bool(llm.fallback_available)
+            return bool(llm.fallback_model_available)
         except Exception:  # noqa: BLE001 -- jeder Fehler heisst: nicht erreichbar
             logger.warning("Probe lokales LLM fehlgeschlagen", exc_info=True)
             return False
 
     return probe
+
+
+def _local_llm_name(llm) -> str | None:
+    """Name des lokalen Chat-Modells für die Privatmodus-Absage (STOPP-5b)."""
+    name = getattr(llm, "fallback_name", None) if llm is not None else None
+    return name if isinstance(name, str) else None
 
 
 def run_matrix(
@@ -1507,6 +1514,7 @@ def run_matrix(
         privacy_state=privacy_state,
         # STOPP-5 (#1837 S5-3b): Privatmodus nur bei erreichbarem lokalem LLM.
         local_llm_probe=_local_llm_probe(assistant._llm),
+        local_llm_name=_local_llm_name(assistant._llm),
     )
     assistant._remote_commands = remote
     if tools.get("smart_context_provider"):

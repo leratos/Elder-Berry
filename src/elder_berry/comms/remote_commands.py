@@ -376,6 +376,7 @@ class RemoteCommandHandler:
         tower_agent: TowerAgent | None = None,
         privacy_state: PrivacyState | None = None,
         local_llm_probe: Callable[[], bool] | None = None,
+        local_llm_name: str | None = None,
     ) -> None:
         # Phase 77 Etappe 2: HandlerContext aus Kwargs aufbauen, falls nicht
         # explizit uebergeben (Backwards-Compat-Shim laut Konzept §8). Aufrufer
@@ -398,6 +399,7 @@ class RemoteCommandHandler:
                 anthropic_client=anthropic_client,
                 privacy_state=privacy_state,
                 local_llm_probe=local_llm_probe,
+                local_llm_name=local_llm_name,
                 weather=weather,
                 reminder_store=reminder_store,
                 briefing_scheduler=briefing_scheduler,
