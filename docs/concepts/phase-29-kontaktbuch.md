@@ -1,5 +1,11 @@
 # Phase 29 – Kontaktbuch (ContactStore)
 
+> **Stand F16 (2026-12):** Kontakte ändern läuft inzwischen über
+> `ContactUpdateFlow` mit Vorher/Nachher-Bestätigung und Patch genau einer
+> vCard-Eigenschaft in Nextcloud (If-Match). Spezifikation: Bramble-Journal
+> elder-berry #1790 mit Nachtrag #1822. Die Abschnitte unten zu
+> `kontakt ändern #ID` beschreiben den historischen Stand.
+
 ## Übersicht
 
 Saleria kennt Personen und deren Kontext. Das Kontaktbuch speichert
