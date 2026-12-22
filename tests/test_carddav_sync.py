@@ -1428,10 +1428,37 @@ class TestStableMapping:
         for _ in range(2):
             _run(nc, lambda: client.sync(cstore, USER_ID))
         assert nc.files() == ["ohne-uid.vcf"]
-        assert cstore.find_by_name(USER_ID, "Ohne Uid").vcard_uid == "ohne-uid"
+        assert cstore.find_by_name(USER_ID, "Ohne Uid").vcard_uid == "href:ohne-uid"
         # Einmal X-ELDERBERRY-FORMALITY in DIESELBE Datei, danach unverändert.
         assert [h for h, _ in nc.puts] == [f"{_BASE}ohne-uid.vcf"]
         assert "If-None-Match" not in nc.puts[0][1]
+
+    def test_filename_identity_never_merges_with_real_uid(self, client, cstore):
+        """Codex PR #455 P2: a.vcf ohne UID (Alice) vs. b.vcf mit UID:a (Bob)."""
+        nc = _FakeNC(
+            {
+                "a.vcf": _vc("", "Alice", "ADR:;;Weg 1;Ort;;12345;"),
+                "b.vcf": _vc("a", "Bob", "ADR:;;Bobweg 2;Ort;;12345;"),
+            }
+        )
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        alice = cstore.find_by_name(USER_ID, "Alice")
+        bob = cstore.find_by_name(USER_ID, "Bob")
+        assert (alice.vcard_uid, bob.vcard_uid) == ("href:a", "a")
+        assert alice.id != bob.id
+        cstore.update(alice.id, notes="nur Alice")
+
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+
+        assert "nur Alice" in nc.card("a.vcf")
+        assert "nur Alice" not in nc.card("b.vcf")
+        assert "Bobweg" in cstore.find_by_name(USER_ID, "Bob").address
+        assert cstore.find_by_name(USER_ID, "Alice").notes == "nur Alice"
+
+    def test_find_href_for_filename_identity_uses_filename_only(self, client):
+        nc = _FakeNC({"a.vcf": _vc("", "Alice"), "x.vcf": _vc("href:a", "Fake")})
+        assert _run(nc, lambda: client._find_vcard_href("href:a")) == f"{_BASE}a.vcf"
+        assert _run(nc, lambda: client._find_vcard_href("href:fehlt")) is None
 
     def test_pull_into_uses_same_rule(self, client, cstore):
         cstore.add(USER_ID, "Lisa", vcard_uid="A")

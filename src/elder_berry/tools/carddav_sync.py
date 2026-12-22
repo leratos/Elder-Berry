@@ -69,6 +69,10 @@ _EB_FIELDS = {"role", "formality", "notes"}
 #: NOTE, die nur aus dem von Saleria geschriebenen Rollen-Marker besteht.
 _ROLE_ONLY_NOTE = re.compile(r"^\[Rolle: [^\]\n]*\]$")
 
+#: Präfix der Ersatz-UID für vCards ohne UID (Dateiname). Eigener Namensraum,
+#: damit sie nie mit einer echten UID gleichen Wortlauts verschmilzt.
+_FILENAME_UID_PREFIX = "href:"
+
 #: Ergebnis-Texte je Kontakt im Push-Log (N6) bzw. für die Zählung.
 _OUTCOME_WRITTEN = "geschrieben"
 _OUTCOME_UNCHANGED = "unverändert"
@@ -492,9 +496,11 @@ class CardDAVSyncClient:
     ) -> list[dict[str, Any]]:
         """Nextcloud → lokale Contact-Daten (PROPFIND + GET + Parse).
 
-        Eine vCard OHNE UID bekommt als Ersatz-UID ihren Dateinamen (ohne
-        ``.vcf``, wie ``_find_vcard_href`` ihn vergleicht). So bleibt die
-        Zuordnung stabil und der Push legt keine Kopie an (#1806 P4, #1807).
+        Eine vCard OHNE UID bekommt als Ersatz-UID ``href:<Dateiname ohne
+        .vcf>``. So bleibt die Zuordnung stabil und der Push legt keine Kopie
+        an (#1806 P4, #1807). Das Präfix trennt diese Identitäten von echten
+        UIDs: Ohne es würde ``a.vcf`` (ohne UID) mit einer anderen vCard
+        ``UID:a`` verschmelzen (Codex PR #455 P2).
 
         Args:
             user_id: Matrix-User-ID für den ContactStore.
@@ -529,7 +535,9 @@ class CardDAVSyncClient:
                 data = self._vcard_to_dict(resp.text, user_id)
                 if data is not None:
                     if not data.get("vcard_uid"):
-                        data["vcard_uid"] = self._href_filename(href)
+                        data["vcard_uid"] = (
+                            _FILENAME_UID_PREFIX + self._href_filename(href)
+                        )
                         logger.info(
                             "vCard ohne UID (%s): Zuordnung über Dateiname %s",
                             data.get("name", "?"),
@@ -1151,10 +1159,20 @@ class CardDAVSyncClient:
 
         Lädt alle hrefs und vergleicht mit der bekannten UID.
         Optimierung: UID ist oft der Dateiname.
+
+        Ersatz-UIDs ``href:<Dateiname>`` (vCard ohne UID) werden NUR über den
+        Dateinamen gesucht -- der Inhalt hat ja keine UID.
         """
+        hrefs = self._list_vcf_hrefs()
+        if vcard_uid.startswith(_FILENAME_UID_PREFIX):
+            wanted = vcard_uid[len(_FILENAME_UID_PREFIX):]
+            for href in hrefs:
+                if self._href_filename(href) == wanted:
+                    return href
+            return None
+
         # Schneller Versuch: UID als Dateiname
         # Nextcloud nutzt oft {UID}.vcf als Dateinamen
-        hrefs = self._list_vcf_hrefs()
         for href in hrefs:
             filename = href.rsplit("/", 1)[-1].replace(".vcf", "")
             if filename == vcard_uid:
