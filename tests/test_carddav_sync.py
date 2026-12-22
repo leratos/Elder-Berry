@@ -1630,3 +1630,29 @@ class TestSyncLock:
             release.set()
             t.join(5)
         assert outcome == ["abgelehnt"]
+
+
+class TestStoppFourErrorPaths:
+    """Fehlerzweige, die fachlich zählen (Codecov PR #455)."""
+
+    def test_pull_get_exception_marks_listing_incomplete(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="OLD")
+        nc = _FakeNC({"n.vcf": _vc("NEW", "Lisa"), "o.vcf": _vc("OLD", "Lisa")})
+        nc.fail_get["o.vcf"] = httpx.ConnectError("weg")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "OLD"
+
+    def test_failed_update_put_is_not_counted_as_pushed(self, client, cstore):
+        nc = _FakeNC({"m.vcf": _vc("uuid-m", "Max")})
+        nc.put = lambda url, **kw: MagicMock(status_code=500)
+        c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
+        result = _run(
+            nc,
+            lambda: client.push_contacts(
+                [c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore
+            ),
+        )
+        assert (result.pushed, result.skipped, result.unchanged) == (0, 0, 0)
+
+    def test_same_content_unparsable_counts_as_changed(self):
+        assert CardDAVSyncClient._same_content("kaputt", _vc("u", "X")) is False
