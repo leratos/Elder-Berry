@@ -1569,6 +1569,8 @@ def run_matrix(
 
     # Services für Healthcheck registrieren die nicht im RemoteCommandHandler leben
     remote._selfcheck.register_service("tts", assistant._tts)
+    # B3 #1881 T5: Chat-Fallback-Zeile (Tower-LLM) getrennt vom Embedding-Ollama.
+    remote._selfcheck.register_service("llm_router", assistant._llm)
     remote._selfcheck.register_service("stt", stt)
     remote._selfcheck.register_service("memory", assistant._memory)
     remote._selfcheck.register_service("avatar", avatar)

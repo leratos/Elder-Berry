@@ -50,6 +50,12 @@ def register_llm_routes(app: FastAPI, dashboard: _DashboardLike) -> None:
                     "fallback": {"name": None, "available": False},
                 }
             )
+        # B3 #1881 T5: Fallback ehrlich (Tower-LLM: erreichbar UND Modell da).
+        # Probe im Thread, damit der Dashboard-Event-Loop nicht blockiert.
+        router = dashboard._llm_router
+        fallback_status = await asyncio.to_thread(
+            lambda: str(getattr(router, "fallback_status", "offline"))
+        )
         return JSONResponse(
             {
                 "available": True,
@@ -62,7 +68,9 @@ def register_llm_routes(app: FastAPI, dashboard: _DashboardLike) -> None:
                 },
                 "fallback": {
                     "name": dashboard._llm_router.fallback_name,
-                    "available": dashboard._llm_router.fallback_available,
+                    "backend": getattr(router, "fallback_backend", "ollama"),
+                    "status": fallback_status,
+                    "available": fallback_status == "ok",
                 },
             }
         )

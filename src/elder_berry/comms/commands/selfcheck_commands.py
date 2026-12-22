@@ -7,6 +7,7 @@ Verwaltet:
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 import sys
@@ -171,7 +172,7 @@ class SelfcheckCommandHandler(CommandHandler):
         warnings += w
         errors += e
 
-        w, e = self._check_ollama(checks)
+        w, e = self._check_llm_backends(checks)
         warnings += w
         errors += e
 
@@ -303,8 +304,24 @@ class SelfcheckCommandHandler(CommandHandler):
             checks.append("⚠️ RAM: psutil nicht installiert")
             return 1, 0
 
-    def _check_ollama(self, checks: list[str]) -> tuple[int, int]:
-        """Ollama-Erreichbarkeit prüfen."""
+    def _check_llm_backends(self, checks: list[str]) -> tuple[int, int]:
+        """Zwei getrennte, ehrliche Zeilen (B3 #1881 T5).
+
+        Das Server-Ollama ist der Embedding-Dienst (Memory/RAG, Rezepte); der
+        Chat-Fallback läuft (mit Tower) über das Tower-LLM. Früher meldete eine
+        einzige Zeile "Ollama erreichbar" und täuschte einen Chat-Fallback vor.
+        """
+        w1, e1 = self._check_embedding(checks)
+        w2, e2 = self._check_chat_fallback(checks)
+        return w1 + w2, e1 + e2
+
+    @staticmethod
+    def _check_embedding(checks: list[str]) -> tuple[int, int]:
+        """Server-Ollama: erreichbar und Embedding-Modell vorhanden?"""
+        from elder_berry.llm.ollama_client import listed_model_names, model_names_match
+
+        label = "Embedding (Server-Ollama)"
+        model = os.environ.get("EMBEDDING_MODEL", "nomic-embed-text")
         try:
             import urllib.request
 
@@ -313,17 +330,42 @@ class SelfcheckCommandHandler(CommandHandler):
                 method="GET",
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode())
-                models = [m["name"] for m in data.get("models", [])]
-                if models:
-                    checks.append(f"✅ Ollama: erreichbar ({', '.join(models[:3])})")
-                else:
-                    checks.append("⚠️ Ollama: erreichbar, aber keine Modelle geladen")
-                    return 1, 0
-            return 0, 0
+                names = listed_model_names(json.loads(resp.read().decode()))
         except Exception:
-            checks.append("❌ Ollama: nicht erreichbar")
+            checks.append(f"❌ {label}: nicht erreichbar")
             return 0, 1
+        if any(model_names_match(n, model) for n in names):
+            checks.append(f"✅ {label}: erreichbar, {model} vorhanden")
+            return 0, 0
+        checks.append(f"⚠️ {label}: erreichbar, {model} fehlt")
+        return 1, 0
+
+    def _check_chat_fallback(self, checks: list[str]) -> tuple[int, int]:
+        """Chat-Fallback des LLMRouters (Tower-LLM bzw. lokales Ollama).
+
+        Offline/Modell fehlt ist eine Warnung, kein Fehler: Der Laptop-Tower
+        darf aus sein (dann gibt es im Privatmodus eine ehrliche Absage).
+        """
+        router = self._services.get("llm_router")
+        if router is None:
+            checks.append("➖ Chat-Fallback: nicht konfiguriert")
+            return 0, 0
+        backend = str(getattr(router, "fallback_backend", "ollama"))
+        label = "Chat-Fallback (Tower-LLM)" if backend == "tower" else f"Chat-Fallback ({backend})"
+        name = getattr(router, "fallback_name", "?")
+        try:
+            status = str(router.fallback_status)
+        except Exception:  # noqa: BLE001 -- Probe darf den Selfcheck nicht kippen
+            status = "offline"
+        if status == "ok":
+            checks.append(f"✅ {label}: erreichbar, Modell {name} vorhanden")
+            return 0, 0
+        if status == "model_missing":
+            checks.append(f"⚠️ {label}: erreichbar, Modell {name} fehlt")
+            return 1, 0
+        hint = " (Laptop aus?)" if backend == "tower" else ""
+        checks.append(f"⚠️ {label}: nicht erreichbar{hint}")
+        return 1, 0
 
     def _check_secret_store(self, checks: list[str]) -> tuple[int, int]:
         """SecretStore-Lesbarkeit prüfen."""
@@ -603,7 +645,8 @@ def _get_service_detail(key: str, svc: Any) -> str:
 HELP_SECTION_SELFCHECK = """Systemcheck:
   selfcheck / systemcheck / pruef dich -- Infrastruktur + Faehigkeiten
   alles ok? -- Kurzform fuer Systemcheck
-  Prueft: Git, Python, Disk, RAM, Ollama, SecretStore, Imports, Dependencies
+  Prueft: Git, Python, Disk, RAM, Embedding (Server-Ollama),
+  Chat-Fallback (Tower-LLM), SecretStore, Imports, Dependencies
   + Faehigkeiten: LLM, Kalender, Mail, Nextcloud, Wetter, TTS, STT, Memory, ..."""
 
 
