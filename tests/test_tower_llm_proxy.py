@@ -57,7 +57,9 @@ def _app(fake: _FakeOllama, **kw) -> FastAPI:
     app.state.tower_token = TOKEN
     app.include_router(
         create_llm_router(
-            model="phi4:14b", transport=httpx.MockTransport(fake.handler), **kw
+            model="phi4:14b",
+            transport=httpx.MockTransport(fake.handler),
+            **{"num_ctx": 12288, **kw},
         )
     )
     return app
@@ -150,7 +152,9 @@ def test_models_ollama_down_503():
     app.add_middleware(TowerTokenMiddleware)
     app.state.tower_token = TOKEN
     app.include_router(
-        create_llm_router(model="phi4:14b", transport=httpx.MockTransport(down))
+        create_llm_router(
+            num_ctx=12288, model="phi4:14b", transport=httpx.MockTransport(down)
+        )
     )
     with TestClient(app) as c:
         assert c.get("/llm/models", headers=HDR).status_code == 503
@@ -184,7 +188,9 @@ def test_chat_model_without_tag_matches_latest(fake):
     app2.add_middleware(TowerTokenMiddleware)
     app2.state.tower_token = TOKEN
     app2.include_router(
-        create_llm_router(model="llama3", transport=httpx.MockTransport(fake.handler))
+        create_llm_router(
+            num_ctx=12288, model="llama3", transport=httpx.MockTransport(fake.handler)
+        )
     )
     with TestClient(app2) as c:
         assert (
@@ -269,7 +275,9 @@ def test_second_concurrent_request_429():
     app.add_middleware(TowerTokenMiddleware)
     app.state.tower_token = TOKEN
     app.include_router(
-        create_llm_router(model="phi4:14b", transport=httpx.MockTransport(slow))
+        create_llm_router(
+            num_ctx=12288, model="phi4:14b", transport=httpx.MockTransport(slow)
+        )
     )
 
     async def run() -> tuple[int, int]:
