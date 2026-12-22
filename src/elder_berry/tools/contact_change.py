@@ -73,6 +73,9 @@ class ContactChange:
     """vCard-Typ (``home``/``work``/``cell``) oder leer."""
     add: bool = False
     """``True`` = zusätzlichen Eintrag anlegen statt ersetzen (TEL/EMAIL)."""
+    target: int = -1
+    """Index des zu ändernden Eintrags (aus einer Typ-Auswahl, STOPP-5
+    #1837 S5-1); -1 = nach Typ bzw. eindeutig wählen."""
 
     @property
     def label(self) -> str:
@@ -82,4 +85,6 @@ class ContactChange:
     def as_command_key(self) -> str:
         """Feldwort, das der formale Parser wieder genau so versteht (Pick)."""
         key = f"{self.field}:{self.kind}" if self.kind else self.field
+        if self.target >= 0:
+            key = f"{key}@{self.target}"
         return f"+{key}" if self.add else key

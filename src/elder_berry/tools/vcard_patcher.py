@@ -39,12 +39,40 @@ _KIND_TYPES: dict[str, frozenset[str]] = {
     "work": frozenset({"WORK"}),
 }
 _NON_VOICE = frozenset({"FAX", "PAGER", "MODEM"})
+#: Wörter, mit denen Lera einen Eintrag eines Typs auswählen kann (S5-1).
+_KIND_PICK_WORDS: dict[str, tuple[str, ...]] = {
+    "home": ("privat", "privatadresse", "zuhause", "daheim", "festnetz", "home"),
+    "work": ("arbeit", "arbeitsadresse", "dienstlich", "büro", "firma", "work"),
+    "cell": ("handy", "mobil", "handynummer", "cell"),
+}
 _KIND_LABEL = {"cell": "Handy", "home": "privat", "work": "Arbeit"}
 _NONE = "(keine)"
 
 
 class VCardPatchQuestion(Exception):
     """Änderung nicht eindeutig -> Rückfrage an Lera statt Vermutung."""
+
+
+class VCardValueQuestion(VCardPatchQuestion):
+    """Der neue WERT fehlt oder ist unklar (Adresse ohne PLZ, Datum, Nummer).
+
+    STOPP-5 S5-1b (#1838): bleibt bewusst zustandslos (kein zweiter
+    Draft-Speicher); der Ablauf verlangt deshalb den ganzen Satz neu.
+    """
+
+
+class VCardPatchChoice(VCardPatchQuestion):
+    """Mehrere passende Einträge -> echte Auswahl statt Freitext (STOPP-5).
+
+    ``options``: (Index im Eintragsliste, Anzeige, Auswahlwörter). Der Index
+    wird als ``ContactChange.target`` zurückgegeben, wenn Lera wählt.
+    """
+
+    def __init__(
+        self, text: str, options: list[tuple[int, str, tuple[str, ...]]]
+    ) -> None:
+        super().__init__(text)
+        self.options = options
 
 
 class VCardPatcher:
@@ -79,12 +107,12 @@ class VCardPatcher:
         text = value.strip().strip("'\"„“”").strip()
         m = _PLZ_ADDRESS.match(text)
         if not m:
-            raise VCardPatchQuestion(
+            raise VCardValueQuestion(
                 "Bei der Adresse bin ich mir nicht sicher. Bitte so: "
                 "Straße Nr, PLZ Ort (z.B. Böhlener Straße 7, 04571 Rötha)."
             )
         if "," in m.group("city"):
-            raise VCardPatchQuestion(
+            raise VCardValueQuestion(
                 "Bitte nur Straße Nr, PLZ Ort angeben (ohne Bundesland/Land), "
                 "z.B. Böhlener Straße 7, 04571 Rötha."
             )
@@ -95,7 +123,7 @@ class VCardPatcher:
     def normalize_phone(value: str) -> str:
         text = value.strip()
         if not _PHONE.match(text) or not any(ch.isdigit() for ch in text):
-            raise VCardPatchQuestion(
+            raise VCardValueQuestion(
                 f"'{text}' sieht nicht wie eine Telefonnummer aus."
             )
         return text
@@ -104,7 +132,7 @@ class VCardPatcher:
     def normalize_email(value: str) -> str:
         text = value.strip()
         if not _EMAIL.match(text):
-            raise VCardPatchQuestion(f"'{text}' sieht nicht wie eine E-Mail aus.")
+            raise VCardValueQuestion(f"'{text}' sieht nicht wie eine E-Mail aus.")
         return text
 
     @staticmethod
@@ -132,7 +160,7 @@ class VCardPatcher:
                 if year_ is None:
                     return f"--{month:02d}-{day:02d}"
                 return f"{year_:04d}-{month:02d}-{day:02d}"
-        raise VCardPatchQuestion(
+        raise VCardValueQuestion(
             f"Das Datum '{value.strip()}' erkenne ich nicht. Bitte z.B. 14.03.1990."
         )
 
@@ -193,12 +221,43 @@ class VCardPatcher:
         ]
 
     @classmethod
-    def _describe(cls, lines: list[Any], what: str) -> str:
-        kinds = []
-        for line in lines:
-            labels = [k for k, t in _KIND_TYPES.items() if cls._types(line) & t]
-            kinds.append(_KIND_LABEL[labels[0]] if labels else "ohne Typ")
-        return f"{len(lines)} {what} ({', '.join(kinds)})"
+    def _kind_of(cls, line: Any) -> str:
+        labels = [k for k, t in _KIND_TYPES.items() if cls._types(line) & t]
+        if "cell" in labels:
+            return "cell"
+        return labels[0] if labels else ""
+
+    @classmethod
+    def _choose(
+        cls,
+        lines: list[Any],
+        targets: list[Any],
+        change: ContactChange,
+        show: Any,
+        what: str,
+    ) -> Any:
+        """Ziel-Eintrag bestimmen: per ``target``-Index, eindeutig oder Auswahl.
+
+        Raises:
+            VCardPatchChoice: mehrere passen -- nummerierte Auswahl.
+            VCardPatchQuestion: gewählter Eintrag existiert nicht mehr.
+        """
+        if change.target >= 0:
+            if change.target >= len(lines):
+                raise VCardPatchQuestion(
+                    "Diesen Eintrag gibt es inzwischen nicht mehr. Bitte noch einmal."
+                )
+            return lines[change.target]
+        if len(targets) <= 1:
+            return targets[0] if targets else None
+        options = []
+        for line in targets:
+            kind = cls._kind_of(line)
+            label = _KIND_LABEL.get(kind, "ohne Typ")
+            options.append(
+                (lines.index(line), f"{label}: {show(line)}", _KIND_PICK_WORDS.get(kind, ()))
+            )
+        raise VCardPatchChoice(f"Es gibt {len(targets)} {what}. Welche?", options)
 
     @classmethod
     def _apply_address(cls, card: Any, change: ContactChange) -> tuple[str, str]:
@@ -209,16 +268,18 @@ class VCardPatcher:
         street, code, city = cls.normalize_address(change.value)
         new_value = vobject.vcard.Address(street=street, code=code, city=city)
         after = CardDAVSyncClient.adr_to_freetext(new_value)
-        lines = card.contents.get("adr", [])
+        lines = list(card.contents.get("adr", []))
         targets = cls._matching(lines, change.kind) if change.kind else lines
-        if len(targets) > 1:
-            raise VCardPatchQuestion(
-                f"Es gibt {cls._describe(lines, 'Adressen')}. Welche? z.B. "
-                "'ändere die Privatadresse von …' oder '… Arbeitsadresse …'."
-            )
-        if targets:
-            before = CardDAVSyncClient.adr_to_freetext(targets[0].value) or _NONE
-            targets[0].value = new_value
+        target = cls._choose(
+            lines,
+            targets,
+            change,
+            lambda line: CardDAVSyncClient.adr_to_freetext(line.value),
+            "Adressen",
+        )
+        if target is not None:
+            before = CardDAVSyncClient.adr_to_freetext(target.value) or _NONE
+            target.value = new_value
             return before, after
         line = card.add("adr")
         line.value = new_value
@@ -244,16 +305,12 @@ class VCardPatcher:
                 line.type_param = change.kind.upper()
             current = ", ".join(str(x.value) for x in lines) or _NONE
             return current, f"{current} + {value}" if current != _NONE else value
+        lines = list(lines)
         targets = cls._matching(lines, change.kind) if change.kind else lines
-        if len(targets) > 1:
-            raise VCardPatchQuestion(
-                f"Es gibt {cls._describe(targets, what)}. Welche soll ich ändern? "
-                "Bitte mit Typ, z.B. 'neue Handynummer für …' oder "
-                "'neue Festnetznummer für …'."
-            )
-        if targets:
-            before = str(targets[0].value)
-            targets[0].value = value
+        target = cls._choose(lines, targets, change, lambda line: str(line.value), what)
+        if target is not None:
+            before = str(target.value)
+            target.value = value
             return before, value
         line = card.add(prop)
         line.value = value

@@ -164,8 +164,12 @@ class TestPropose:
             nc_text=_vc("uuid-l", "Lisa", "TEL;TYPE=CELL:1", "TEL;TYPE=CELL:2"),
         )
         r = nc.run(lambda: flow.propose(c, ContactChange("phone", "0171", "cell")))
-        assert r.kind == "needs_input"
-        assert "Welche" in r.text
+        # STOPP-5 S5-1: echte Auswahl statt Freitext
+        assert r.list_type == "contact_pick" and not r.pending_confirmation
+        assert [i["command"] for i in r.list_items] == [
+            f"kontakt #{c.id} phone:cell@0=0171",
+            f"kontakt #{c.id} phone:cell@1=0171",
+        ]
 
 
 class TestConfirm:
@@ -401,8 +405,17 @@ class TestSmallPaths:
             "Max",
             phones=json.dumps([{"type": "cell", "number": "1"}, {"type": "home", "number": "2"}]),
         )
-        r = ContactUpdateFlow(store, USER, None).propose(c, ContactChange("phone", "0171"))
-        assert r.kind == "needs_input" and "Welchen" in r.text
+        flow = ContactUpdateFlow(store, USER, None)
+        r = flow.propose(c, ContactChange("phone", "0171"))
+        assert r.list_type == "contact_pick"
+        assert [i["pick_words"][0] for i in r.list_items] == ["handy", "privat"]
+        # Pick "privat" -> genau der Festnetz-Eintrag (target=1)
+        from elder_berry.comms.commands.contact_update_parser import ContactUpdateParser
+
+        picked = ContactUpdateParser.parse_formal(r.list_items[1]["command"]).change
+        done = flow.confirm(flow.propose(c, picked).pending_data)
+        assert done.success
+        assert store.get_by_id(c.id).get_phones_list()[1]["number"] == "0171"
 
 
 class TestLocalSnapshotRevalidation:

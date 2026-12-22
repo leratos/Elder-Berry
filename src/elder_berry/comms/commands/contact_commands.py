@@ -393,6 +393,17 @@ class ContactCommandHandler(CommandHandler):
             return CommandResult(
                 command="contact_update", success=False, text=None, fallthrough=True
             )
+        if parsed.ask_full_sentence:
+            # "X ist umgezogen." ohne Ziel: nur nachfragen, wenn X ein Kontakt
+            # ist -- sonst Gesprächssatz fürs LLM (STOPP-5 S5-1b).
+            known = any(
+                self._store.find_by_name(self._default_user_id, n) for n in parsed.names
+            )
+            if not known:
+                return CommandResult(
+                    command="contact_update", success=False, text=None, fallthrough=True
+                )
+            return self._update_needs_input(parsed.problem)
         if parsed.problem or parsed.change is None:
             return self._update_needs_input(parsed.problem or "Was soll ich ändern?")
         change = parsed.change

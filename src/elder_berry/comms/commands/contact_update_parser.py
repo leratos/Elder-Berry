@@ -95,7 +95,7 @@ _NO_ARTICLE = (
 CONTACT_UPDATE_PATTERN = re.compile(
     r"^kontakt\s+(?:(?:ändern|aendern|bearbeiten|update|aktualisieren)\s+)?"
     r"(?:#?(?P<id>\d+)\s*:?\s*|#?(?P<name>[^:=#\n]+?)\s*:\s*)"
-    r"(?P<key>\+?[\wäöüÄÖÜß-]+(?::(?:home|work|cell))?)\s*[=:]\s*(?P<value>.+)$",
+    r"(?P<key>\+?[\wäöüÄÖÜß-]+(?::(?:home|work|cell))?(?:@\d+)?)\s*[=:]\s*(?P<value>.+)$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -124,6 +124,11 @@ CONTACT_UPDATE_NATURAL_PATTERNS: tuple[re.Pattern[str], ...] = (
         rf"^{_NO_ARTICLE}(?P<name>\S.*?)\s+ist\s+umgezogen\s+(?:nach|in|zu)\s+"
         r"(?P<value>.+)$",
         re.IGNORECASE | re.DOTALL,
+    ),
+    # Lisa ist umgezogen.  (Ziel fehlt -> ganzen Satz verlangen, S5-1b)
+    re.compile(
+        rf"^{_NO_ARTICLE}(?P<moved>\S.*?)\s+ist\s+umgezogen\s*[.!]?$",
+        re.IGNORECASE,
     ),
     # neue Handynummer für Lisa: … / zusätzliche E-Mail von Lisa ist …
     re.compile(
@@ -172,6 +177,16 @@ class ContactUpdateParser:
             if not m:
                 continue
             groups = m.groupdict()
+            if groups.get("moved"):
+                name = groups["moved"].strip()
+                return ParsedUpdate(
+                    names=(name,),
+                    problem=(
+                        f"Wohin ist {name} umgezogen? Sag bitte den ganzen Satz, "
+                        f"z.B. '{name} ist umgezogen nach Musterweg 3, 04109 Leipzig'."
+                    ),
+                    ask_full_sentence=True,
+                )
             if groups.get("gen"):
                 names = cls.genitive_candidates(groups["gen"])
             else:
@@ -220,6 +235,10 @@ class ContactUpdateParser:
         raw = key.strip().lower()
         if raw.startswith("+"):
             add, raw = True, raw[1:]
+        target = -1
+        if "@" in raw:
+            raw, _, idx = raw.partition("@")
+            target = int(idx) if idx.isdigit() else -1
         field_kind = cls._resolve_key(raw)
         if field_kind is None:
             if raw in NAME_WORDS:
@@ -240,7 +259,10 @@ class ContactUpdateParser:
             return None, "Mir fehlt der neue Wert."
         if add and field not in ("phone", "email"):
             add = False
-        return ContactChange(field=field, value=value, kind=kind, add=add), ""
+        return (
+            ContactChange(field=field, value=value, kind=kind, add=add, target=target),
+            "",
+        )
 
     @staticmethod
     def _unquote(value: str) -> str:

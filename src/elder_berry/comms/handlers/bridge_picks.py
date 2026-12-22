@@ -166,6 +166,9 @@ class PickDispatchMixin(BridgeHandlerBase):
         if uid_match:
             return await self._dispatch_mail_uid_ref(msg, uid_match.group(1))
 
+        if await self._maybe_dispatch_pick_word(msg, body):
+            return True
+
         index_match = LIST_INDEX_PATTERN.match(body)
         if index_match is None or self._conversation_lists is None:
             return False
@@ -193,6 +196,38 @@ class PickDispatchMixin(BridgeHandlerBase):
         if list_type in _PICKS_WITHOUT_USER_TURN:
             self._chat_history.add(msg.sender, "user", body)
         await self._dispatch_pick(msg, list_type, items[index - 1])
+        return True
+
+    async def _maybe_dispatch_pick_word(self, msg: IncomingMessage, body: str) -> bool:
+        """STOPP-5 (#1837 S5-1): Auswahl per Typwort ("privat", "Arbeit", "Handy").
+
+        Greift nur, wenn die jüngste Liste Einträge mit ``pick_words`` hat
+        (Typ-Auswahl beim Kontakt ändern) -- deterministisch VOR dem LLM.
+        Sonst landete "privat" beim LLM und schaltete den Privatmodus ein.
+        """
+        if self._conversation_lists is None:
+            return False
+        word = body.strip().strip(".!?").lower()
+        if not word or " " in word:
+            return False
+        latest = self._conversation_lists.get_latest_active(msg.sender)
+        if latest is None:
+            return False
+        _ref, list_type, items = latest
+        hits = [
+            item
+            for item in items
+            if isinstance(item, dict) and word in (item.get("pick_words") or [])
+        ]
+        if not hits:
+            return False
+        if len(hits) > 1:
+            await self._channel.send_text(
+                msg.room_id, f"Zu '{word}' passen mehrere Einträge -- bitte mit Nummer."
+            )
+            return True
+        logger.info("Typwort-Pick: list_type=%s, Wort=%s", list_type, word)
+        await self._dispatch_pick(msg, list_type, hits[0])
         return True
 
     async def _dispatch_mail_uid_ref(self, msg: IncomingMessage, uid: str) -> bool:
