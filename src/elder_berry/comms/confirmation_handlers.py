@@ -120,6 +120,8 @@ class ConfirmationHandler(
             "bulk_delete_reminders",
         ):
             await self._execute_bulk_delete(msg, action)
+        elif action.action_type == "privacy_enable":
+            await self._execute_privacy_enable(msg, action)
         elif action.action_type == "contact_update":
             await self._execute_contact_update(msg, action)
         elif action.action_type == "recipe_save":

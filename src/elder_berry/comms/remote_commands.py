@@ -40,6 +40,7 @@ import logging
 import re
 from dataclasses import replace
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
@@ -374,6 +375,7 @@ class RemoteCommandHandler:
         default_user_id: str = "",
         tower_agent: TowerAgent | None = None,
         privacy_state: PrivacyState | None = None,
+        local_llm_probe: Callable[[], bool] | None = None,
     ) -> None:
         # Phase 77 Etappe 2: HandlerContext aus Kwargs aufbauen, falls nicht
         # explizit uebergeben (Backwards-Compat-Shim laut Konzept §8). Aufrufer
@@ -395,6 +397,7 @@ class RemoteCommandHandler:
                 tower_agent=tower_agent,
                 anthropic_client=anthropic_client,
                 privacy_state=privacy_state,
+                local_llm_probe=local_llm_probe,
                 weather=weather,
                 reminder_store=reminder_store,
                 briefing_scheduler=briefing_scheduler,

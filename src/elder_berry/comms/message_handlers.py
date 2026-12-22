@@ -26,6 +26,7 @@ import logging
 import tempfile
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from elder_berry.comms.confirmation_handlers import ConfirmationHandler
@@ -37,6 +38,7 @@ from elder_berry.comms.handlers.bridge_llmflow import LlmFlowMixin
 from elder_berry.comms.handlers.bridge_picks import PickDispatchMixin
 from elder_berry.comms.handlers.bridge_subcommand import SubCommandMixin
 from elder_berry.comms.pending_confirmation import PendingAction
+from elder_berry.llm.router import LocalLLMUnavailable
 from elder_berry.comms.pending_initiative import (
     PendingInitiative,
     PendingInitiativeStore,
@@ -69,6 +71,14 @@ logger = logging.getLogger(__name__)
 LLM_COMMAND_FALLTHROUGH_NOTICE = (
     "Das konnte ich gerade nicht direkt ausführen. "
     "Magst du es noch einmal etwas anders formulieren?"
+)
+
+
+#: STOPP-5 (#1837 S5-4): statt rohem RuntimeError, wenn der Privatmodus an
+#: ist und das lokale Sprachmodell nicht antwortet.
+PRIVACY_LLM_UNAVAILABLE_NOTICE = (
+    "🔒 Privatmodus ist an und das lokale Sprachmodell ist nicht erreichbar. "
+    "Mit 'privacy aus' schaltest du ihn ab."
 )
 
 
@@ -178,12 +188,22 @@ class BridgeMessageHandler(
         logger.info("Remote-Command erkannt: %s", command)
         timeout = 300.0 if command in self._LONG_RUNNING_COMMANDS else 60.0
 
+        # STOPP-5 (#1837 S5-3a): Vom LLM ausgelöstes Privacy-Schalten darf
+        # nie direkt EINschalten (Live 22.12.: "privat" -> Privatmodus an,
+        # ohne lokales LLM ausgesperrt). Dann nur eine Frage (ja/nein).
+        run_command: Callable[[str, str], CommandResult] = self._remote_commands.execute
+        if command == "privacy" and msg.sender in self._in_llm_command:
+            system = self._remote_commands.get_handler("system")
+            from_llm = getattr(system, "execute_privacy_from_llm", None)
+            if from_llm is not None:
+                run_command = lambda _command, body: from_llm(body)  # noqa: E731
+
         try:
             loop = asyncio.get_running_loop()
             result = await asyncio.wait_for(
                 loop.run_in_executor(
                     None,
-                    self._remote_commands.execute,
+                    run_command,
                     command,
                     msg.body,
                 ),
@@ -596,6 +616,13 @@ class BridgeMessageHandler(
             except Exception:
                 # Best-effort: Timeout-Notification darf den Outer-Handler nicht crashen.
                 pass
+        except LocalLLMUnavailable as e:
+            # STOPP-5 (#1837 S5-4): erwartbarer Zustand, kein Alarm.
+            logger.info("Privatmodus an, lokales LLM nicht erreichbar: %s", e)
+            try:
+                await self._channel.send_text(msg.room_id, PRIVACY_LLM_UNAVAILABLE_NOTICE)
+            except Exception:
+                logger.error("Konnte Privacy-Hinweis nicht senden")
         except Exception as e:
             logger.error(
                 "Fehler bei Nachrichtenverarbeitung: %s",

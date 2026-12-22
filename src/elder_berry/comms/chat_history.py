@@ -157,7 +157,14 @@ class ChatHistory:
                 logger.debug(
                     "Summary aktualisiert für %s (%d Zeichen)", sender, len(new_summary)
                 )
-        except Exception:
+        except Exception as exc:
+            from elder_berry.llm.router import LocalLLMUnavailable
+
+            if isinstance(exc, LocalLLMUnavailable):
+                # STOPP-5 (#1837 S5-4): Privatmodus ohne lokales LLM ist ein
+                # erwartbarer Zustand -- kein Matrix-Alarm.
+                logger.info("Zusammenfassung übersprungen (Privatmodus, kein lokales LLM)")
+                return
             logger.exception("Fehler beim Erstellen der Zusammenfassung für %s", sender)
 
     def get_summary(self, sender: str) -> str:
