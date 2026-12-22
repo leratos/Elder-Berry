@@ -1573,13 +1573,13 @@ class TestNoEmptyPut:
     def test_same_content_detects_region_change(self):
         a = _vc("u", "X", "ADR;TYPE=HOME:;;Weg 1;Leipzig;Sachsen;04109;DE")
         b = _vc("u", "X", "ADR;TYPE=HOME:;;Weg 1;Leipzig;;04109;DE")
-        assert CardDAVSyncClient._same_content(a, a) is True
-        assert CardDAVSyncClient._same_content(a, b) is False
+        assert CardDAVSyncClient.same_content(a, a) is True
+        assert CardDAVSyncClient.same_content(a, b) is False
 
     def test_same_content_ignores_property_order(self):
         a = _vc("u", "X", "TEL:1", "EMAIL:a@b.de")
         b = _vc("u", "X", "EMAIL:a@b.de", "TEL:1")
-        assert CardDAVSyncClient._same_content(a, b) is True
+        assert CardDAVSyncClient.same_content(a, b) is True
 
 
 class TestSyncLock:
@@ -1657,7 +1657,7 @@ class TestStoppFourErrorPaths:
         assert result.errors == ["PUT Max: Fehler: PUT HTTP 500"]  # Copilot #455
 
     def test_same_content_unparsable_counts_as_changed(self):
-        assert CardDAVSyncClient._same_content("kaputt", _vc("u", "X")) is False
+        assert CardDAVSyncClient.same_content("kaputt", _vc("u", "X")) is False
 
 
 class TestCopilotReview455:

@@ -114,7 +114,21 @@ class ContactUpdateFlow:
             )
         synced = bool(contact.vcard_uid)
         return self._question(
-            contact, plan, {"mode": "local", "updates": updates, "synced": synced}
+            contact,
+            plan,
+            {
+                "mode": "local",
+                "updates": updates,
+                "synced": synced,
+                # Die Änderung selbst, damit "ja" sie auf den AKTUELLEN Stand
+                # anwendet statt eine alte Listen-Momentaufnahme zu schreiben.
+                "change": {
+                    "field": change.field,
+                    "value": change.value,
+                    "kind": change.kind,
+                    "add": change.add,
+                },
+            },
         )
 
     def _question(
@@ -252,7 +266,7 @@ class ContactUpdateFlow:
         except CardDAVSyncError as check_exc:
             logger.warning("Kontakt ändern %s: Abgleich unmöglich: %s", name, check_exc)
         else:
-            if current is not None and CardDAVSyncClient._same_content(
+            if current is not None and CardDAVSyncClient.same_content(
                 current.text, str(data["new_vcard"])
             ):
                 return self._saved(data)
@@ -320,6 +334,28 @@ class ContactUpdateFlow:
                         ),
                         kind="needs_input",
                     )
+                # Codex PR #456 P2: Änderung auf den aktuellen Stand neu
+                # anwenden. Hat sich der Vorher-Wert seit der Frage geändert
+                # (z.B. zweite offene Änderung an der Telefonliste), nicht
+                # überschreiben, sondern neu fragen.
+                raw = data.get("change")
+                if isinstance(raw, dict):
+                    change = ContactChange(
+                        field=raw["field"],
+                        value=str(raw["value"]),
+                        kind=str(raw.get("kind", "")),
+                        add=bool(raw.get("add", False)),
+                    )
+                    try:
+                        plan, updates = self._local_plan(current, change)
+                    except VCardPatchQuestion as q:
+                        return self._needs_input(str(q))
+                    if plan.before != data.get("before"):
+                        return self._needs_input(
+                            f"{current.name} – {plan.label} wurde inzwischen "
+                            f"geändert ({data.get('before')} → {plan.before}). "
+                            "Ich habe nichts gespeichert, bitte noch einmal."
+                        )
                 contact = self._store.update(current.id, **updates)
         except CardDAVSyncBusy:
             return self._busy(data)

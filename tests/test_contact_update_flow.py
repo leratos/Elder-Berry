@@ -388,3 +388,38 @@ class TestSmallPaths:
         )
         r = ContactUpdateFlow(store, USER, None).propose(c, ContactChange("phone", "0171"))
         assert r.kind == "needs_input" and "Welchen" in r.text
+
+
+class TestLocalSnapshotRevalidation:
+    """Codex PR #456 P2 (114b24b): keine alten Listen-Momentaufnahmen."""
+
+    def _max(self, store):
+        import json
+
+        return store.add(
+            USER,
+            "Max",
+            phones=json.dumps([{"type": "cell", "number": "1"}, {"type": "home", "number": "2"}]),
+        )
+
+    def test_two_open_edits_of_different_types_both_survive(self, store):
+        c = self._max(store)
+        flow = ContactUpdateFlow(store, USER, None)
+        cell = flow.propose(c, ContactChange("phone", "0171 111", "cell")).pending_data
+        home = flow.propose(c, ContactChange("phone", "0341 222", "home")).pending_data
+        assert flow.confirm(cell).success
+        assert flow.confirm(home).success
+        assert store.get_by_id(c.id).get_phones_list() == [
+            {"type": "cell", "number": "0171 111"},
+            {"type": "home", "number": "0341 222"},
+        ]
+
+    def test_stale_edit_of_same_entry_is_not_saved(self, store):
+        c = self._max(store)
+        flow = ContactUpdateFlow(store, USER, None)
+        first = flow.propose(c, ContactChange("phone", "0171 111", "cell")).pending_data
+        second = flow.propose(c, ContactChange("phone", "0171 999", "cell")).pending_data
+        flow.confirm(first)
+        r = flow.confirm(second)
+        assert not r.success and "inzwischen" in r.text
+        assert store.get_by_id(c.id).get_phones_list()[0]["number"] == "0171 111"

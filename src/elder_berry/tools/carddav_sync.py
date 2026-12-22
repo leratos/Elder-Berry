@@ -395,7 +395,7 @@ class CardDAVSyncClient:
         # Lokal gesetzte Felder in bestehende vCard einfügen
         etag = self._etag_of(resp)
         updated_vcard = self._inject_local_fields(resp.text, contact)
-        if self._same_content(resp.text, updated_vcard):
+        if self.same_content(resp.text, updated_vcard):
             return _OUTCOME_UNCHANGED
 
         # Zurückschreiben -- F16 E6 (#1822): mit If-Match, damit eine
@@ -423,7 +423,7 @@ class CardDAVSyncClient:
         return f"Fehler: PUT HTTP {resp.status_code}"
 
     @staticmethod
-    def _same_content(before: str, after: str) -> bool:
+    def same_content(before: str, after: str) -> bool:
         """Semantischer vCard-Vergleich (N3): Eigenschaften, Parameter, Werte.
 
         Reihenfolge der Eigenschaften und Zeilenumbrüche spielen keine Rolle
