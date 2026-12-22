@@ -616,6 +616,14 @@ class CardDAVSyncClient:
                 f"Reset abgebrochen: {len(failed_hrefs)} vCards nicht lesbar, "
                 "lokal nichts gelöscht"
             )
+        dup_uids = self._duplicate_uids(remote_data)
+        if dup_uids:
+            # Doppelte UIDs würden in _apply_pulled übersprungen -- nach dem
+            # Löschen wären diese Kontakte dann weg (Codex PR #455).
+            raise CardDAVSyncError(
+                f"Reset abgebrochen: {len(dup_uids)} UIDs mehrfach in "
+                "Nextcloud, lokal nichts gelöscht"
+            )
 
         deleted = contact_store.delete_all(user_id)
         result.deleted = deleted
@@ -771,12 +779,8 @@ class CardDAVSyncClient:
         Returns:
             Die mehrfach vorkommenden UIDs.
         """
-        uid_counts: dict[str, int] = {}
-        for d in remote_data:
-            if d.get("vcard_uid"):
-                uid_counts[d["vcard_uid"]] = uid_counts.get(d["vcard_uid"], 0) + 1
-        dup_uids = {u for u, n in uid_counts.items() if n > 1}
-        remote_uids = set(uid_counts)
+        dup_uids = self._duplicate_uids(remote_data)
+        remote_uids = {d["vcard_uid"] for d in remote_data if d.get("vcard_uid")}
         for data in remote_data:
             vcard_uid = data.pop("vcard_uid", "")
             if vcard_uid in dup_uids:
@@ -830,6 +834,17 @@ class CardDAVSyncClient:
                     f"Pull {data.get('name', '?')}: {exc}",
                 )
         return dup_uids
+
+    @staticmethod
+    def _duplicate_uids(remote_data: list[dict[str, Any]]) -> set[str]:
+        """UIDs, die im Listing mehr als einmal vorkommen."""
+        seen: set[str] = set()
+        dups: set[str] = set()
+        for d in remote_data:
+            uid = d.get("vcard_uid")
+            if uid:
+                (dups if uid in seen else seen).add(uid)
+        return dups
 
     @staticmethod
     def _report_failed_reads(failed_hrefs: list[str], result: SyncResult) -> None:

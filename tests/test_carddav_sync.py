@@ -1729,3 +1729,13 @@ class TestCopilotReview455:
         cstore.add(USER_ID, "Leiche", vcard_uid="gone", address="Weg 1, 04109 Leipzig")
         _run(nc, lambda: client.sync(cstore, USER_ID))
         assert nc.propfinds == 1  # nur das Pull-Listing, kein Such-Scan
+
+
+def test_reset_aborts_on_duplicate_uid_before_deleting(client, cstore):
+    """Codex PR #455 (a14efeb): Reset löschte erst, übersprang dann beide."""
+    cstore.add(USER_ID, "Lisa", vcard_uid="D")
+    cstore.add(USER_ID, "Tom", vcard_uid="t")
+    nc = _FakeNC({"a.vcf": _vc("D", "Lisa"), "b.vcf": _vc("D", "Bob")})
+    with pytest.raises(CardDAVSyncError, match="mehrfach"):
+        _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
+    assert len(cstore.list_all(USER_ID, 10)) == 2
