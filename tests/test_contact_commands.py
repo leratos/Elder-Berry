@@ -1219,3 +1219,56 @@ class TestContactAddRouting:
 
         rc = RemoteCommandHandler(contact_store=store)
         assert rc.parse_command(text) == expected
+
+
+# ── #1808 V2 / N4: "sync push" abgeschafft, "läuft bereits" ──
+
+
+class TestSyncPushRemovedAndBusy:
+    def _handler(self, store: ContactStore):
+        from unittest.mock import MagicMock
+
+        from elder_berry.tools.carddav_sync import SyncResult
+
+        sync = MagicMock()
+        sync.sync.return_value = SyncResult(updated=3)
+        sync.pull_into.return_value = SyncResult(pulled=2)
+        return sync, ContactCommandHandler(
+            contact_store=store, default_user_id=USER, carddav_sync=sync
+        )
+
+    def test_sync_push_runs_normal_sync_with_hint(self, store: ContactStore) -> None:
+        sync, h = self._handler(store)
+        r = h.execute("contact_sync", "kontakte sync push")
+        assert r.success
+        assert "push" in r.text and "gibt es nicht mehr" in r.text
+        sync.sync.assert_called_once()
+        sync.push_contacts.assert_not_called()
+
+    def test_sync_pull_uses_pull_into(self, store: ContactStore) -> None:
+        sync, h = self._handler(store)
+        r = h.execute("contact_sync", "kontakte sync pull")
+        assert "2 gepullt" in r.text
+        sync.pull_into.assert_called_once()
+        sync.pull_contacts.assert_not_called()
+
+    def test_busy_is_needs_input_not_error(self, store: ContactStore, caplog) -> None:
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy
+
+        sync, h = self._handler(store)
+        sync.sync.side_effect = CardDAVSyncBusy("läuft")
+        with caplog.at_level("ERROR"):
+            r = h.execute("contact_sync", "kontakte sync")
+        assert r.success is False
+        assert r.kind == "needs_input"
+        assert "läuft bereits" in r.text
+        assert "CardDAV Sync fehlgeschlagen" not in caplog.text
+
+    def test_push_not_advertised(self, store: ContactStore) -> None:
+        from elder_berry.comms.commands.contact_commands import HELP_SECTION_CONTACT
+        from elder_berry.comms.commands.help_sections import HELP_SECTIONS
+
+        _, h = self._handler(store)
+        assert not any("push" in d for d in h.command_descriptions)
+        assert "push" not in HELP_SECTION_CONTACT
+        assert "sync push" not in HELP_SECTIONS["kontakte"]

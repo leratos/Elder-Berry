@@ -347,12 +347,26 @@ class BridgeMessageHandler(
                 )
 
         except asyncio.TimeoutError:
-            logger.error("Timeout bei Remote-Command '%s' (%.0fs)", command, timeout)
-            try:
-                await self._channel.send_text(
-                    msg.room_id,
-                    "Zeitüberschreitung bei der Command-Ausführung.",
+            # wait_for bricht nur das WARTEN ab; der Executor-Thread laeuft
+            # weiter (#1806 P0.3). Beim Kontakt-Sync ehrlich melden (N5):
+            # Ergebnis steht danach im Log ("Kontakt-Sync fertig in ...").
+            if command == "contact_sync":
+                logger.warning(
+                    "Kontakt-Sync nach %.0fs noch nicht fertig -- laeuft im "
+                    "Hintergrund weiter",
+                    timeout,
                 )
+                notice = (
+                    "Der Kontakt-Sync läuft noch im Hintergrund weiter. "
+                    "Ein neuer Sync ist erst danach möglich."
+                )
+            else:
+                logger.error(
+                    "Timeout bei Remote-Command '%s' (%.0fs)", command, timeout
+                )
+                notice = "Zeitüberschreitung bei der Command-Ausführung."
+            try:
+                await self._channel.send_text(msg.room_id, notice)
             except Exception:
                 # Best-effort: Timeout-Notification darf den Outer-Handler nicht crashen.
                 pass

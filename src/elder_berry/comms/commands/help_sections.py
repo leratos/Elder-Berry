@@ -177,7 +177,6 @@ Briefing:
   kontakte suche <Begriff> – Kontakt suchen
   kontakt löschen #<ID> – Kontakt löschen
   kontakte sync – Kontakte mit Nextcloud synchronisieren
-  kontakte sync push – Nur lokal → Nextcloud
   kontakte sync pull – Nur Nextcloud → lokal""",
     "todos": """✅ Aufgaben (To-Do):
   todo: <text> – Aufgabe anlegen (optional: , hoch/mittel, Kategorie)
