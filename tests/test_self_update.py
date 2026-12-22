@@ -687,12 +687,13 @@ class TestSelfCheckExecute:
                 "urllib.request.urlopen",
             ) as mock_urlopen,
         ):
-            # Ollama mock
+            # Server-Ollama mock (B3 #1881 T5: Embedding-Modell muss gelistet
+            # sein, sonst meldet der Selfcheck eine Warnung).
             mock_resp = MagicMock()
             mock_resp.__enter__ = MagicMock(return_value=mock_resp)
             mock_resp.__exit__ = MagicMock(return_value=False)
             mock_resp.read.return_value = json.dumps(
-                {"models": [{"name": "phi4:14b"}]}
+                {"models": [{"name": "nomic-embed-text:latest"}]}
             ).encode()
             mock_urlopen.return_value = mock_resp
 

@@ -158,12 +158,19 @@ class ChatHistory:
                     "Summary aktualisiert für %s (%d Zeichen)", sender, len(new_summary)
                 )
         except Exception as exc:
-            from elder_berry.llm.router import LocalLLMUnavailable
+            from elder_berry.llm.router import (
+                LLMBackendsUnavailable,
+                LocalLLMUnavailable,
+            )
 
             if isinstance(exc, LocalLLMUnavailable):
                 # STOPP-5 (#1837 S5-4): Privatmodus ohne lokales LLM ist ein
                 # erwartbarer Zustand -- kein Matrix-Alarm.
                 logger.info("Zusammenfassung übersprungen (Privatmodus, kein lokales LLM)")
+                return
+            if isinstance(exc, LLMBackendsUnavailable):
+                # B3 #1881 T4: Cloud + Tower aus -- erwartbar, kein Alarm.
+                logger.warning("Zusammenfassung übersprungen (kein LLM-Backend erreichbar)")
                 return
             logger.exception("Fehler beim Erstellen der Zusammenfassung für %s", sender)
 

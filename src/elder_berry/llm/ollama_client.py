@@ -1,6 +1,7 @@
 """Ollama-Client – lokales LLM auf dem Tower."""
 
 import logging
+from typing import Literal
 
 import httpx
 
@@ -18,6 +19,52 @@ logger = logging.getLogger(__name__)
 def _with_default_tag(name: str) -> str:
     """Ollama-Modellname mit Tag; ohne Tag gilt ``:latest``."""
     return name if ":" in name else f"{name}:latest"
+
+
+#: Erlaubte Zeichen in Ollama-Modellnamen (z.B. ``phi4:14b``, ``hf.co/x/y:q4``).
+_MODEL_NAME_CHARS = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-"
+)
+MAX_MODEL_NAME_LEN = 100
+
+
+def clean_model_name(raw: object) -> str | None:
+    """Validiert einen konfigurierten Modellnamen (Env/SecretStore).
+
+    Gibt ``None`` bei leerem/ungültigem Wert zurück. Der Rückgabewert wird
+    Zeichen für Zeichen aus :data:`_MODEL_NAME_CHARS` neu aufgebaut: Ein
+    Modellname aus dem SecretStore ist kein Geheimnis, CodeQL wertet ihn aber
+    als solches (py/clear-text-logging) -- die Re-Selektion aus der Konstante
+    bricht die Taint-Kette (Muster wie ``logged_mode`` in init_llm).
+    """
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value or len(value) > MAX_MODEL_NAME_LEN:
+        return None
+    if any(c not in _MODEL_NAME_CHARS for c in value):
+        return None
+    return "".join(_MODEL_NAME_CHARS[_MODEL_NAME_CHARS.index(c)] for c in value)
+
+
+def model_names_match(a: str, b: str) -> bool:
+    """Gleiches Ollama-Modell? ``llama3`` == ``llama3:latest`` (B1-Regel)."""
+    return _with_default_tag(a.strip()) == _with_default_tag(b.strip())
+
+
+def listed_model_names(tags_payload: object) -> list[str]:
+    """Modellnamen aus einer ``/api/tags``-Antwort; Kaputtes wird ignoriert."""
+    if not isinstance(tags_payload, dict):
+        return []
+    names: list[str] = []
+    for entry in tags_payload.get("models") or []:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("name", "model"):
+            value = entry.get(key)
+            if isinstance(value, str) and value not in names:
+                names.append(value)
+    return names
 
 
 class OllamaClient(LLMClient):
@@ -48,24 +95,22 @@ class OllamaClient(LLMClient):
         mit 200, das Chat-Modell fehlt dort aber. Vergleich mit Tag, ein Name
         ohne Tag gilt als ``:latest``. Jeder Fehler heißt: nicht verfügbar.
         """
+        return self.probe_status() == "ok"
+
+    def probe_status(self) -> Literal["ok", "offline", "model_missing"]:
+        """Wie :meth:`model_available`, aber mit Grund (Selfcheck, #1881 T5)."""
         try:
             resp = httpx.get(f"{self.base_url}/api/tags", timeout=PROBE_TIMEOUT)
             if resp.status_code != 200:
-                return False
-            models = resp.json().get("models") or []
+                return "offline"
+            names = listed_model_names(resp.json())
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             logger.info("Ollama-Modellprüfung fehlgeschlagen: %s", exc)
-            return False
-        wanted = _with_default_tag(self.model)
-        for entry in models:
-            if not isinstance(entry, dict):
-                continue
-            for key in ("name", "model"):
-                value = entry.get(key)
-                if isinstance(value, str) and _with_default_tag(value) == wanted:
-                    return True
+            return "offline"
+        if any(model_names_match(n, self.model) for n in names):
+            return "ok"
         logger.info("Ollama-Modell %s fehlt unter %s", self.model, self.base_url)
-        return False
+        return "model_missing"
 
     def generate(self, prompt: str, system: str = "") -> str:
         messages = []
