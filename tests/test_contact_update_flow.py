@@ -318,7 +318,7 @@ class TestCodexReview456:
     def test_fetch_refuses_card_with_other_uid(self, client, store):
         nc = FakeNC({"a.vcf": _vc("fremd", "Fremd")})
         c = store.add(USER, "Lisa", vcard_uid="abc")
-        with patch.object(client, "_find_vcard_href", return_value=f"{BASE}a.vcf"):
+        with patch.object(client, "_unique_href", return_value=f"{BASE}a.vcf"):
             r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, ADDRESS))
         assert not r.pending_confirmation and "nichts geändert" in r.text
 
@@ -423,3 +423,31 @@ class TestLocalSnapshotRevalidation:
         r = flow.confirm(second)
         assert not r.success and "inzwischen" in r.text
         assert store.get_by_id(c.id).get_phones_list()[0]["number"] == "0171 111"
+
+
+class TestCodexReview456Round5:
+    """Codex PR #456 (f9fd0b5): Rolle, doppelte UID, Datum."""
+
+    def test_note_confirm_keeps_newer_local_role(self, client, store):
+        nc, c, flow = _setup(client, store, role="Freundin")
+        note = nc.run(lambda: flow.propose(c, ContactChange("note", "mag Hunde"))).pending_data
+        role = flow.propose(store.get_by_id(c.id), ContactChange("role", "Schwester")).pending_data
+        flow.confirm(role)
+        nc.run(lambda: flow.confirm(note))
+        local = store.get_by_id(c.id)
+        assert (local.role, local.notes) == ("Schwester", "mag Hunde")
+        nc.run(lambda: client.sync(store, USER))
+        assert vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value == (
+            "[Rolle: Schwester]\nmag Hunde"
+        )
+
+    def test_duplicate_uid_is_not_editable(self, client, store):
+        nc = FakeNC({"a.vcf": _vc("dup", "Lisa"), "b.vcf": _vc("dup", "Fremd")})
+        c = store.add(USER, "Lisa", vcard_uid="dup")
+        r = nc.run(
+            lambda: ContactUpdateFlow(store, USER, client).propose(
+                c, ContactChange("address", "Neu 2, 22222 B")
+            )
+        )
+        assert not r.pending_confirmation and "nicht eindeutig" in r.text
+        assert nc.puts == []

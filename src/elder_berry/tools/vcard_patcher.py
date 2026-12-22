@@ -102,16 +102,28 @@ class VCardPatcher:
     @staticmethod
     def normalize_birthday(value: str) -> str:
         """``YYYY-MM-DD`` bzw. ``--MM-DD`` (ohne Jahr), wie der Pull es liest."""
+        from datetime import date
+
         text = value.strip().rstrip(".")
-        if _DATE_ISO.match(text):
-            return text
+        parts: tuple[int | None, int, int] | None = None
+        if m := _DATE_ISO.match(text):
+            parts = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
         # "14.03" (ohne Jahr) wird zu "14.03." ergänzt, damit _DATE_DE greift.
-        if m := _DATE_DE.match(text + ("." if text.count(".") == 1 else "")):
-            day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
-            if 1 <= day <= 31 and 1 <= month <= 12:
-                return f"{year}-{month:02d}-{day:02d}" if year else (
-                    f"--{month:02d}-{day:02d}"
-                )
+        elif m := _DATE_DE.match(text + ("." if text.count(".") == 1 else "")):
+            year = int(m.group(3)) if m.group(3) else None
+            parts = (year, int(m.group(2)), int(m.group(1)))
+        if parts is not None:
+            year_, month, day = parts
+            try:
+                # Echtes Kalenderdatum prüfen (Codex PR #456): ohne Jahr gegen
+                # ein Schaltjahr, damit der 29.02. erlaubt bleibt.
+                date(year_ if year_ is not None else 2000, month, day)
+            except ValueError:
+                pass
+            else:
+                if year_ is None:
+                    return f"--{month:02d}-{day:02d}"
+                return f"{year_:04d}-{month:02d}-{day:02d}"
         raise VCardPatchQuestion(
             f"Das Datum '{value.strip()}' erkenne ich nicht. Bitte z.B. 14.03.1990."
         )

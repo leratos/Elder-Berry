@@ -629,7 +629,7 @@ class CardDAVSyncClient:
         Raises:
             CardDAVSyncError: Netz-/HTTP-Fehler oder kein ETag.
         """
-        href = self._find_vcard_href(vcard_uid)
+        href = self._unique_href(vcard_uid)
         if not href:
             return None
         try:
@@ -657,6 +657,43 @@ class CardDAVSyncClient:
                     f"erwartet {vcard_uid!r}"
                 )
         return FetchedVCard(href=href, etag=etag, text=resp.text)
+
+    def _unique_href(self, vcard_uid: str) -> str | None:
+        """href der EINZIGEN vCard mit genau dieser UID (für Bearbeitungen).
+
+        Anders als :meth:`_find_vcard_href` (erster Treffer) wird das ganze
+        Adressbuch gelesen: Tragen zwei vCards dieselbe UID, ist die Person
+        nicht eindeutig -> CardDAVSyncError, keine Bearbeitung (Codex PR
+        #456; der Sync überspringt solche UIDs ebenso). ``href:``-UIDs sind
+        über den Dateinamen eindeutig.
+
+        Raises:
+            CardDAVSyncError: Netz-/HTTP-Fehler oder UID mehrfach vorhanden.
+        """
+        if vcard_uid.startswith(_FILENAME_UID_PREFIX):
+            return self._find_vcard_href(vcard_uid)
+        matches: list[str] = []
+        for href in self._list_vcf_hrefs():
+            try:
+                resp = httpx.get(
+                    self._href_to_url(href),
+                    auth=self._auth,
+                    headers=with_user_agent(),
+                    timeout=10.0,
+                )
+            except httpx.HTTPError as exc:
+                raise CardDAVSyncError(f"vCard-Fetch {href} fehlgeschlagen: {exc}") from exc
+            if resp.status_code in (404, 410):
+                continue
+            if resp.status_code != 200:
+                raise CardDAVSyncError(f"vCard-Fetch {href} lieferte HTTP {resp.status_code}")
+            if self.uid_of(resp.text) == vcard_uid:
+                matches.append(href)
+        if len(matches) > 1:
+            raise CardDAVSyncError(
+                f"UID kommt in Nextcloud {len(matches)}-mal vor -- Person nicht eindeutig"
+            )
+        return matches[0] if matches else None
 
     def get_vcard(self, href: str) -> FetchedVCard | None:
         """Lädt die vCard unter ``href`` (für den Abgleich nach unklarem PUT).
@@ -731,9 +768,10 @@ class CardDAVSyncClient:
         """Lokalen Kontakt aus genau dieser vCard nachziehen (#1822 E4).
 
         Gleiche Zuordnungsregeln wie der Pull (:meth:`_apply_pulled`), kein
-        eigener Zuordnungscode. ``take_notes`` übernimmt zusätzlich Rolle und
-        Notizen aus NOTE (nur nach einer Notiz-Änderung) -- die Anrede nie,
-        denn ohne X-ELDERBERRY-FORMALITY liefert der Parser "förmlich".
+        eigener Zuordnungscode. ``take_notes`` übernimmt zusätzlich die
+        Notizen aus NOTE (nur nach einer Notiz-Änderung) -- Rolle und Anrede
+        nie: beide sind lokal führend, und ohne X-ELDERBERRY-FORMALITY liefert
+        der Parser "förmlich".
         """
         result = SyncResult()
         data = self._dict_from_vcard(href, text, user_id)
@@ -741,7 +779,12 @@ class CardDAVSyncClient:
             result.errors.append("Gespeicherte vCard nicht lesbar")
             return result
         if take_notes:
+            # Anrede und Rolle sind lokal führend: Eine zwischenzeitlich
+            # bestätigte Rolle darf der (ältere) Marker in der NOTE nicht
+            # zurückdrehen (Codex PR #456). Der nächste Sync schreibt den
+            # aktuellen Marker nach NC.
             data.pop("formality", None)
+            data.pop("role", None)
         self._apply_pulled(
             contact_store, user_id, [data], False, result, take_eb_fields=take_notes
         )

@@ -160,3 +160,12 @@ def test_free_text_keeps_trailing_punctuation():
     assert dots.change.value == "kommt später..."
     addr = P.parse_natural("ändere Lisas Adresse auf Weg 1, 12345 Ort.")
     assert addr.change.value == "Weg 1, 12345 Ort"
+
+
+def test_note_with_assignment_text_survives_pick_roundtrip():
+    """Codex PR #456: "WLAN=Gastnetz" in einer Notiz ist kein zweites Feld."""
+    natural = P.parse_natural("ändere die Notiz von Lisa auf Router im Flur, WLAN=Gastnetz")
+    change = natural.change
+    picked = P.parse_formal(f"kontakt #2 {change.as_command_key()}={change.value}")
+    assert picked.problem == "" and picked.change == change
+    assert "ein Feld" in P.parse_formal("kontakt #2: adresse=A, telefon=1").problem

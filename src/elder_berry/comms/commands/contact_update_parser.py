@@ -145,15 +145,18 @@ class ContactUpdateParser:
         if not m:
             return None
         value = m.group("value").strip()
-        if _ONE_FIELD_HINT.search(value):
-            return ParsedUpdate(
-                problem="Bitte immer nur ein Feld pro Befehl ändern."
-            )
         names: tuple[str, ...] = ()
         contact_id = int(m.group("id")) if m.group("id") else None
         if contact_id is None:
             names = (m.group("name").strip(),)
         change, problem = cls._change(m.group("key"), value, add=False)
+        # Freitext (Notiz/Rolle) darf "x=y" enthalten -- sonst scheiterte z.B.
+        # "WLAN=Gastnetz" nach der Listen-Auswahl (Codex PR #456).
+        free_text = change is not None and change.field in ("note", "role")
+        if not free_text and _ONE_FIELD_HINT.search(value):
+            return ParsedUpdate(
+                problem="Bitte immer nur ein Feld pro Befehl ändern."
+            )
         return ParsedUpdate(
             contact_id=contact_id, names=names, change=change, problem=problem
         )

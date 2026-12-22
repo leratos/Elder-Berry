@@ -152,3 +152,15 @@ class TestBirthday:
 def test_unchanged_value_is_detected():
     plan = VCardPatcher.plan(REAL, ContactChange("phone", "0170 1", "cell"))
     assert plan.unchanged
+
+
+@pytest.mark.parametrize("value", ["2026-99-99", "31.02.1990", "29.02.2025", "32.01.", "1990-02-30"])
+def test_impossible_birthdays_ask(value):
+    """Codex PR #456: echte Kalenderdaten, kein Durchreichen."""
+    with pytest.raises(VCardPatchQuestion):
+        VCardPatcher.normalize_birthday(value)
+
+
+def test_leap_day_without_year_is_allowed():
+    assert VCardPatcher.normalize_birthday("29.02.") == "--02-29"
+    assert VCardPatcher.normalize_birthday("29.02.2024") == "2024-02-29"
