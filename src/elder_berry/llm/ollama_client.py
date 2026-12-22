@@ -1,6 +1,7 @@
 """Ollama-Client – lokales LLM auf dem Tower."""
 
 import logging
+from typing import Literal
 
 import httpx
 
@@ -68,18 +69,22 @@ class OllamaClient(LLMClient):
         mit 200, das Chat-Modell fehlt dort aber. Vergleich mit Tag, ein Name
         ohne Tag gilt als ``:latest``. Jeder Fehler heißt: nicht verfügbar.
         """
+        return self.probe_status() == "ok"
+
+    def probe_status(self) -> Literal["ok", "offline", "model_missing"]:
+        """Wie :meth:`model_available`, aber mit Grund (Selfcheck, #1881 T5)."""
         try:
             resp = httpx.get(f"{self.base_url}/api/tags", timeout=PROBE_TIMEOUT)
             if resp.status_code != 200:
-                return False
+                return "offline"
             names = listed_model_names(resp.json())
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             logger.info("Ollama-Modellprüfung fehlgeschlagen: %s", exc)
-            return False
+            return "offline"
         if any(model_names_match(n, self.model) for n in names):
-            return True
+            return "ok"
         logger.info("Ollama-Modell %s fehlt unter %s", self.model, self.base_url)
-        return False
+        return "model_missing"
 
     def generate(self, prompt: str, system: str = "") -> str:
         messages = []
