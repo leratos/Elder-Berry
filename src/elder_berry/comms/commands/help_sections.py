@@ -33,7 +33,9 @@ HELP_SECTIONS: dict[str, str] = {
   screenshot / screen – Screenshot als Bild
   hilfe / help – Kategorien-Übersicht
   hilfe <kategorie> – Details einer Kategorie
-  hilfe alles – Vollständige Hilfe (alle Commands)""",
+  hilfe alles – Vollständige Hilfe (alle Commands)
+  privacy an / privacy aus – Privatmodus: Sprache und Sprachmodell nur lokal
+    (Tower). Aus geht immer, auch "privat aus" oder "schalte privatmodus ab".""",
     "medien": """Medien:
   pause / play – Musik pausieren/fortsetzen
   skip / next – Nächster Track
@@ -248,6 +250,9 @@ Claude-Agent:
   kill <prozess> – Prozess beenden (Whitelist)
 
 System:
+  privacy an / privacy aus / privacy status – Privatmodus (STT/TTS/LLM nur
+    lokal auf dem Tower). Einschalten nur, wenn das lokale Sprachmodell
+    erreichbar ist; "privacy aus" funktioniert immer.
   wol – Wake-on-LAN (Tower aufwecken)
   restart / neustart – Bot neu starten (z.B. nach git pull)
   git status / git pull / git log / git diff

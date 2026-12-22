@@ -40,6 +40,7 @@ import logging
 import re
 from dataclasses import replace
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
@@ -374,6 +375,7 @@ class RemoteCommandHandler:
         default_user_id: str = "",
         tower_agent: TowerAgent | None = None,
         privacy_state: PrivacyState | None = None,
+        local_llm_probe: Callable[[], bool] | None = None,
     ) -> None:
         # Phase 77 Etappe 2: HandlerContext aus Kwargs aufbauen, falls nicht
         # explizit uebergeben (Backwards-Compat-Shim laut Konzept §8). Aufrufer
@@ -395,6 +397,7 @@ class RemoteCommandHandler:
                 tower_agent=tower_agent,
                 anthropic_client=anthropic_client,
                 privacy_state=privacy_state,
+                local_llm_probe=local_llm_probe,
                 weather=weather,
                 reminder_store=reminder_store,
                 briefing_scheduler=briefing_scheduler,
@@ -888,6 +891,24 @@ class RemoteCommandHandler:
         # Stufen 2–4: Kandidaten-Router (Phase 95 E2)
         routed = self.route_command(text)
         return routed.command if routed is not None else None
+
+    def execute_from_llm(self, command: str, raw_text: str) -> CommandResult:
+        """Wie :meth:`execute`, aber für vom LLM ausgelöste Befehle.
+
+        STOPP-5 (#1837 S5-3a): Privacy-Schalten aus einem LLM-Pfad
+        (Einzelbefehl, Retry, action_sequence, Multi-Line) darf nie direkt
+        EINschalten, sondern stellt nur die Frage (ja/nein). Alle LLM-Pfade
+        laufen über diese eine Methode.
+        """
+        if command == "privacy":
+            system = self.get_handler("system")
+            from_llm = getattr(system, "execute_privacy_from_llm", None)
+            if from_llm is not None:
+                # Gleiche Normalisierung wie execute() (Codex PR #457):
+                # "bitte privacy status" muss Status bleiben.
+                result: CommandResult = from_llm(_strip_filler_prefix(raw_text))
+                return result
+        return self.execute(command, raw_text)
 
     def execute(self, command: str, raw_text: str) -> CommandResult:
         """Führt einen erkannten Command aus.

@@ -17,3 +17,6 @@ class ParsedUpdate:
     change: ContactChange | None = None
     problem: str = ""
     """Nicht leer = freundliche Rückfrage/Absage statt Änderung."""
+    ask_full_sentence: bool = False
+    """Wert fehlt ganz ("X ist umgezogen."): nur nachfragen, wenn es den
+    Kontakt gibt -- sonst ist es ein Gesprächssatz (STOPP-5 S5-1b)."""

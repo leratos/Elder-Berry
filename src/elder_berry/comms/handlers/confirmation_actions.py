@@ -246,3 +246,25 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
         text = result.text or ""
         await self._p._channel.send_text(msg.room_id, text)
         self._p._chat_history.add(msg.sender, "assistant", text)
+
+    async def _execute_privacy_enable(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """STOPP-5 (#1837 S5-3): Privatmodus erst nach "ja" -- mit Probe."""
+        self._p._pending.clear(msg.sender)
+        rc = self._p._remote_commands
+        handler = rc.get_handler("system") if rc else None
+        confirm = getattr(handler, "confirm_privacy_enable", None)
+        if confirm is None:
+            await self._p._channel.send_text(
+                msg.room_id, "Privacy-Modus ist in dieser Konfiguration nicht verfügbar."
+            )
+            return
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, confirm)
+        text = result.text or ""
+        self._p._chat_history.add(msg.sender, "user", msg.body)
+        self._p._chat_history.add(msg.sender, "assistant", text)
+        await self._p._channel.send_text(msg.room_id, text)

@@ -9,6 +9,7 @@ import logging
 import re
 import tempfile
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from elder_berry.comms.commands.base import (
@@ -60,6 +61,23 @@ PRIVACY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# STOPP-5 (#1837 S5-2): Privatmodus AUS in natürlichen Formen, deterministisch
+# VOR dem LLM -- im Privatmodus ohne erreichbares lokales LLM ist das der
+# einzige Weg zurück. Bewusst eng: "privat" muss direkt vor aus/ab/beenden
+# stehen, "die Privatadresse ab ..." matcht nicht.
+PRIVACY_OFF_PATTERN = re.compile(
+    r"^(?:(?:bitte\s+)?schalte?\s+(?:den\s+|die\s+)?)?"
+    r"(?:privat(?:er)?(?:\s*modus)?|privacy(?:[\s-]?mod[eu]s?)?|lokal(?:er)?\s+modus)"
+    r"\s+(?:aus|ab|off|beenden)(?:\s+bitte)?[.!]?$"
+    r"|^(?:bitte\s+)?beende\s+(?:den\s+)?(?:privat(?:er)?\s*modus|privacy(?:[\s-]?mod[eu]s?)?)[.!]?$",
+    re.IGNORECASE,
+)
+
+PRIVACY_ENABLE_QUESTION = (
+    "🔒 Privatmodus einschalten? Dann laufen Spracherkennung, Sprachausgabe und "
+    "Sprachmodell nur lokal (Tower/Ollama). (ja/nein)"
+)
+
 # Gueltige Emotionen fuer Avatar-Rendering (lowercase -> Emotion-Name)
 AVATAR_EMOTIONS = {
     "neutral",
@@ -85,8 +103,12 @@ class SystemCommandHandler(CommandHandler):
         avatar_renderer: AvatarRenderer | None = None,
         tower_agent: TowerAgent | None = None,
         privacy_state: PrivacyState | None = None,
+        local_llm_probe: Callable[[], bool] | None = None,
     ) -> None:
         self._monitor = system_monitor
+        # STOPP-5 (#1837 S5-3b): Erreichbarkeit des lokalen Sprachmodells
+        # vor jedem Einschalten des Privatmodus.
+        self._local_llm_probe = local_llm_probe
         self._controller = controller
         self._avatar_renderer = avatar_renderer
         self._tower_agent = tower_agent
@@ -111,6 +133,7 @@ class SystemCommandHandler(CommandHandler):
             (VOLUME_PATTERN, "volume", False, False),
             (AVATAR_EMOTION_PATTERN, "avatar", False, False),
             (PRIVACY_PATTERN, "privacy", False, False),
+            (PRIVACY_OFF_PATTERN, "privacy_off", False, False),
         ]
 
     @property
@@ -122,7 +145,8 @@ class SystemCommandHandler(CommandHandler):
             "skip / prev: Nächster / vorheriger Track",
             "volume <0-100>: Lautstärke setzen",
             "selfie [emotion]: Bild von Saleria senden",
-            "privatmodus [an/aus]: Lokalen Modus (STT/TTS/LLM nur lokal) schalten",
+            "privacy an / privacy aus: Privatmodus (STT/TTS/LLM nur lokal) schalten; "
+            + "Einschalten nur mit erreichbarem lokalem Sprachmodell",
             "restart: Bot neu starten",
         ]
 
@@ -234,6 +258,9 @@ class SystemCommandHandler(CommandHandler):
 
         if command == "privacy":
             return self._cmd_privacy(raw_text)
+
+        if command == "privacy_off":
+            return self._privacy_result(self._disable_privacy())
 
         return CommandResult(
             command=command,
@@ -813,11 +840,15 @@ class SystemCommandHandler(CommandHandler):
             logger.warning("Tower-Avatar fehlgeschlagen: %s", e)
             return None
 
-    def _cmd_privacy(self, raw_text: str) -> CommandResult:
-        """Privacy-/Lokaler-Modus schalten (Phase 98).
+    def _cmd_privacy(self, raw_text: str, from_llm: bool = False) -> CommandResult:
+        """Privacy-/Lokaler-Modus schalten (Phase 98, STOPP-5 #1837).
 
-        ``privatmodus an``/``aus`` schaltet explizit, ``status`` liest nur,
-        ohne Verb wird umgeschaltet. Wirkt geräteweit auf STT/TTS/LLM.
+        - Getippt ``privatmodus an``: direkt, nach Erreichbarkeitsprobe (S5-3b).
+        - ``aus``/``off``: immer direkt -- der Weg zurück darf nie scheitern.
+        - ``status``: nur lesen.
+        - Ohne Verb (einzelnes Wort, Keyword-Treffer) bzw. vom LLM ausgelöst:
+          EINschalten nie direkt, sondern PendingConfirmation (S5-3a).
+          AUSschalten bleibt direkt.
         """
         if self._privacy_state is None:
             return CommandResult(
@@ -831,20 +862,74 @@ class SystemCommandHandler(CommandHandler):
         if match and match.group(1):
             verb = match.group(1).lower()
 
-        if verb in ("an", "ein", "on"):
-            self._privacy_state.enable()
-        elif verb in ("aus", "off"):
-            self._privacy_state.disable()
-        elif verb == "status":
-            pass  # nur den aktuellen Zustand zurückmelden
-        else:
-            self._privacy_state.toggle()
+        if verb in ("aus", "off"):
+            return self._privacy_result(self._disable_privacy())
+        if verb == "status":
+            return self._privacy_result(None)
+        wants_on = verb in ("an", "ein", "on") or not self._privacy_state.is_enabled
+        if not wants_on:
+            # Ohne Verb bei eingeschaltetem Modus: ausschalten (sicher).
+            return self._privacy_result(self._disable_privacy())
+        if from_llm or not verb:
+            return CommandResult(
+                command="privacy",
+                success=True,
+                text=PRIVACY_ENABLE_QUESTION,
+                pending_confirmation=True,
+                pending_data={"action_type": "privacy_enable"},
+            )
+        return self._privacy_result(self._enable_privacy_checked())
 
-        if self._privacy_state.is_enabled:
+    def execute_privacy_from_llm(self, raw_text: str) -> CommandResult:
+        """Vom LLM ausgelöstes Privacy-Schalten: Einschalten nur mit "ja"."""
+        return self._cmd_privacy(raw_text, from_llm=True)
+
+    def confirm_privacy_enable(self) -> CommandResult:
+        """Nach "ja" auf die Privatmodus-Frage: mit Erreichbarkeitsprobe."""
+        if self._privacy_state is None:
+            return CommandResult(
+                command="privacy",
+                success=False,
+                text="Privacy-Modus ist in dieser Konfiguration nicht verfügbar.",
+            )
+        return self._privacy_result(self._enable_privacy_checked())
+
+    def _enable_privacy_checked(self) -> str | None:
+        """Einschalten nur bei erreichbarem lokalem LLM; sonst Absagetext."""
+        assert self._privacy_state is not None
+        if self._local_llm_probe is not None:
+            try:
+                reachable = bool(self._local_llm_probe())
+            except Exception as exc:  # Probe darf nie den Befehl kippen
+                logger.warning("Probe lokales LLM fehlgeschlagen: %s", exc)
+                reachable = False
+            if not reachable:
+                logger.info("Privatmodus NICHT eingeschaltet: lokales LLM nicht erreichbar")
+                return (
+                    "🔓 Lokales Sprachmodell nicht erreichbar (Tower aus?) – "
+                    "Privatmodus NICHT eingeschaltet."
+                )
+        else:
+            logger.warning("Privatmodus ohne Erreichbarkeitsprobe eingeschaltet")
+        self._privacy_state.enable()
+        return None
+
+    def _disable_privacy(self) -> str | None:
+        if self._privacy_state is not None:
+            self._privacy_state.disable()
+        return None
+
+    def _privacy_result(self, refusal: str | None) -> CommandResult:
+        if refusal is not None:
+            return CommandResult(
+                command="privacy", success=False, text=refusal, kind="needs_input"
+            )
+        if self._privacy_state is not None and self._privacy_state.is_enabled:
             text = (
                 "🔒 Privacy-Modus AN – Spracherkennung, Sprachausgabe und "
                 "Sprachmodell laufen nur noch lokal (Tower/Ollama). "
-                "Cloud-Dienste (Groq/ElevenLabs/Anthropic) werden nicht genutzt."
+                "Cloud-Dienste (Groq/ElevenLabs/Anthropic) werden nicht genutzt. "
+                "Ausschalten: 'privacy aus'."
             )
         else:
             text = (
@@ -883,7 +968,8 @@ Avatar:
   selfie <emotion> -- Mit Emotion (angry, cheerful, sad, ...)
 
 System:
-  privatmodus / lokaler modus [an/aus] -- STT/TTS/LLM nur lokal (kein Cloud)
+  privacy an / privacy aus -- Privatmodus: STT/TTS/LLM nur lokal (kein Cloud)
+  privat aus / schalte privatmodus ab -- Privatmodus beenden (immer moeglich)
   restart / neustart -- Bot neu starten"""
 
 
@@ -894,6 +980,7 @@ def _factory(ctx: HandlerContext) -> CommandHandler | None:
         avatar_renderer=ctx.avatar_renderer,
         tower_agent=ctx.tower_agent,
         privacy_state=ctx.privacy_state,
+        local_llm_probe=ctx.local_llm_probe,
     )
 
 

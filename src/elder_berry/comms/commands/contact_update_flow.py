@@ -30,7 +30,12 @@ from elder_berry.tools.contact_change import (
     ContactChange,
 )
 from elder_berry.tools.patch_plan import PatchPlan
-from elder_berry.tools.vcard_patcher import VCardPatcher, VCardPatchQuestion
+from elder_berry.tools.vcard_patcher import (
+    VCardPatchChoice,
+    VCardPatcher,
+    VCardPatchQuestion,
+    VCardValueQuestion,
+)
 
 if TYPE_CHECKING:
     from elder_berry.tools.carddav_sync import CardDAVSyncClient
@@ -65,8 +70,68 @@ class ContactUpdateFlow:
             if contact.vcard_uid and change.field not in LOCAL_FIELDS:
                 return self._propose_nextcloud(contact, change)
             return self._propose_local(contact, change)
+        except VCardPatchChoice as choice:
+            return self._choice_list(contact, change, choice)
+        except VCardValueQuestion as q:
+            return self._needs_input(f"{q} {self._full_sentence_hint(contact, change)}")
         except VCardPatchQuestion as q:
             return self._needs_input(str(q))
+
+    @staticmethod
+    def _full_sentence_hint(contact: Contact, change: ContactChange) -> str:
+        """STOPP-5 S5-1b (#1838): Werte-Rückfragen sind zustandslos -- also
+        ausdrücklich den GANZEN Satz verlangen, mit Name und Feld."""
+        name = contact.name
+        examples = {
+            "address": f"{name} ist umgezogen nach Musterweg 3, 04109 Leipzig",
+            "phone": f"neue Handynummer für {name}: 0170 1234567",
+            "email": f"neue E-Mail für {name}: name@example.com",
+            "birthday": f"ändere den Geburtstag von {name} auf 14.03.1990",
+            "formality": f"ändere die Anrede von {name} auf locker",
+        }
+        example = examples.get(change.field, f"ändere die Notiz von {name} auf …")
+        return f"Sag bitte den ganzen Satz, z.B. '{example}'."
+
+    @staticmethod
+    def _choice_list(
+        contact: Contact, change: ContactChange, choice: VCardPatchChoice
+    ) -> CommandResult:
+        """Typ-Rückfrage als echte Auswahl (STOPP-5 #1837 S5-1).
+
+        Nummerierte Liste (list_type contact_pick). Jeder Eintrag trägt den
+        fertigen Befehl mit genau adressiertem Eintrag (``target``) -- der
+        Pick per Nummer oder Typwort ("privat", "Arbeit", "Handy") führt in
+        die Vorher/Nachher-Bestätigung. Kein Freitext, der auf eine Antwort
+        hofft: früher landete "privat" beim LLM und schaltete den
+        Privatmodus ein (#1836).
+        """
+        from dataclasses import replace
+
+        lines = [f"📇 {contact.name} – {choice}"]
+        items: list[dict[str, Any]] = []
+        words: list[str] = []
+        for number, (index, shown, pick_words) in enumerate(choice.options, start=1):
+            lines.append(f"  {number}. {shown}")
+            command_key = replace(change, target=index).as_command_key()
+            items.append(
+                {
+                    "id": contact.id,
+                    "name": shown,
+                    "command": f"kontakt #{contact.id} {command_key}={change.value}",
+                    "pick_words": list(pick_words),
+                }
+            )
+            if pick_words:
+                words.append(pick_words[0])
+        hint = f" oder Typ ({'/'.join(words)})" if words else ""
+        lines.append(f"Nummer{hint}?")
+        return CommandResult(
+            command=COMMAND,
+            success=True,
+            text="\n".join(lines),
+            list_items=items,
+            list_type="contact_pick",
+        )
 
     def _propose_nextcloud(self, contact: Contact, change: ContactChange) -> CommandResult:
         from elder_berry.tools.carddav_sync import CardDAVSyncError
@@ -128,6 +193,7 @@ class ContactUpdateFlow:
                     "value": change.value,
                     "kind": change.kind,
                     "add": change.add,
+                    "target": change.target,
                 },
             },
         )
@@ -335,6 +401,7 @@ class ContactUpdateFlow:
                         value=str(raw["value"]),
                         kind=str(raw.get("kind", "")),
                         add=bool(raw.get("add", False)),
+                        target=int(raw.get("target", -1)),
                     )
                     try:
                         plan, updates = self._local_plan(current, change)
@@ -418,7 +485,7 @@ class ContactUpdateFlow:
             return "förmlich"
         if word in FORMALITY_LOCKER:
             return "locker"
-        raise VCardPatchQuestion(
+        raise VCardValueQuestion(
             "Anrede bitte als 'förmlich' (Sie) oder 'locker' (Du) angeben."
         )
 
@@ -431,15 +498,33 @@ class ContactUpdateFlow:
         current = ", ".join(i.get(key, "") for i in items) or "(keine)"
         if change.add:
             return current, [*items, {"type": default_type, key: value}]
-        if change.kind:
+        if change.target >= 0:
+            if change.target >= len(items):
+                raise VCardPatchQuestion(
+                    "Diesen Eintrag gibt es inzwischen nicht mehr. Bitte noch einmal."
+                )
+            idx = [change.target]
+        elif change.kind:
             idx = [n for n, i in enumerate(items) if i.get("type", "") in kind_types[change.kind]]
         else:
             idx = list(range(len(items)))
         if len(idx) > 1:
-            raise VCardPatchQuestion(
-                f"Es gibt {len(idx)} Einträge. Welchen soll ich ändern? Bitte mit "
-                "Typ, z.B. 'neue Handynummer für …'."
-            )
+            labels = {"cell": "Handy", "mobile": "Handy", "home": "privat", "work": "Arbeit"}
+            words: dict[str, tuple[str, ...]] = {
+                "cell": ("handy", "mobil"),
+                "mobile": ("handy", "mobil"),
+                "home": ("privat", "festnetz"),
+                "work": ("arbeit", "dienstlich"),
+            }
+            options: list[tuple[int, str, tuple[str, ...]]] = [
+                (
+                    n,
+                    f"{labels.get(items[n].get('type', ''), 'ohne Typ')}: {items[n].get(key, '')}",
+                    words.get(items[n].get("type", ""), ()),
+                )
+                for n in idx
+            ]
+            raise VCardPatchChoice(f"Es gibt {len(idx)} Einträge. Welchen?", options)
         if idx:
             new_items = [dict(i) for i in items]
             before = new_items[idx[0]].get(key, "") or "(keine)"

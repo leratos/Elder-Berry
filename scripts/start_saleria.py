@@ -1397,6 +1397,27 @@ def _init_context_and_tools(secrets, assistant, svc, tower_agent=None):
     return tools
 
 
+def _local_llm_probe(llm):
+    """Erreichbarkeitsprobe des lokalen Backends (Ollama /api/tags, 3 s).
+
+    STOPP-5 (#1837): ``LLMRouter.fallback_available``. Ohne Router (Tests,
+    Sonderkonfiguration) None -- dann schaltet der Privatmodus ohne Probe.
+    """
+    # Auf der KLASSE prüfen: hasattr(llm, ...) würde die Property auswerten
+    # und schon beim Start eine HTTP-Probe auslösen (Codex PR #457).
+    if llm is None or not hasattr(type(llm), "fallback_available"):
+        return None
+
+    def probe() -> bool:
+        try:
+            return bool(llm.fallback_available)
+        except Exception:  # noqa: BLE001 -- jeder Fehler heisst: nicht erreichbar
+            logger.warning("Probe lokales LLM fehlgeschlagen", exc_info=True)
+            return False
+
+    return probe
+
+
 def run_matrix(
     assistant,
     stt=None,
@@ -1484,6 +1505,8 @@ def run_matrix(
         default_user_id=default_user_id,
         tower_agent=tower_agent,
         privacy_state=privacy_state,
+        # STOPP-5 (#1837 S5-3b): Privatmodus nur bei erreichbarem lokalem LLM.
+        local_llm_probe=_local_llm_probe(assistant._llm),
     )
     assistant._remote_commands = remote
     if tools.get("smart_context_provider"):

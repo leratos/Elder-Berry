@@ -92,9 +92,16 @@ class TestQuestionsInsteadOfGuessing:
         with pytest.raises(VCardPatchQuestion, match="2 Adressen"):
             VCardPatcher.plan(REAL, ContactChange("address", "Weg 1, 12345 Ort"))
 
-    def test_two_phones_without_type_ask(self):
-        with pytest.raises(VCardPatchQuestion, match="Handy"):
+    def test_two_phones_without_type_offer_choice(self):
+        """STOPP-5 S5-1: echte Auswahl mit Index und Typwörtern."""
+        from elder_berry.tools.vcard_patcher import VCardPatchChoice
+
+        with pytest.raises(VCardPatchChoice) as info:
             VCardPatcher.plan(REAL, ContactChange("phone", "0171 9"))
+        options = info.value.options
+        assert [o[0] for o in options] == [0, 1]
+        assert options[0][1] == "Handy: 0170 1" and "handy" in options[0][2]
+        assert options[1][1] == "privat: 0341 2" and "privat" in options[1][2]
 
     def test_address_without_plz_asks(self):
         with pytest.raises(VCardPatchQuestion, match="PLZ"):

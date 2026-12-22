@@ -197,7 +197,12 @@ class LlmFlowMixin(BridgeHandlerBase):
             )
             parsed = self._remote_commands.parse_command(retry_cmd)
             if parsed:
-                await self.handle_remote_command(cmd_msg, parsed)
+                # STOPP-5: auch der Retry ist LLM-initiiert (Guard wie oben)
+                self._in_llm_command.add(msg.sender)
+                try:
+                    await self.handle_remote_command(cmd_msg, parsed)
+                finally:
+                    self._in_llm_command.discard(msg.sender)
                 return
 
         logger.warning(

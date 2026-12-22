@@ -607,10 +607,14 @@ class TestPrivacyCommand:
         assert "AUS" in result.text
 
     def test_toggle_without_verb(self):
+        """STOPP-5 (#1837 S5-3a): Einschalten ohne Verb nur mit "ja";
+        Ausschalten ohne Verb bleibt direkt."""
         state = PrivacyState()
         handler = self._handler(state)
-        handler.execute("privacy", "privatmodus")
-        assert state.is_enabled is True
+        r = handler.execute("privacy", "privatmodus")
+        assert state.is_enabled is False
+        assert r.pending_confirmation and r.pending_data["action_type"] == "privacy_enable"
+        state.enable()
         handler.execute("privacy", "privatmodus")
         assert state.is_enabled is False
 

@@ -40,6 +40,15 @@ class PrivacyLike(Protocol):
         """True, wenn der Privacy-Modus aktiv ist (lokal-only)."""
 
 
+class LocalLLMUnavailable(RuntimeError):
+    """Privatmodus an, lokales Backend nicht erreichbar (STOPP-5 #1837 S5-4).
+
+    Unterklasse von RuntimeError (bestehende Aufrufer fangen weiter), damit
+    die Bridge einen ehrlichen Hinweis statt "RuntimeError" senden und die
+    Chat-Zusammenfassung still scheitern kann.
+    """
+
+
 class LLMRouter(LLMClient):
     """Wählt zur Laufzeit das beste verfügbare LLM-Backend.
 
@@ -199,9 +208,11 @@ class LLMRouter(LLMClient):
             return result
 
         if self._privacy_state is not None and self._privacy_state.is_enabled:
-            mode_hint = " (Privacy-Modus: nur lokal)"
-        else:
-            mode_hint = f" (Modus: {self._mode})"
+            raise LocalLLMUnavailable(
+                "Kein LLM-Backend verfügbar (Privacy-Modus: nur lokal). "
+                f"Alle Kandidaten erschöpft (letzter Fehler: {last_error})."
+            )
+        mode_hint = f" (Modus: {self._mode})"
         raise RuntimeError(
             "Kein LLM-Backend verfügbar" + mode_hint + ". "
             f"Alle Kandidaten erschöpft (letzter Fehler: {last_error})."

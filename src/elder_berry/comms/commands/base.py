@@ -502,6 +502,9 @@ class HandlerContext:
     anthropic_client: AnthropicClient | None = None
     # Phase 98: geräteweiter Privacy-Schalter (lokaler Modus).
     privacy_state: PrivacyState | None = None
+    local_llm_probe: Callable[[], bool] | None = None
+    """STOPP-5 (#1837 S5-3b): Ist das lokale Sprachmodell erreichbar? Wird vor
+    jedem Einschalten des Privatmodus gefragt (LLMRouter.fallback_available)."""
 
     # --- Tools ---
     weather: WeatherClient | None = None
