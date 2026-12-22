@@ -102,7 +102,8 @@ class ContactUpdateFlow:
                 "href": fetched.href,
                 "etag": fetched.etag,
                 "new_vcard": plan.new_vcard,
-                "take_notes": change.field == "note",
+                # Bestätigter Notiztext wörtlich (nicht aus NOTE rückgelesen).
+                "notes": change.value.strip() if change.field == "note" else None,
             },
         )
 
@@ -239,7 +240,7 @@ class ContactUpdateFlow:
             self._user_id,
             str(data["href"]),
             str(data["new_vcard"]),
-            take_notes=bool(data.get("take_notes")),
+            notes=data.get("notes"),
         )
         logger.info("Kontakt ändern %s: %s gespeichert", name, data.get("label"))
         text = f"📇 Gespeichert: {name} – {data.get('label')}: {data.get('after')}"

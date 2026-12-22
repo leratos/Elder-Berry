@@ -509,3 +509,15 @@ class TestUidQuery:
         c = store.add(USER, "Lisa", vcard_uid="dup")
         r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, ADDRESS))
         assert "nicht eindeutig" in r.text and nc.gets == 0
+
+
+def test_literal_role_prefix_in_note_is_stored_and_not_reverted(client, store):
+    """Codex PR #456: "Rolle: X" als Notiztext ist kein Rollen-Marker."""
+    nc, c, flow = _setup(
+        client, store, nc_text=LISA_NC.replace("PHOTO", "NOTE:alt\r\nPHOTO"), notes="alt"
+    )
+    data = nc.run(lambda: flow.propose(c, ContactChange("note", "Rolle: Ansprechpartner"))).pending_data
+    nc.run(lambda: flow.confirm(data))
+    assert store.get_by_id(c.id).notes == "Rolle: Ansprechpartner"
+    nc.run(lambda: client.sync(store, USER))
+    assert "Rolle: Ansprechpartner" in vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value

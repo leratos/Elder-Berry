@@ -1288,3 +1288,12 @@ def test_single_fulltext_hit_is_offered_for_selection(handler, store) -> None:
 def test_rejected_natural_match_falls_through(handler) -> None:
     r = handler.execute("contact_update", "Neue Mail von Chef ist da")
     assert r.fallthrough and r.text is None
+
+
+def test_assistant_prompt_knows_contact_pick() -> None:
+    """Codex PR #456: Auswahl per Name/Position braucht list_pick contact_pick."""
+    yaml_text = (
+        Path(__file__).resolve().parents[1] / "src/elder_berry/character/saleria.yaml"
+    ).read_text(encoding="utf-8")
+    assert "route_contact_pick, contact_pick." in yaml_text
+    assert 'Nutze list_type "contact_pick"' in yaml_text

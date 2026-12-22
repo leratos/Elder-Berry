@@ -824,30 +824,38 @@ class CardDAVSyncClient:
         user_id: str,
         href: str,
         text: str,
-        take_notes: bool = False,
+        notes: str | None = None,
     ) -> SyncResult:
         """Lokalen Kontakt aus genau dieser vCard nachziehen (#1822 E4).
 
         Gleiche Zuordnungsregeln wie der Pull (:meth:`_apply_pulled`), kein
-        eigener Zuordnungscode. ``take_notes`` übernimmt zusätzlich die
-        Notizen aus NOTE (nur nach einer Notiz-Änderung) -- Rolle und Anrede
-        nie: beide sind lokal führend, und ohne X-ELDERBERRY-FORMALITY liefert
-        der Parser "förmlich".
+        eigener Zuordnungscode. ``notes`` (nur nach einer Notiz-Änderung)
+        setzt die lokalen Notizen auf genau den bestätigten Text -- nicht auf
+        das, was der Parser aus NOTE herausliest: Ein Text wie "Rolle: X"
+        würde sonst als alter Rollen-Marker gedeutet (Codex PR #456). Rolle
+        und Anrede nie aus NC: beide sind lokal führend, und ohne
+        X-ELDERBERRY-FORMALITY liefert der Parser "förmlich".
         """
         result = SyncResult()
         data = self._dict_from_vcard(href, text, user_id)
         if data is None:
             result.errors.append("Gespeicherte vCard nicht lesbar")
             return result
-        if take_notes:
+        if notes is not None:
             # Anrede und Rolle sind lokal führend: Eine zwischenzeitlich
             # bestätigte Rolle darf der (ältere) Marker in der NOTE nicht
             # zurückdrehen (Codex PR #456). Der nächste Sync schreibt den
             # aktuellen Marker nach NC.
             data.pop("formality", None)
             data.pop("role", None)
+            data["notes"] = notes
         self._apply_pulled(
-            contact_store, user_id, [data], False, result, take_eb_fields=take_notes
+            contact_store,
+            user_id,
+            [data],
+            False,
+            result,
+            take_eb_fields=notes is not None,
         )
         return result
 
