@@ -285,3 +285,52 @@ def test_embedding_client_still_targets_server_ollama():
     client = OllamaEmbeddingClient()
     assert client.base_url == "http://localhost:11434"
     assert client.model == "nomic-embed-text"
+
+
+# --- Codex PR #459 (P1): Start trotz ausgeschaltetem Tower -----------------------
+
+
+def test_init_llm_starts_with_tower_offline_in_local_only(start_saleria, monkeypatch):
+    """Kein sys.exit, wenn nur der Tower fehlt -- sonst Aussperren (local_only)."""
+    monkeypatch.delenv("ELDER_BERRY_LLM_FALLBACK_MODEL", raising=False)
+    monkeypatch.setattr(LLMRouter, "active_backend", property(lambda self: "none"))
+    store = _Store({"tower_host": "127.0.0.1:12769", "llm_mode": "local_only"})
+    router = start_saleria.init_llm(secret_store=store)
+    assert router.mode == "local_only"
+    assert router.fallback_backend == "tower"
+
+
+def test_init_llm_without_any_backend_and_without_tower_still_exits(
+    start_saleria, monkeypatch
+):
+    monkeypatch.setattr(LLMRouter, "active_backend", property(lambda self: "none"))
+    with pytest.raises(SystemExit):
+        start_saleria.init_llm(secret_store=_Store({}))
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("phi4:14b", "phi4:14b"),
+        (" llama3.1:8b ", "llama3.1:8b"),
+        ("hf.co/org/model:q4_K_M", "hf.co/org/model:q4_K_M"),
+        ("phi4;rm", None),
+        ("a b", None),
+        ("x" * 101, None),
+        ("", None),
+        (None, None),
+        (42, None),
+    ],
+)
+def test_clean_model_name(raw, expected):
+    from elder_berry.llm.ollama_client import clean_model_name
+
+    assert clean_model_name(raw) == expected
+
+
+def test_invalid_store_model_falls_back_to_default(start_saleria, monkeypatch):
+    monkeypatch.delenv("ELDER_BERRY_LLM_FALLBACK_MODEL", raising=False)
+    assert (
+        start_saleria._llm_fallback_model(_Store({"llm_fallback_model": "bad name!"}))
+        == "phi4:14b"
+    )

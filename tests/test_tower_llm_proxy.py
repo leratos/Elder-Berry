@@ -307,3 +307,101 @@ def test_validate_chat_request_strips_to_whitelist():
         ],
         "stream": False,
     }
+
+
+# --- Codex PR #459 / CodeQL ---------------------------------------------------
+
+
+def test_chunked_body_over_limit_413_without_content_length(client, fake):
+    """Codex P2: Limit gilt auch ohne Content-Length (chunked Upload)."""
+    piece = b"x" * (64 * 1024)
+
+    def gen():
+        for _ in range((MAX_BODY_BYTES // len(piece)) + 2):
+            yield piece
+
+    resp = client.post("/llm/chat", headers=HDR, content=gen())
+    assert resp.status_code == 413
+    assert fake.calls == []
+
+
+def test_chunked_small_body_still_works(client):
+    payload = json.dumps(_chat()).encode()
+
+    def gen():
+        yield payload[:10]
+        yield payload[10:]
+
+    resp = client.post(
+        "/llm/chat", headers={**HDR, "content-type": "application/json"}, content=gen()
+    )
+    assert resp.status_code == 200
+
+
+def test_422_text_does_not_echo_request_content(client):
+    """CodeQL py/stack-trace-exposure: fester Text statt Exception-Inhalt."""
+    resp = client.post("/llm/chat", headers=HDR, json=_chat(geheimes_feld_xyz=1))
+    assert resp.status_code == 422
+    assert "geheimes_feld_xyz" not in resp.text
+
+
+@pytest.mark.parametrize("value", ["phi4:14b;rm -rf", "x" * 101, "  ", "a b"])
+def test_invalid_configured_model_falls_back_to_default(monkeypatch, value):
+    from tower import llm_proxy
+
+    monkeypatch.setenv("ELDER_BERRY_TOWER_LLM_MODEL", value)
+    monkeypatch.setattr(
+        "elder_berry.core.secret_store.SecretStore.get_or_none",
+        lambda self, key: None,
+    )
+    assert llm_proxy.load_llm_model() == llm_proxy.DEFAULT_LLM_MODEL
+
+
+def test_valid_configured_model_from_env(monkeypatch):
+    from tower import llm_proxy
+
+    monkeypatch.setenv("ELDER_BERRY_TOWER_LLM_MODEL", " llama3.1:8b ")
+    assert llm_proxy.load_llm_model() == "llama3.1:8b"
+
+
+def test_chunked_body_read_stops_early_at_limit(fake):
+    """Codex P2: Der Server liest NICHT den ganzen Upload, bevor er 413 sendet."""
+    app = _app(fake)
+    chunk = b"x" * (64 * 1024)
+    total_chunks = 200  # ~12.5 MB angeboten
+    received = 0
+    sent: list[dict] = []
+
+    async def receive():
+        nonlocal received
+        received += 1
+        return {
+            "type": "http.request",
+            "body": chunk,
+            "more_body": received < total_chunks,
+        }
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/llm/chat",
+        "raw_path": b"/llm/chat",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"x-saleria-tower-token", TOKEN.encode()),
+            (b"transfer-encoding", b"chunked"),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("t", 80),
+    }
+    asyncio.run(app(scope, receive, send))
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    assert status == 413
+    assert received <= MAX_BODY_BYTES // len(chunk) + 2  # ~9 statt 200

@@ -32,7 +32,11 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from elder_berry.llm.ollama_client import listed_model_names, model_names_match
+from elder_berry.llm.ollama_client import (
+    clean_model_name,
+    listed_model_names,
+    model_names_match,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +49,10 @@ MAX_NUM_CTX = 32768
 ALLOWED_ROLES = frozenset({"system", "user", "assistant"})
 ALLOWED_TOP_LEVEL = frozenset({"model", "messages", "options"})
 MAX_MESSAGES = 64
+INVALID_REQUEST_TEXT = (
+    "Ungültige Anfrage: erlaubt sind model, messages (role/content) und "
+    "options (temperature, num_ctx)."
+)
 
 
 class ChatRequestError(ValueError):
@@ -52,18 +60,28 @@ class ChatRequestError(ValueError):
 
 
 def load_llm_model() -> str:
-    """Konfiguriertes Chat-Modell des Towers (Env -> SecretStore -> Default)."""
-    env = os.environ.get("ELDER_BERRY_TOWER_LLM_MODEL", "").strip()
+    """Konfiguriertes Chat-Modell des Towers (Env -> SecretStore -> Default).
+
+    Ungültige Namen (Zeichen/Länge) werden verworfen (WARNING ohne Wert).
+    """
+    raw_env = os.environ.get("ELDER_BERRY_TOWER_LLM_MODEL", "")
+    env = clean_model_name(raw_env)
     if env:
         return env
+    if raw_env.strip():
+        logger.warning("ELDER_BERRY_TOWER_LLM_MODEL ungültig -- ignoriert")
     try:
         from elder_berry.core.secret_store import SecretStore
 
-        stored = SecretStore().get_or_none("tower_llm_model")
-        if stored and stored.strip():
-            return stored.strip()
+        stored_raw = SecretStore().get_or_none("tower_llm_model")
     except Exception as exc:  # noqa: BLE001 -- SecretStore optional
         logger.debug("SecretStore für tower_llm_model nicht verfügbar: %s", exc)
+        stored_raw = None
+    stored = clean_model_name(stored_raw)
+    if stored:
+        return stored
+    if stored_raw:
+        logger.warning("tower_llm_model im SecretStore ungültig -- ignoriert")
     return DEFAULT_LLM_MODEL
 
 
@@ -148,7 +166,7 @@ def create_llm_router(
     def configured_model() -> str:
         # Lazy: Import von tower_server soll keinen SecretStore-Zugriff auslösen.
         if "model" not in resolved:
-            resolved["model"] = model or load_llm_model()
+            resolved["model"] = clean_model_name(model) or load_llm_model()
         return resolved["model"]
 
     @router.get("/models")
@@ -176,16 +194,21 @@ def create_llm_router(
             and int(declared) > MAX_BODY_BYTES
         ):
             return _error(413, "Anfrage zu groß")
-        raw = await request.body()
-        if len(raw) > MAX_BODY_BYTES:
-            return _error(413, "Anfrage zu groß")
+        # Codex PR #459: Limit auch ohne Content-Length (chunked) durchsetzen --
+        # inkrementell lesen und abbrechen, statt erst alles zu puffern.
+        chunks: list[bytes] = []
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_BODY_BYTES:
+                return _error(413, "Anfrage zu groß")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         try:
             body = validate_chat_request(json.loads(raw))
-        except (ChatRequestError, ValueError) as exc:
-            return _error(
-                422,
-                str(exc) if isinstance(exc, ChatRequestError) else "Ungültiges JSON",
-            )
+        except (ChatRequestError, ValueError):
+            # Fester Text statt Exception-Inhalt (CodeQL py/stack-trace-exposure).
+            return _error(422, INVALID_REQUEST_TEXT)
         configured = configured_model()
         if not model_names_match(body["model"], configured):
             return _error(403, "Modell nicht erlaubt")

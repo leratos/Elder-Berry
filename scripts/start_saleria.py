@@ -218,19 +218,25 @@ def _llm_fallback_model(store=None) -> str:
     ``llm_fallback_model`` -> ``phi4:14b``. Muss dem Tower-Modell
     (``tower_llm_model`` auf dem Tower) entsprechen, sonst lehnt die Probe ab.
     """
-    from elder_berry.llm.ollama_client import DEFAULT_MODEL
+    from elder_berry.llm.ollama_client import DEFAULT_MODEL, clean_model_name
 
-    env = os.environ.get("ELDER_BERRY_LLM_FALLBACK_MODEL", "").strip()
+    raw_env = os.environ.get("ELDER_BERRY_LLM_FALLBACK_MODEL", "")
+    env = clean_model_name(raw_env)
     if env:
         return env
+    if raw_env.strip():
+        logger.warning("ELDER_BERRY_LLM_FALLBACK_MODEL ungültig -- ignoriert")
     if store is not None:
         try:
-            stored = store.get_or_none("llm_fallback_model")
+            stored_raw = store.get_or_none("llm_fallback_model")
         except Exception as e:  # pragma: no cover - defensiv
             logger.debug("llm_fallback_model nicht lesbar: %s", e)
-            stored = None
-        if isinstance(stored, str) and stored.strip():
-            return stored.strip()
+            stored_raw = None
+        stored = clean_model_name(stored_raw)
+        if stored:
+            return stored
+        if stored_raw:
+            logger.warning("llm_fallback_model im SecretStore ungültig -- ignoriert")
     return DEFAULT_MODEL
 
 
@@ -302,6 +308,16 @@ def init_llm(secret_store=None, privacy_state=None):
 
     backend = router.active_backend
     if backend == "none":
+        if router.fallback_backend == "tower":
+            # Codex PR #459 (P1): Ein ausgeschalteter Laptop-Tower darf den Start
+            # nicht verhindern (sonst Aussperren, z.B. bei persistiertem
+            # local_only). Anfragen melden die Lage ehrlich (S5-4/B1/T4), die
+            # Befehle (privacy aus, Modus im Dashboard) bleiben erreichbar.
+            logger.warning(
+                "Beim Start ist kein LLM-Backend erreichbar (Tower aus?) -- "
+                "Start trotzdem; LLM-Anfragen melden das ehrlich."
+            )
+            return router
         logger.error(
             "Kein LLM-Backend verfügbar! ANTHROPIC_API_KEY setzen oder Ollama starten."
         )

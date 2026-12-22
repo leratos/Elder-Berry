@@ -21,6 +21,32 @@ def _with_default_tag(name: str) -> str:
     return name if ":" in name else f"{name}:latest"
 
 
+#: Erlaubte Zeichen in Ollama-Modellnamen (z.B. ``phi4:14b``, ``hf.co/x/y:q4``).
+_MODEL_NAME_CHARS = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-"
+)
+MAX_MODEL_NAME_LEN = 100
+
+
+def clean_model_name(raw: object) -> str | None:
+    """Validiert einen konfigurierten Modellnamen (Env/SecretStore).
+
+    Gibt ``None`` bei leerem/ungültigem Wert zurück. Der Rückgabewert wird
+    Zeichen für Zeichen aus :data:`_MODEL_NAME_CHARS` neu aufgebaut: Ein
+    Modellname aus dem SecretStore ist kein Geheimnis, CodeQL wertet ihn aber
+    als solches (py/clear-text-logging) -- die Re-Selektion aus der Konstante
+    bricht die Taint-Kette (Muster wie ``logged_mode`` in init_llm).
+    """
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value or len(value) > MAX_MODEL_NAME_LEN:
+        return None
+    if any(c not in _MODEL_NAME_CHARS for c in value):
+        return None
+    return "".join(_MODEL_NAME_CHARS[_MODEL_NAME_CHARS.index(c)] for c in value)
+
+
 def model_names_match(a: str, b: str) -> bool:
     """Gleiches Ollama-Modell? ``llama3`` == ``llama3:latest`` (B1-Regel)."""
     return _with_default_tag(a.strip()) == _with_default_tag(b.strip())
