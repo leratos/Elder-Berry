@@ -29,6 +29,14 @@ class TTSUnavailableError(Exception):
     """Kein TTS-Backend verfügbar (weder ElevenLabs noch Tower)."""
 
 
+class PrivacyTTSUnavailable(TTSUnavailableError):
+    """Privatmodus an, Tower-TTS nicht nutzbar (#1889 F3).
+
+    Erwartbarer Zustand (Laptop aus, keine Stimme …): ElevenLabs bleibt gesperrt,
+    die Textantwort kommt ohne Audio -- WARNING statt ERROR (kein Matrix-Alarm).
+    """
+
+
 class TTSRouter(TTSEngine):
     """Router der ElevenLabs (Cloud) bevorzugt und bei Fehler zurückfällt.
 
@@ -127,7 +135,7 @@ class TTSRouter(TTSEngine):
         if privacy:
             # generate_audio() fängt das und nutzt die lokale (on-device)
             # Engine – die ist ebenfalls Cloud-frei und damit privacy-konform.
-            raise TTSUnavailableError(
+            raise PrivacyTTSUnavailable(
                 "Privacy-Modus: Tower-TTS nicht verfügbar – kein ElevenLabs erlaubt."
             )
         raise TTSUnavailableError("Kein TTS verfügbar (ElevenLabs + Tower down)")

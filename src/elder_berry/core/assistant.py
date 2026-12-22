@@ -24,6 +24,7 @@ from elder_berry.core.assistant_prompt import PromptBuilderMixin
 from elder_berry.core.assistant_robot import RobotActionMixin
 from elder_berry.core.audio_analyzer import AudioAnalyzer
 from elder_berry.core.prompts import SYSTEM_PROMPT_TEMPLATE
+from elder_berry.core.tts_router import PrivacyTTSUnavailable
 from elder_berry.llm.base import LLMClient
 from elder_berry.tts.base import TTSEngine
 
@@ -388,6 +389,11 @@ class Assistant(PromptBuilderMixin, ResponseParserMixin, RobotActionMixin):
             return None
         except NotImplementedError:
             logger.debug("TTS generate_audio nicht verfügbar")
+            return None
+        except PrivacyTTSUnavailable as e:
+            # #1889 F3: Privatmodus ohne Tower-TTS ist erwartbar -- Text kommt,
+            # kein Audio, WARNING statt ERROR (kein Matrix-Alarm).
+            logger.warning("TTS im Privatmodus übersprungen: %s", e)
             return None
         except Exception as e:
             logger.error("TTS-Audio-Generierung fehlgeschlagen: %s", e)
