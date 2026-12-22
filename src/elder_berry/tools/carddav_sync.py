@@ -53,6 +53,19 @@ logger = logging.getLogger(__name__)
 _DAV_NS = "DAV:"
 _DAV = f"{{{_DAV_NS}}}"
 
+#: CardDAV addressbook-query: genau eine UID, exakt (i;octet), serverseitig.
+#: Ein Request statt eines GET je Karte (Codex PR #456, Command-Timeout).
+_UID_QUERY_BODY = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<C:addressbook-query xmlns:D="DAV:" '
+    'xmlns:C="urn:ietf:params:xml:ns:carddav">'
+    "<D:prop><D:getetag/></D:prop>"
+    '<C:filter><C:prop-filter name="UID">'
+    '<C:text-match collation="i;octet" match-type="equals">{uid}</C:text-match>'
+    "</C:prop-filter></C:filter>"
+    "</C:addressbook-query>"
+)
+
 _PROPFIND_BODY = (
     '<?xml version="1.0" encoding="UTF-8"?>'
     '<d:propfind xmlns:d="DAV:">'
@@ -683,6 +696,16 @@ class CardDAVSyncClient:
         """
         if vcard_uid.startswith(_FILENAME_UID_PREFIX):
             return self._find_vcard_href(vcard_uid)
+        queried = self._query_uid_hrefs(vcard_uid)
+        if queried is not None:
+            if len(queried) > 1:
+                raise CardDAVSyncError(
+                    f"UID kommt in Nextcloud {len(queried)}-mal vor -- Person nicht eindeutig"
+                )
+            # fetch_vcard prüft danach die geparste UID der geladenen Karte.
+            return queried[0] if queried else None
+        # Server kann addressbook-query nicht: langsamer, aber korrekter Scan.
+        logger.warning("CardDAV addressbook-query nicht verfügbar -- lese das Adressbuch")
         matches: list[str] = []
         for href in self._list_vcf_hrefs():
             try:
@@ -705,6 +728,41 @@ class CardDAVSyncClient:
                 f"UID kommt in Nextcloud {len(matches)}-mal vor -- Person nicht eindeutig"
             )
         return matches[0] if matches else None
+
+    def _query_uid_hrefs(self, vcard_uid: str) -> list[str] | None:
+        """hrefs aller vCards mit genau dieser UID per REPORT, sonst None.
+
+        ``None`` = der Server unterstützt die Abfrage nicht (Nicht-207) --
+        der Aufrufer fällt dann auf den Scan zurück. Netzfehler und nicht
+        parsebare Antworten sind CardDAVSyncError (fail-closed).
+        """
+        from xml.sax.saxutils import escape
+
+        try:
+            resp = httpx.request(
+                "REPORT",
+                self._carddav_base,
+                auth=self._auth,
+                headers=with_user_agent(
+                    {"Content-Type": "application/xml; charset=utf-8", "Depth": "1"}
+                ),
+                content=_UID_QUERY_BODY.format(uid=escape(vcard_uid)).encode("utf-8"),
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            raise CardDAVSyncError(f"CardDAV-UID-Abfrage fehlgeschlagen: {exc}") from exc
+        if resp.status_code != 207:
+            return None
+        try:
+            root = safe_fromstring(resp.text)
+        except (ET.ParseError, DefusedXmlException) as exc:
+            raise CardDAVSyncError(f"CardDAV-Antwort nicht sicher parsebar: {exc}") from exc
+        hrefs: list[str] = []
+        for response in root.findall(f"{_DAV}response"):
+            href_el = response.find(f"{_DAV}href")
+            if href_el is not None and href_el.text and href_el.text.endswith(".vcf"):
+                hrefs.append(href_el.text)
+        return hrefs
 
     def get_vcard(self, href: str) -> FetchedVCard | None:
         """Lädt die vCard unter ``href`` (für den Abgleich nach unklarem PUT).

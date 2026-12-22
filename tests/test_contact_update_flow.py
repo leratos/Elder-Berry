@@ -44,11 +44,25 @@ class FakeNC:
         self.puts: list[tuple[str, dict[str, str]]] = []
         self.put_error: Exception | None = None
 
-    def request(self, method, url, **kw):
-        body = "".join(f"<d:response><d:href>{h}</d:href></d:response>" for h in self.cards)
+    report_supported = True
+    gets = 0
+
+    def request(self, method, url, content=b"", **kw):
+        hrefs = list(self.cards)
+        if method == "REPORT":
+            if not self.report_supported:
+                return MagicMock(status_code=501, text="")
+            import re as _re
+
+            uid = _re.search(r'match-type="equals">([^<]*)<', content.decode()).group(1)
+            hrefs = [
+                h for h in self.cards if f"\r\nUID:{uid}\r\n" in self.cards[h]
+            ]
+        body = "".join(f"<d:response><d:href>{h}</d:href></d:response>" for h in hrefs)
         return MagicMock(status_code=207, text=f'<d:multistatus xmlns:d="DAV:">{body}</d:multistatus>')
 
     def get(self, url, **kw):
+        self.gets += 1
         href = url[len(HOST):]
         if href not in self.cards:
             return MagicMock(status_code=404, text="", headers={})
@@ -464,3 +478,34 @@ def test_href_identity_file_now_has_uid_is_refused(client, store):
         )
     )
     assert not r.pending_confirmation and "kontakte sync" in r.text
+
+
+
+class TestUidQuery:
+    """Codex PR #456: Eindeutigkeit per addressbook-query statt GET je Karte."""
+
+    def _many(self, n: int) -> FakeNC:
+        cards = {f"x{i}.vcf": _vc(f"uuid-{i}", f"P{i}") for i in range(n)}
+        cards["l.vcf"] = LISA_NC
+        return FakeNC(cards)
+
+    def test_one_query_no_scan(self, client, store):
+        nc = self._many(300)
+        c = store.add(USER, "Lisa", vcard_uid="uuid-l")
+        r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, ADDRESS))
+        assert r.pending_confirmation
+        assert nc.gets == 1  # nur die Ziel-vCard
+
+    def test_fallback_scan_without_report(self, client, store):
+        nc = self._many(3)
+        nc.report_supported = False
+        c = store.add(USER, "Lisa", vcard_uid="uuid-l")
+        r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, ADDRESS))
+        assert r.pending_confirmation
+        assert nc.gets == 5  # Scan (4) + Ziel-vCard (1)
+
+    def test_query_reports_duplicates(self, client, store):
+        nc = FakeNC({"a.vcf": _vc("dup", "Lisa"), "b.vcf": _vc("dup", "Fremd")})
+        c = store.add(USER, "Lisa", vcard_uid="dup")
+        r = nc.run(lambda: ContactUpdateFlow(store, USER, client).propose(c, ADDRESS))
+        assert "nicht eindeutig" in r.text and nc.gets == 0
