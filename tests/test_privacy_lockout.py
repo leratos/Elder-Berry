@@ -298,6 +298,16 @@ def test_llm_retry_privacy_on_only_asks(env):
     assert "Privatmodus einschalten?" in text
 
 
+@pytest.mark.parametrize("start_on", [True, False])
+def test_llm_privacy_status_with_filler_never_switches(env, start_on):
+    if start_on:
+        env.privacy.enable()
+    env.llm_says("bitte privacy status")
+    env.say("bin ich privat?")
+    assert env.privacy.is_enabled is start_on
+    assert env.bridge._pending.get(USER) is None
+
+
 def test_local_llm_probe_does_not_touch_network_at_startup(monkeypatch):
     import importlib.util
     import sys

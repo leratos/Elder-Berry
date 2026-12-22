@@ -904,7 +904,9 @@ class RemoteCommandHandler:
             system = self.get_handler("system")
             from_llm = getattr(system, "execute_privacy_from_llm", None)
             if from_llm is not None:
-                result: CommandResult = from_llm(raw_text)
+                # Gleiche Normalisierung wie execute() (Codex PR #457):
+                # "bitte privacy status" muss Status bleiben.
+                result: CommandResult = from_llm(_strip_filler_prefix(raw_text))
                 return result
         return self.execute(command, raw_text)
 
