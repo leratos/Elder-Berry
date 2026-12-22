@@ -85,8 +85,8 @@ class TestRegister:
         self, store: ConversationListStore
     ) -> None:
         list_ref = store.register(USER_A, "search", _search_items())
-        # Format laut Konzept §3.3: {list_type}_{YYYYmmddTHHMMSS}_{4-hex}
-        assert re.fullmatch(r"search_\d{8}T\d{6}_[0-9a-f]{4}", list_ref)
+        # Format laut Konzept §3.3: {list_type}_{YYYYmmddTHHMMSS}_{8-hex}
+        assert re.fullmatch(r"search_\d{8}T\d{6}_[0-9a-f]{8}", list_ref)
 
     def test_register_makes_list_active(self, store: ConversationListStore) -> None:
         list_ref = store.register(USER_A, "search", _search_items())
@@ -333,7 +333,7 @@ class TestCrossUserIsolation:
 class TestListRefFormat:
     def test_format_matches_concept(self, store: ConversationListStore) -> None:
         ref = store.register(USER_A, "note_search", [])
-        assert re.fullmatch(r"note_search_\d{8}T\d{6}_[0-9a-f]{4}", ref)
+        assert re.fullmatch(r"note_search_\d{8}T\d{6}_[0-9a-f]{8}", ref)
 
     def test_two_consecutive_registers_yield_distinct_refs(
         self, store: ConversationListStore

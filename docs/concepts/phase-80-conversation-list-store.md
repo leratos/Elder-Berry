@@ -78,7 +78,7 @@ src/elder_berry/tools/conversation_list_store.py
 ```python
 @dataclass(frozen=True)
 class ListEntry:
-    list_ref: str         # z.B. "search_2026_05_08_15_00_31_a3f9"
+    list_ref: str         # z.B. "search_2026_05_08_15_00_31_a3f91c42"
     list_type: str        # "search" | "mail_inbox" | "note_search" | ...
     user_id: str
     items: list[Any]      # heterogen pro list_type
@@ -94,10 +94,10 @@ durch {new_ref}").
 
 ### 3.3 list_ref-Format
 
-`{list_type}_{ISO-timestamp-no-ms}_{4-char-hash}`. Beispiele:
-- `search_20260508T150031_a3f9`
-- `mail_inbox_20260508T160012_b71c`
-- `note_search_20260508T161205_d82e`
+`{list_type}_{ISO-timestamp-no-ms}_{8-char-hex-suffix}`. Beispiele:
+- `search_20260508T150031_a3f91c42`
+- `mail_inbox_20260508T160012_b71c7a30`
+- `note_search_20260508T161205_d82e59f1`
 
 `list_ref` ist nur internal — der User soll ihn nicht sehen müssen
 („Treffer 2" reicht). Aber er ist eindeutig für den LLM, falls eine
