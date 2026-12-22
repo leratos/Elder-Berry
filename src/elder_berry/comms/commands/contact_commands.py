@@ -178,6 +178,14 @@ _FIELD_ALIASES: dict[str, str] = {
 }
 
 
+_UPDATE_DESCRIPTION = (
+    "ändere <Name>s <Feld> auf <Wert> – Kontakt ändern, mit Rückfrage "
+    + "(Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, "
+    + "Notiz, Rolle, Anrede; z.B. ändere Lisas Adresse auf Musterstr. 1, "
+    + "04109 Leipzig)"
+)
+
+
 class ContactCommandHandler(CommandHandler):
     """Kontaktbuch-Commands für Matrix."""
 
@@ -256,10 +264,7 @@ class ContactCommandHandler(CommandHandler):
     def command_descriptions(self) -> list[str]:
         return [
             "kontakt: Name, Rolle, Email, Anrede – Kontakt anlegen",
-            "ändere <Name>s <Feld> auf <Wert> – Kontakt ändern, mit Rückfrage "
-            "(Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, "
-            "Notiz, Rolle, Anrede; z.B. ändere Lisas Adresse auf Musterstr. 1, "
-            "04109 Leipzig)",
+            _UPDATE_DESCRIPTION,
             "neue Handynummer für <Name>: <Nummer> – Nummer ersetzen (mit Rückfrage)",
             "kontakt <Name>: feld=wert – Kontakt ändern (mit Rückfrage)",
             "wer ist <Name>? – Kontakt abrufen",

@@ -172,19 +172,21 @@ class ContactUpdateFlow:
             return CommandResult(
                 command=COMMAND, success=False, text="Nextcloud ist nicht verbunden."
             )
+        refresh_failed = False
         try:
             with exclusive_sync("kontakt ändern"):
                 status = self._carddav.put_vcard_if_match(
                     str(data["href"]), str(data["new_vcard"]), str(data["etag"])
                 )
                 if status in (200, 201, 204):
-                    refresh = self._carddav.refresh_local(
+                    refreshed = self._carddav.refresh_local(
                         self._store,
                         self._user_id,
                         str(data["href"]),
                         str(data["new_vcard"]),
                         take_notes=bool(data.get("take_notes")),
                     )
+                    refresh_failed = bool(refreshed.errors)
         except CardDAVSyncBusy:
             return CommandResult(
                 command=COMMAND,
@@ -223,7 +225,7 @@ class ContactUpdateFlow:
             )
         logger.info("Kontakt ändern %s: %s gespeichert", name, data.get("label"))
         text = f"📇 Gespeichert: {name} – {data.get('label')}: {data.get('after')}"
-        if refresh.errors:
+        if refresh_failed:
             text += (
                 "\n⚠️ In Nextcloud gespeichert, lokal noch nicht nachgezogen "
                 "(beim nächsten Sync)."
