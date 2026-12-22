@@ -249,8 +249,8 @@ class ContactUpdateFlow:
         logger.warning("Kontakt ändern %s: Ergebnis unklar (%s), gleiche ab", name, exc)
         try:
             current = self._carddav.get_vcard(str(data["href"]))
-        except CardDAVSyncError:
-            current = None
+        except CardDAVSyncError as check_exc:
+            logger.warning("Kontakt ändern %s: Abgleich unmöglich: %s", name, check_exc)
         else:
             if current is not None and CardDAVSyncClient._same_content(
                 current.text, str(data["new_vcard"])
