@@ -1,9 +1,9 @@
-"""ContactChange / PatchPlan -- DTOs für "Kontakte bearbeiten" (F16, #1790).
+"""ContactChange -- DTO für "Kontakte bearbeiten" (F16, #1790).
 
 ``ContactChange`` beschreibt GENAU EINE gewünschte Änderung an einem Kontakt
-(Feld aus K1: Adresse, Telefon, E-Mail, Geburtstag, Notiz). ``PatchPlan`` ist
-das Ergebnis der Planung gegen die aktuelle vCard: Vorher/Nachher-Text für die
-Bestätigung und die fertige neue vCard für den PUT.
+(Adresse, Telefon, E-Mail, Geburtstag, Notiz, Rolle, Anrede). Die Planung
+gegen die vCard liefert ``PatchPlan`` (patch_plan.py), der Parser
+``ParsedUpdate`` (parsed_update.py) -- eine Klasse pro Datei (AGENTS.md).
 """
 
 from __future__ import annotations
@@ -83,30 +83,3 @@ class ContactChange:
         """Feldwort, das der formale Parser wieder genau so versteht (Pick)."""
         key = f"{self.field}:{self.kind}" if self.kind else self.field
         return f"+{key}" if self.add else key
-
-
-@dataclass(frozen=True)
-class ParsedUpdate:
-    """Ergebnis des Parsers: wer, was -- oder ein Problem für die Rückfrage."""
-
-    contact_id: int | None = None
-    names: tuple[str, ...] = ()
-    """Namens-Kandidaten in Suchreihenfolge (Genitiv: erst ohne, dann mit s)."""
-    change: ContactChange | None = None
-    problem: str = ""
-    """Nicht leer = freundliche Rückfrage/Absage statt Änderung."""
-
-
-@dataclass(frozen=True)
-class PatchPlan:
-    """Geplante Änderung: was die Bestätigung zeigt und was geschrieben wird."""
-
-    label: str
-    before: str
-    after: str
-    new_vcard: str = ""
-    """Komplette neue vCard (nur Nextcloud-Pfad)."""
-
-    @property
-    def unchanged(self) -> bool:
-        return self.before == self.after

@@ -21,12 +21,8 @@ from __future__ import annotations
 
 import re
 
-from elder_berry.tools.contact_change import (
-    FIELD_KINDS,
-    ContactChange,
-    FieldName,
-    ParsedUpdate,
-)
+from elder_berry.tools.contact_change import FIELD_KINDS, ContactChange, FieldName
+from elder_berry.tools.parsed_update import ParsedUpdate
 
 #: Feldwort -> (Feld, Typ). Nur K1 (#1790).
 FIELD_WORDS: dict[str, tuple[FieldName, str]] = {

@@ -1283,3 +1283,8 @@ def test_single_fulltext_hit_is_offered_for_selection(handler, store) -> None:
     r = handler.execute("contact_update", "ändere Lisas Adresse auf Weg 1, 12345 Ort")
     assert r.list_type == "contact_pick" and not r.pending_confirmation
     assert [i["name"] for i in r.list_items] == ["Marie"]
+
+
+def test_rejected_natural_match_falls_through(handler) -> None:
+    r = handler.execute("contact_update", "Neue Mail von Chef ist da")
+    assert r.fallthrough and r.text is None

@@ -387,9 +387,11 @@ class ContactCommandHandler(CommandHandler):
             raw_text
         ) or ContactUpdateParser.parse_natural(raw_text)
         if parsed is None:
-            return self._update_needs_input(
-                "Format: ändere Lisas Adresse auf <Straße Nr, PLZ Ort> oder "
-                "kontakt <Name>: <feld>=<wert>"
+            # Regex traf, die inhaltliche Prüfung nicht (z.B. "Neue Mail von
+            # Chef ist da"): Gesprächssatz -> ans LLM durchreichen statt mit
+            # einem Format-Hinweis zu verschlucken (Codex PR #456).
+            return CommandResult(
+                command="contact_update", success=False, text=None, fallthrough=True
             )
         if parsed.problem or parsed.change is None:
             return self._update_needs_input(parsed.problem or "Was soll ich ändern?")

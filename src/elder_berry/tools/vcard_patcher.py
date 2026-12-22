@@ -19,7 +19,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from elder_berry.tools.contact_change import ContactChange, PatchPlan
+from elder_berry.tools.contact_change import ContactChange
+from elder_berry.tools.patch_plan import PatchPlan
 
 _PLZ_ADDRESS = re.compile(
     r"^(?P<street>.+?)[,\s]+(?:in\s+)?(?P<code>\d{4,5})\s+(?P<city>.+)$",

@@ -192,3 +192,14 @@ def test_pick_with_broken_item_is_reported(env) -> None:
     store, ch, bridge, _, _ = env
     asyncio.run(bridge._handler._dispatch_contact_pick(_msg("1"), {"id": "x"}))
     assert "finde ich nicht mehr" in ch.sent[-1]
+
+
+def test_rejected_conversational_match_reaches_llm(env) -> None:
+    """Codex PR #456: Regex trifft, Parser lehnt ab -> Fallthrough ans LLM."""
+    store, ch, bridge, assistant, _ = env
+    assistant.process.return_value = AssistantResult(
+        response="Schau gleich rein.", action_executed=None, action_success=False
+    )
+    _say(bridge, "Neue Mail von Chef ist da")
+    assistant.process.assert_called_once()
+    assert ch.sent[-1] == "Schau gleich rein."

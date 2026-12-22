@@ -28,8 +28,8 @@ from elder_berry.tools.contact_change import (
     FORMALITY_LOCKER,
     LOCAL_FIELDS,
     ContactChange,
-    PatchPlan,
 )
+from elder_berry.tools.patch_plan import PatchPlan
 from elder_berry.tools.vcard_patcher import VCardPatcher, VCardPatchQuestion
 
 if TYPE_CHECKING:
