@@ -34,7 +34,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TTL = timedelta(hours=1)
-_LIST_REF_HASH_BYTES = 2  # 4 hex-chars
+_LIST_REF_HASH_BYTES = 4  # 8 hex-chars
 
 
 @dataclass(frozen=True)
@@ -106,7 +106,7 @@ class ConversationListStore:
             items: Reihenfolge-stabile Sequenz; wird intern als Tuple gespeichert.
 
         Returns:
-            list_ref im Format ``{list_type}_{YYYYmmddTHHMMSS}_{4-hex}``.
+            list_ref im Format ``{list_type}_{YYYYmmddTHHMMSS}_{8-hex}``.
         """
         if not user_id:
             raise ValueError("user_id darf nicht leer sein")
@@ -285,7 +285,7 @@ class ConversationListStore:
 
     @staticmethod
     def _make_list_ref(list_type: str, now: datetime) -> str:
-        """``{list_type}_{YYYYmmddTHHMMSS}_{4-hex}`` (Konzept §3.3).
+        """``{list_type}_{YYYYmmddTHHMMSS}_{8-hex}`` (Konzept §3.3).
 
         Hash via secrets.token_hex -- collision-resistant genug fuer den
         Use-Case (eine Liste pro Tupel pro Sekunde reicht aus, der Hash
