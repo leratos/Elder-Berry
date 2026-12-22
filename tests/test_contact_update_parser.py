@@ -1,0 +1,139 @@
+"""Tests für ContactUpdateParser (F16 E1/E2, #1790)."""
+
+from __future__ import annotations
+
+import pytest
+
+from elder_berry.comms.commands.contact_update_parser import ContactUpdateParser as P
+from elder_berry.tools.contact_change import ContactChange
+
+
+@pytest.mark.parametrize(
+    ("text", "names", "change"),
+    [
+        (
+            "Ändere Lisas Adresse auf 'Böhlener Straße 7 in 04571 Rötha'",
+            ("Lisa", "Lisas"),
+            ContactChange("address", "Böhlener Straße 7 in 04571 Rötha"),
+        ),
+        (
+            "ändere die Adresse von Testperson Elder auf Weg 1, 12345 Ort",
+            ("Testperson Elder",),
+            ContactChange("address", "Weg 1, 12345 Ort"),
+        ),
+        (
+            "neue Handynummer für Testperson Elder: 0170 1234567",
+            ("Testperson Elder",),
+            ContactChange("phone", "0170 1234567", "cell"),
+        ),
+        (
+            "neue Festnetznummer von Lisa ist 0341 5",
+            ("Lisa",),
+            ContactChange("phone", "0341 5", "home"),
+        ),
+        (
+            "zusätzliche E-Mail für Lisa: l2@x.de",
+            ("Lisa",),
+            ContactChange("email", "l2@x.de", add=True),
+        ),
+        (
+            "Lisas Geburtstag ist jetzt 14.03.1990",
+            ("Lisa", "Lisas"),
+            ContactChange("birthday", "14.03.1990"),
+        ),
+        ("Klaus' Notiz ist jetzt mag Hunde", ("Klaus",), ContactChange("note", "mag Hunde")),
+        (
+            "Nadine ist umgezogen nach Weg 1, 04109 Leipzig",
+            ("Nadine",),
+            ContactChange("address", "Weg 1, 04109 Leipzig"),
+        ),
+        (
+            "aktualisiere Lisas Arbeitsadresse auf Firmenweg 5, 06108 Halle",
+            ("Lisa", "Lisas"),
+            ContactChange("address", "Firmenweg 5, 06108 Halle", "work"),
+        ),
+    ],
+)
+def test_natural_forms(text, names, change):
+    parsed = P.parse_natural(text)
+    assert parsed is not None
+    assert parsed.names == names
+    assert parsed.change == change
+    assert parsed.problem == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ändere den Termin morgen auf 15 Uhr",
+        "Lisas Geburtstag ist wann?",
+        "zeig Lisas Adresse",
+        "Route zu Lisas Adresse",
+        "ändere die notiz auf hallo",
+        "ändere die notiz einkaufen auf milch",
+        "wie ist die adresse von Lisa",
+    ],
+)
+def test_counter_examples_are_not_updates(text):
+    assert P.parse_natural(text) is None
+    assert P.parse_formal(text) is None
+
+
+def test_name_change_is_friendly_refusal():
+    parsed = P.parse_natural("ändere Lisas Namen auf Lise")
+    assert parsed is not None and parsed.change is None
+    assert "Namen kann ich" in parsed.problem
+
+
+@pytest.mark.parametrize(
+    ("text", "contact_id", "names", "change"),
+    [
+        (
+            "kontakt ändern #20: adresse=Böhlener Straße 7, 04571 Rötha",
+            20,
+            (),
+            ContactChange("address", "Böhlener Straße 7, 04571 Rötha"),
+        ),
+        ("kontakt #20 adresse: Weg 1, 12345 Ort", 20, (), ContactChange("address", "Weg 1, 12345 Ort")),
+        ("kontakt 7: email=a@b.de", 7, (), ContactChange("email", "a@b.de")),
+        ("kontakt Lisa: handynummer=0170 1", None, ("Lisa",), ContactChange("phone", "0170 1", "cell")),
+        (
+            "kontakt bearbeiten Nadine Zuhause: notiz=hallo",
+            None,
+            ("Nadine Zuhause",),
+            ContactChange("note", "hallo"),
+        ),
+        ("kontakt #3 +phone:cell=0171", 3, (), ContactChange("phone", "0171", "cell", add=True)),
+        (
+            "kontakt #3 address:home=Weg 1, 12345 Ort",
+            3,
+            (),
+            ContactChange("address", "Weg 1, 12345 Ort", "home"),
+        ),
+    ],
+)
+def test_formal_forms(text, contact_id, names, change):
+    parsed = P.parse_formal(text)
+    assert parsed is not None
+    assert (parsed.contact_id, parsed.names, parsed.change) == (contact_id, names, change)
+
+
+def test_command_key_roundtrip_for_pick():
+    for change in (
+        ContactChange("address", "Weg 1, 12345 Ort", "work"),
+        ContactChange("phone", "0171", "cell", add=True),
+        ContactChange("note", "mag Hunde"),
+    ):
+        parsed = P.parse_formal(f"kontakt #5 {change.as_command_key()}={change.value}")
+        assert parsed is not None and parsed.change == change
+
+
+def test_one_field_per_command_and_k1_only():
+    assert "ein Feld" in P.parse_formal("kontakt #3: adresse=A, telefon=1").problem
+    assert "nicht ändern" in P.parse_formal("kontakt Lisa: rolle=Freundin").problem
+
+
+def test_genitive_candidates():
+    assert P.genitive_candidates("Lisas") == ("Lisa", "Lisas")
+    assert P.genitive_candidates("Klaus'") == ("Klaus",)
+    assert P.genitive_candidates("Bo") == ("Bo",)

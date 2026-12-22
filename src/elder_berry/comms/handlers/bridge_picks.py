@@ -38,6 +38,7 @@ LIST_TYPE_LABELS: dict[str, str] = {
     "route_contact_pick": "Kontakt-Auswahl für die Route",
     "route_poi_pick": "Zwischenstopp-Auswahl für die Route",
     "nearby_place_pick": "Orte in der Nähe",
+    "contact_pick": "Kontakt-Auswahl",
 }
 """Klartext-Namen der Listentypen fuer die Out-of-range-Meldung."""
 
@@ -402,6 +403,41 @@ class PickDispatchMixin(BridgeHandlerBase):
             history = result.history_text or result.text
             self._chat_history.add(msg.sender, "user", msg.body)
             self._chat_history.add(msg.sender, "assistant", history)
+
+    async def _dispatch_contact_pick(
+        self, msg: IncomingMessage, item: dict[str, Any]
+    ) -> None:
+        """F16 E3b: Kontakt aus einer nummerierten Kontaktliste gewählt.
+
+        Trägt der Eintrag einen ``command`` (begonnene Änderung, mehrdeutiger
+        Name), setzt der Pick genau diesen Vorgang fort: Der Befehl läuft wie
+        "#N -> mail #N" durch ``handle_remote_command`` und endet in der
+        Vorher/Nachher-Bestätigung -- es wird nichts direkt geschrieben.
+        Sonst zeigt der Pick das Kontaktdetail. Der Draft steckt im
+        Listeneintrag, es gibt keinen zweiten Draft-Speicher.
+        """
+        from elder_berry.comms.message_channel import IncomingMessage as IM
+
+        try:
+            contact_id = int(item.get("id", 0))
+        except (TypeError, ValueError):
+            contact_id = 0
+        if contact_id <= 0:
+            logger.warning("contact_pick-Item ohne gültige id: %r", item)
+            await self._channel.send_text(msg.room_id, "Diesen Eintrag finde ich nicht mehr.")
+            return
+        command_text = str(item.get("command") or "")
+        command = "contact_update" if command_text else "contact_lookup"
+        if not command_text:
+            command_text = f"kontakt #{contact_id}"
+        cmd_msg = IM(
+            sender=msg.sender,
+            room_id=msg.room_id,
+            body=command_text,
+            timestamp=msg.timestamp,
+        )
+        logger.info("contact_pick -> %s (Kontakt-id %d)", command, contact_id)
+        await self.handle_remote_command(cmd_msg, command)
 
     async def _dispatch_nearby_pick(
         self,

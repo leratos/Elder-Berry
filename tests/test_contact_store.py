@@ -261,7 +261,8 @@ class TestFormatDetail:
             birthday="1990-06-15",
         )
         detail = c.format_detail()
-        assert "📇 #" in detail
+        assert detail.startswith("📇 Lisa")  # F16 E3a: kein #id
+        assert "#" not in detail.splitlines()[0]
         assert "Lisa" in detail
         assert "Rolle: Freundin" in detail
         assert "Email: lisa@x.de" in detail

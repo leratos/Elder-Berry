@@ -402,17 +402,6 @@ class TestPatternPriority:
         names = [name for _, name, _, _ in h.patterns]
         assert names.index("contact_update") < names.index("contact_add")
 
-    def test_update_command_executed(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa", role="Schwester")
-        r = handler.execute("contact_update", f"kontakt ändern #{c.id}: rolle=Freundin")
-        assert r.success
-        assert "Aktualisiert" in r.text
-        updated = store.get_by_id(c.id)
-        assert updated.role == "Freundin"
-
-
 # ── Formality ──
 
 
@@ -543,60 +532,7 @@ class TestFieldAliases:
     def test_resolve_spitzname(self) -> None:
         assert ContactCommandHandler._resolve_field_key("spitzname") == "nickname"
 
-    def test_update_field_alias_vermerk(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update", f"kontakt ändern #{c.id}: vermerk=Lieblingsfarbe rot"
-        )
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert updated.notes == "Lieblingsfarbe rot"
-
-    def test_update_field_alias_mail(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa")
-        r = handler.execute("contact_update", f"kontakt ändern #{c.id}: mail=lisa@x.de")
-        assert r.success
-        updated = store.get_by_id(c.id)
-        # mail → emails, der Wert wird direkt als JSON gespeichert
-        assert "lisa@x.de" in updated.emails
-
-    def test_update_field_alias_telefon(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update", f"kontakt ändern #{c.id}: telefon=+49 170 1234567"
-        )
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert "+49 170 1234567" in updated.phones
-
-    def test_update_unknown_field_warning(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa")
-        r = handler.execute("contact_update", f"kontakt ändern #{c.id}: noitzen=xyz")
-        assert r.success
-        assert "Unbekanntes Feld" in r.text
-        assert "noitzen" in r.text
-
-
 # ── Update ohne # ──
-
-
-class TestUpdateWithoutHash:
-    def test_update_without_hash_execution(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa", role="Schwester")
-        r = handler.execute("contact_update", f"kontakt ändern {c.id}: rolle=Freundin")
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert updated.role == "Freundin"
 
 
 # ── Update mit Kolon-Format (LLM-Variante) ──
@@ -615,63 +551,6 @@ class TestUpdateColonFormat:
         assert m is not None
         assert m.group(1) == "5"
 
-    def test_update_colon_address(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update",
-            f"kontakt #{c.id} adresse: Untere Eichstädtstraße 1g, 04299 Leipzig",
-        )
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert updated.address == "Untere Eichstädtstraße 1g, 04299 Leipzig"
-
-    def test_update_colon_email(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        c = store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update", f"kontakt #{c.id} email: lisa@example.com"
-        )
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert "lisa@example.com" in updated.emails
-
-    def test_update_colon_preserves_commas_in_value(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        """Kolon-Format: Kommas im Wert werden nicht als Trennzeichen interpretiert."""
-        c = store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update",
-            f"kontakt #{c.id} notizen: Mag Katzen, Hunde, und Vögel",
-        )
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert updated.notes == "Mag Katzen, Hunde, und Vögel"
-
-    def test_update_no_fields_fallthrough(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        """Wenn keine Felder erkannt werden, soll fallthrough statt leeres Update."""
-        c = store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update", f"kontakt #{c.id} irgendwas ohne zuordnung"
-        )
-        assert r.fallthrough
-
-    def test_classic_equals_still_works(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        """Bestehende feld=wert Syntax bleibt funktional."""
-        c = store.add(USER, "Lisa")
-        r = handler.execute("contact_update", f"kontakt ändern #{c.id}: rolle=Freundin")
-        assert r.success
-        updated = store.get_by_id(c.id)
-        assert updated.role == "Freundin"
-
-
 # ── Update per Name (LLM schreibt #name statt #ID) ──
 
 
@@ -688,28 +567,6 @@ class TestUpdateByName:
         m = CONTACT_UPDATE_PATTERN.search("kontakt #lisa: adresse=Musterstr. 1")
         assert m is not None
         assert m.group(2) == "lisa"
-
-    def test_update_by_name_address(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        store.add(USER, "Lisa")
-        r = handler.execute(
-            "contact_update",
-            "kontakt ändern #lisa: adresse=Untere Eichstädtstraße 1g, 04299 Leipzig",
-        )
-        assert r.success
-        updated = store.find_by_name(USER, "Lisa")
-        assert updated.address == "Untere Eichstädtstraße 1g, 04299 Leipzig"
-
-    def test_update_by_name_not_found(
-        self, handler: ContactCommandHandler, store: ContactStore
-    ) -> None:
-        r = handler.execute(
-            "contact_update",
-            "kontakt ändern #niemand: rolle=Freund",
-        )
-        assert not r.success
-        assert "nicht gefunden" in r.text
 
     def test_lookup_plain_name_not_matched_as_update(self) -> None:
         """kontakt #Lisa (ohne Feldzuweisung) darf NICHT als Update matchen."""
@@ -1272,3 +1129,149 @@ class TestSyncPushRemovedAndBusy:
         assert not any("push" in d for d in h.command_descriptions)
         assert "push" not in HELP_SECTION_CONTACT
         assert "sync push" not in HELP_SECTIONS["kontakte"]
+
+
+# ── F16 (#1790): Router-Korpus, Änderung mit Bestätigung, Kontaktlisten ──
+
+
+@pytest.fixture()
+def router(store: ContactStore):
+    from unittest.mock import MagicMock
+
+    from elder_berry.comms.commands.base import HandlerContext
+    from elder_berry.comms.remote_commands import RemoteCommandHandler
+
+    return RemoteCommandHandler(
+        ctx=HandlerContext(
+            contact_store=store,
+            default_user_id=USER,
+            calendar=MagicMock(),
+            email_client=MagicMock(),
+        )
+    )
+
+
+_CORPUS = [
+    # E1 formale Änderungsformen (früher: contact_lookup, #1781 P2)
+    ("kontakt ändern #20: adresse=Böhlener Straße 7, 04571 Rötha", "contact_update"),
+    ("kontakt #20 adresse: Weg 1, 12345 Ort", "contact_update"),
+    ("kontakt Lisa: adresse=Weg 1, 12345 Ort", "contact_update"),
+    ("kontakt bearbeiten Lisa: handynummer=0170", "contact_update"),
+    ("kontakt aktualisieren #3: email=a@b.de", "contact_update"),
+    # E2 natürliche Formen
+    ("Ändere Lisas Adresse auf 'Böhlener Straße 7 in 04571 Rötha'", "contact_update"),
+    ("ändere die Adresse von Testperson Elder auf Weg 1, 12345 Ort", "contact_update"),
+    ("neue Handynummer für Testperson Elder: 0170 1234567", "contact_update"),
+    ("Lisas Geburtstag ist jetzt 14.03.1990", "contact_update"),
+    ("Nadine ist umgezogen nach Weg 1, 12345 Ort", "contact_update"),
+    ("zusätzliche E-Mail für Lisa: l2@x.de", "contact_update"),
+    ("ändere Lisas Namen auf Lise", "contact_update"),
+    # Bestehende Kontaktbefehle bleiben, wo sie sind
+    ("kontakt: Lisa, adresse=Weg 1", "contact_add"),
+    ("neuer kontakt: Tom, Kollege", "contact_add"),
+    ("füge Lisa in meine kontakte hinzu", "contact_add_natural"),
+    ("kontakt #20", "contact_lookup"),
+    ("kontakt Lisa", "contact_lookup"),
+    ("wer ist Lisa", "contact_who"),
+    ("kontakte suche Lisa", "contact_search"),
+    ("was ist die adresse von Lisa", "contact_field_query"),
+    ("wann hat Lisa geburtstag", "contact_field_query"),
+    ("kontakte gruppe Familie", "contact_group"),
+    ("kontakt löschen Lisa", "contact_delete"),
+    ("kontakte sync", "contact_sync"),
+    ("kontakte sync pull", "contact_sync"),
+    ("kontakte", "kontakte"),
+]
+
+
+class TestContactRoutingCorpus:
+    """Regressionsschutz Phase-95-Router (#1781 P2/P8): über parse_command."""
+
+    @pytest.mark.parametrize(("text", "expected"), _CORPUS)
+    def test_routes(self, router, text: str, expected: str) -> None:
+        assert router.parse_command(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "ändere den Termin morgen auf 15 Uhr",
+            "Lisas Geburtstag ist wann?",
+            "Route zu Lisas Adresse",
+            "ändere die notiz auf hallo",
+            "#20",
+        ],
+    )
+    def test_counter_examples_never_contact_update(self, router, text: str) -> None:
+        assert router.parse_command(text) != "contact_update"
+
+
+class TestUpdateNeedsConfirmation:
+    """E5: contact_update schreibt nie direkt (lokaler Kontakt ohne NC)."""
+
+    def test_proposal_then_confirm(self, handler, store) -> None:
+        c = store.add(USER, "Zuhause", address="Alt 1, 11111 A")
+        r = handler.execute("contact_update", "ändere die Adresse von Zuhause auf Neu 2, 22222 B")
+        assert r.pending_confirmation
+        assert r.pending_data["action_type"] == "contact_update"
+        assert "Alt 1, 11111 A → Neu 2, 22222 B" in r.text
+        assert store.get_by_id(c.id).address == "Alt 1, 11111 A"
+        done = handler.execute_update_confirmed(r.pending_data)
+        assert done.success
+        assert store.get_by_id(c.id).address == "Neu 2, 22222 B"
+
+    def test_unknown_contact_is_needs_input(self, handler) -> None:
+        r = handler.execute("contact_update", "ändere Bernds Adresse auf Weg 1, 12345 Ort")
+        assert (r.kind, r.fallthrough) == ("needs_input", False)
+        assert "Keinen Kontakt" in r.text
+
+    def test_name_change_refused_without_fallthrough(self, handler, store) -> None:
+        store.add(USER, "Lisa")
+        r = handler.execute("contact_update", "ändere Lisas Namen auf Lise")
+        assert r.kind == "needs_input" and not r.fallthrough
+
+    def test_genitive_both_variants_exist_asks(self, handler, store) -> None:
+        store.add(USER, "Andrea")
+        store.add(USER, "Andreas")
+        r = handler.execute("contact_update", "ändere Andreas Notiz auf hallo")
+        assert r.list_type == "contact_pick"
+        assert [i["name"] for i in r.list_items] == ["Andrea", "Andreas"]
+
+    def test_ambiguous_name_gives_list_carrying_the_change(self, handler, store) -> None:
+        a = store.add(USER, "Lisa Meier")
+        b = store.add(USER, "Lisa Schulz")
+        r = handler.execute("contact_update", "neue Handynummer für Lisa: 0170 9")
+        assert r.list_type == "contact_pick" and not r.pending_confirmation
+        assert "Welchen nehmen? Nummer oder Name." in r.text
+        assert "#" not in r.text
+        commands = {i["id"]: i["command"] for i in r.list_items}
+        assert commands == {
+            a.id: f"kontakt #{a.id} phone:cell=0170 9",
+            b.id: f"kontakt #{b.id} phone:cell=0170 9",
+        }
+        # Der Pick-Befehl führt wieder zur Bestätigung, nicht zum Schreiben.
+        picked = handler.execute("contact_update", commands[b.id])
+        assert picked.pending_confirmation and picked.pending_data["contact_id"] == b.id
+
+
+class TestContactListsWithoutHashId:
+    """E3a: nummerierte Liste ohne "#id", registriert als contact_pick."""
+
+    def test_search_list(self, handler, store) -> None:
+        store.add(USER, "Lisa", role="Freundin", formality="persönlich")
+        r = handler.execute("contact_search", "kontakte suche Lisa")
+        assert "1. Lisa – Freundin (persönlich)" in r.text
+        assert "#" not in r.text
+        assert r.list_type == "contact_pick" and r.list_items[0]["name"] == "Lisa"
+
+    def test_full_list_and_detail(self, handler, store) -> None:
+        store.add(USER, "Lisa")
+        r = handler.execute("kontakte", "kontakte")
+        assert r.list_type == "contact_pick" and "#" not in r.text
+        detail = handler.execute("contact_who", "wer ist Lisa")
+        assert "#" not in detail.text
+
+    def test_descriptions_teach_no_ids_and_no_push(self, handler) -> None:
+        text = " ".join(handler.command_descriptions)
+        assert "#<ID>" not in text.replace("kontakt löschen #<ID>", "")
+        assert "ändere <Name>s <Feld>" in text
+        assert "push" not in text

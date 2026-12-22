@@ -175,6 +175,9 @@ class ListPickMixin(BridgeHandlerBase):
         if list_type == "nearby_place_pick":
             await self._dispatch_nearby_pick(msg, item)
             return
+        if list_type == "contact_pick":
+            await self._dispatch_contact_pick(msg, item)
+            return
 
         # Unbekannter list_type (z.B. zukuenftige Phase-80.x-Typen wie
         # 'termine'): klar zurueckmelden statt zu raten.

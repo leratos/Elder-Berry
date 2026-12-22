@@ -1,0 +1,263 @@
+"""Tests für ContactUpdateFlow (F16 E4/E5, #1790/#1822).
+
+Fake-Nextcloud mit ETag je vCard und If-Match beim PUT. Geprüft wird:
+Vorher-Wert aus NC (nicht SQLite), nichts geschrieben vor "ja", PUT mit
+If-Match, 412/Netzfehler ohne lokale Änderung, Sync-Sperre hält die
+Bestätigung offen, lokaler Kontakt danach aktuell, Notiz bleibt konsistent
+mit dem Sync-Push (kein Zurückschreiben).
+"""
+
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+
+vobject = pytest.importorskip("vobject", reason="vobject nicht installiert")
+
+from elder_berry.comms.commands.contact_update_flow import ContactUpdateFlow  # noqa: E402
+from elder_berry.tools.carddav_sync import CardDAVSyncClient, exclusive_sync  # noqa: E402
+from elder_berry.tools.contact_change import ContactChange  # noqa: E402
+from elder_berry.tools.contact_store import ContactStore  # noqa: E402
+
+USER = "@u:m"
+HOST = "https://cloud.example.com"
+BASE = "/remote.php/dav/addressbooks/users/testuser/contacts/"
+
+
+def _vc(uid: str, fn: str, *extra: str) -> str:
+    head = ["BEGIN:VCARD", "VERSION:3.0"] + ([f"UID:{uid}"] if uid else [])
+    return "\r\n".join([*head, f"FN:{fn}", f"N:;{fn};;;", *extra, "END:VCARD", ""])
+
+
+class FakeNC:
+    """PROPFIND/GET/PUT mit ETag; PUT prüft If-Match (412 bei Abweichung)."""
+
+    _counter = itertools.count(1)
+
+    def __init__(self, cards: dict[str, str]) -> None:
+        self.cards = {f"{BASE}{k}": v for k, v in cards.items()}
+        self.etags = {h: f'"e{next(self._counter)}"' for h in self.cards}
+        self.puts: list[tuple[str, dict[str, str]]] = []
+        self.put_error: Exception | None = None
+
+    def request(self, method, url, **kw):
+        body = "".join(f"<d:response><d:href>{h}</d:href></d:response>" for h in self.cards)
+        return MagicMock(status_code=207, text=f'<d:multistatus xmlns:d="DAV:">{body}</d:multistatus>')
+
+    def get(self, url, **kw):
+        href = url[len(HOST):]
+        if href not in self.cards:
+            return MagicMock(status_code=404, text="", headers={})
+        return MagicMock(status_code=200, text=self.cards[href], headers={"ETag": self.etags[href]})
+
+    def put(self, url, content=b"", headers=None, **kw):
+        if self.put_error:
+            raise self.put_error
+        href = url[len(HOST):]
+        headers = dict(headers or {})
+        self.puts.append((href, headers))
+        if "If-Match" in headers and headers["If-Match"] != self.etags.get(href):
+            return MagicMock(status_code=412)
+        self.cards[href] = content.decode("utf-8")
+        self.etags[href] = f'"e{next(self._counter)}"'
+        return MagicMock(status_code=204)
+
+    def edit_on_phone(self, filename: str, text: str) -> None:
+        href = f"{BASE}{filename}"
+        self.cards[href] = text
+        self.etags[href] = f'"e{next(self._counter)}"'
+
+    def run(self, fn):
+        mod = "elder_berry.tools.carddav_sync.httpx"
+        with patch(f"{mod}.request", self.request), patch(f"{mod}.get", self.get), patch(
+            f"{mod}.put", self.put
+        ):
+            return fn()
+
+
+@pytest.fixture
+def client() -> CardDAVSyncClient:
+    ss = MagicMock()
+    m = {
+        "nextcloud_url": HOST,
+        "nextcloud_user": "testuser",
+        "nextcloud_app_password": "x",
+    }
+    ss.get_or_none.side_effect = m.get
+    return CardDAVSyncClient(secret_store=ss)
+
+
+@pytest.fixture
+def store(tmp_path: Path):
+    s = ContactStore(db_path=tmp_path / "c.db")
+    yield s
+    s.close()
+
+
+LISA_NC = _vc(
+    "uuid-l",
+    "Lisa",
+    "TEL;TYPE=CELL:0170 1",
+    "ADR;TYPE=HOME:;;Alte Str. 1;Leipzig;;04109;",
+    "PHOTO;ENCODING=b;TYPE=JPEG:QUJD",
+)
+
+
+def _setup(client, store, nc_text=LISA_NC, **local):
+    nc = FakeNC({"l.vcf": nc_text})
+    c = store.add(USER, "Lisa", vcard_uid="uuid-l", **local)
+    return nc, c, ContactUpdateFlow(store, USER, client)
+
+
+ADDRESS = ContactChange("address", "Böhlener Straße 7 in 04571 Rötha", "home")
+
+
+class TestPropose:
+    def test_question_shows_nc_value_and_writes_nothing(self, client, store):
+        nc, c, flow = _setup(client, store, address="lokal veraltet, 99999 Nirgends")
+        r = nc.run(lambda: flow.propose(c, ADDRESS))
+        assert r.pending_confirmation
+        assert "Alte Str. 1, 04109 Leipzig → Böhlener Straße 7, 04571 Rötha" in r.text
+        assert "Speichern? (ja/nein)" in r.text
+        assert "veraltet" not in r.text
+        assert nc.puts == []
+        assert store.get_by_id(c.id).address == "lokal veraltet, 99999 Nirgends"
+        assert r.pending_data["etag"] == nc.etags[f"{BASE}l.vcf"]
+
+    def test_contact_gone_in_nc(self, client, store):
+        nc, c, flow = _setup(client, store)
+        nc.cards.clear()
+        r = nc.run(lambda: flow.propose(c, ADDRESS))
+        assert not r.pending_confirmation
+        assert "nicht mehr" in r.text
+
+    def test_lookup_error_is_honest(self, client, store):
+        nc, c, flow = _setup(client, store)
+        nc.get = MagicMock(side_effect=httpx.ConnectError("weg"))
+        with patch.object(client, "_find_vcard_href", return_value=f"{BASE}l.vcf"):
+            r = nc.run(lambda: flow.propose(c, ADDRESS))
+        assert not r.pending_confirmation
+        assert "nichts geändert" in r.text
+
+    def test_ambiguity_is_question(self, client, store):
+        nc, c, flow = _setup(
+            client,
+            store,
+            nc_text=_vc("uuid-l", "Lisa", "TEL;TYPE=CELL:1", "TEL;TYPE=CELL:2"),
+        )
+        r = nc.run(lambda: flow.propose(c, ContactChange("phone", "0171", "cell")))
+        assert r.kind == "needs_input"
+        assert "Welche" in r.text
+
+
+class TestConfirm:
+    def _proposed(self, client, store, change=ADDRESS, **local):
+        nc, c, flow = _setup(client, store, **local)
+        r = nc.run(lambda: flow.propose(c, change))
+        return nc, c, flow, r.pending_data
+
+    def test_ja_puts_with_if_match_and_refreshes_local(self, client, store):
+        nc, c, flow, data = self._proposed(client, store)
+        etag = data["etag"]
+        r = nc.run(lambda: flow.confirm(data))
+        assert r.success and r.text.startswith("📇 Gespeichert: Lisa")
+        assert nc.puts[0][1]["If-Match"] == etag
+        assert store.get_by_id(c.id).address == "Böhlener Straße 7, 04571 Rötha"
+        assert "PHOTO" in nc.cards[f"{BASE}l.vcf"]
+
+    def test_412_writes_nothing(self, client, store):
+        nc, c, flow, data = self._proposed(client, store)
+        nc.edit_on_phone("l.vcf", LISA_NC.replace("0170 1", "0170 HANDY"))
+        r = nc.run(lambda: flow.confirm(data))
+        assert not r.success
+        assert "inzwischen in Nextcloud geändert" in r.text
+        assert "0170 HANDY" in nc.cards[f"{BASE}l.vcf"]
+        assert store.get_by_id(c.id).address == ""
+
+    def test_network_error_changes_nothing_locally(self, client, store):
+        nc, c, flow, data = self._proposed(client, store)
+        nc.put_error = httpx.ConnectError("weg")
+        r = nc.run(lambda: flow.confirm(data))
+        assert not r.success and "nichts geändert" in r.text
+        assert store.get_by_id(c.id).address == ""
+
+    def test_busy_sync_keeps_confirmation_open(self, client, store):
+        nc, c, flow, data = self._proposed(client, store)
+        with exclusive_sync("anderer Sync"):
+            r = nc.run(lambda: flow.confirm(data))
+        assert r.pending_confirmation and r.pending_data == data
+        assert "läuft gerade" in r.text
+        assert nc.puts == []
+        r2 = nc.run(lambda: flow.confirm(data))
+        assert r2.success
+
+    def test_note_edit_stays_consistent_with_sync_push(self, client, store):
+        """Lokale Notiz und NOTE in NC stimmen danach überein -> kein Rückschreiben."""
+        nc, c, flow, data = self._proposed(
+            client, store, change=ContactChange("note", "mag Hunde"), role="Freundin"
+        )
+        assert data["after"] == "[Rolle: Freundin]\nmag Hunde"
+        nc.run(lambda: flow.confirm(data))
+        local = store.get_by_id(c.id)
+        assert (local.notes, local.role) == ("mag Hunde", "Freundin")
+        # Erster Sync darf höchstens die Anrede (X-ELDERBERRY-FORMALITY)
+        # ergänzen, der zweite schreibt nichts mehr; die NOTE bleibt exakt.
+        nc.run(lambda: client.sync(store, USER))
+        second = nc.run(lambda: client.sync(store, USER))
+        assert second.pushed == 0
+        note = vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value
+        assert note == "[Rolle: Freundin]\nmag Hunde"
+
+    def test_note_edit_keeps_local_formality(self, client, store):
+        nc, c, flow, data = self._proposed(
+            client, store, change=ContactChange("note", "x"), formality="locker"
+        )
+        nc.run(lambda: flow.confirm(data))
+        assert store.get_by_id(c.id).formality == "locker"
+
+
+class TestLocalOnly:
+    def test_local_contact_question_then_local_update(self, client, store):
+        c = store.add(USER, "Zuhause", address="Alt 1, 11111 A")
+        flow = ContactUpdateFlow(store, USER, client)
+        r = flow.propose(c, ContactChange("address", "Neu 2, 22222 B"))
+        assert r.pending_confirmation and "nur lokal" in r.text.lower()
+        assert store.get_by_id(c.id).address == "Alt 1, 11111 A"
+        r2 = flow.confirm(r.pending_data)
+        assert "nur lokal" in r2.text
+        assert store.get_by_id(c.id).address == "Neu 2, 22222 B"
+
+    def test_local_phone_by_type(self, client, store):
+        import json
+
+        c = store.add(
+            USER,
+            "Max",
+            phones=json.dumps([{"type": "cell", "number": "1"}, {"type": "home", "number": "2"}]),
+        )
+        flow = ContactUpdateFlow(store, USER, None)
+        r = flow.propose(c, ContactChange("phone", "0171 9", "cell"))
+        flow.confirm(r.pending_data)
+        phones = store.get_by_id(c.id).get_phones_list()
+        assert phones == [{"type": "cell", "number": "0171 9"}, {"type": "home", "number": "2"}]
+
+    def test_nc_contact_without_carddav_refuses(self, store):
+        c = store.add(USER, "Lisa", vcard_uid="uuid-l")
+        r = ContactUpdateFlow(store, USER, None).propose(c, ADDRESS)
+        assert not r.pending_confirmation and "nicht verbunden" in r.text
+
+
+def test_href_uid_contact_is_found_by_filename(client, store):
+    """#1822: Kontakte mit vcard_uid "href:<Datei>" über den Dateinamen."""
+    nc = FakeNC({"ohne-uid.vcf": _vc("", "Ohne", "ADR:;;Weg 1;Ort;;12345;")})
+    c = store.add(USER, "Ohne", vcard_uid="href:ohne-uid")
+    flow = ContactUpdateFlow(store, USER, client)
+    r = nc.run(lambda: flow.propose(c, ContactChange("address", "Neu 3, 33333 C")))
+    assert r.pending_data["href"] == f"{BASE}ohne-uid.vcf"
+    nc.run(lambda: flow.confirm(r.pending_data))
+    assert store.get_by_id(c.id).address == "Neu 3, 33333 C"
+    assert store.get_by_id(c.id).vcard_uid == "href:ohne-uid"
