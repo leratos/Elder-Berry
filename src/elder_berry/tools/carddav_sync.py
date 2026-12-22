@@ -39,6 +39,7 @@ import httpx
 from defusedxml.common import DefusedXmlException
 
 from elder_berry.core.http_defaults import with_user_agent
+from elder_berry.tools.fetched_vcard import FetchedVCard
 from elder_berry.tools.safe_xml import safe_fromstring
 
 if TYPE_CHECKING:
@@ -180,15 +181,6 @@ class SyncResult:
         if self.errors:
             parts.append(f"{len(self.errors)} Fehler")
         return ", ".join(parts) if parts else "keine Änderungen"
-
-
-@dataclass(frozen=True)
-class FetchedVCard:
-    """Eine geladene vCard mit Ort und ETag (für den If-Match-PUT)."""
-
-    href: str
-    etag: str
-    text: str
 
 
 # ── Client ─────────────────────────────────────────────────────────────
