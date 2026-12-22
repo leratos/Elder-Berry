@@ -156,3 +156,39 @@ def test_llm_remote_command_only_proposes(env) -> None:
     _say(bridge, "trag bei zuhause die neue adresse ein")
     assert "Speichern? (ja/nein)" in ch.sent[-1]
     assert store.get_by_id(c.id).address == "Alt 1, 11111 A"
+
+
+def test_busy_sync_keeps_confirmation_open_over_bridge(env) -> None:
+    """#1822: Sync belegt -> Bestätigung bleibt offen, zweites "ja" speichert."""
+    from elder_berry.tools.carddav_sync import exclusive_sync
+
+    store, ch, bridge, _, _ = env
+    c = store.add(USER, "Zuhause", address="Alt 1, 11111 A")
+    _say(bridge, "ändere die Adresse von Zuhause auf Neu 2, 22222 B")
+    with exclusive_sync("anderer Sync"):
+        _say(bridge, "ja")
+    assert "läuft gerade" in ch.sent[-1]
+    assert bridge._pending.get(USER) is not None
+    assert store.get_by_id(c.id).address == "Alt 1, 11111 A"
+    _say(bridge, "ja")
+    assert store.get_by_id(c.id).address == "Neu 2, 22222 B"
+    assert bridge._pending.get(USER) is None
+
+
+def test_crash_on_confirm_clears_and_reports(env) -> None:
+    from unittest.mock import patch
+
+    store, ch, bridge, _, _ = env
+    store.add(USER, "Zuhause", address="Alt 1, 11111 A")
+    _say(bridge, "ändere die Adresse von Zuhause auf Neu 2, 22222 B")
+    handler = bridge._remote_commands.get_handler("contact")
+    with patch.object(handler, "execute_update_confirmed", side_effect=RuntimeError("kaputt")):
+        _say(bridge, "ja")
+    assert "fehlgeschlagen: RuntimeError" in ch.sent[-1]
+    assert bridge._pending.get(USER) is None
+
+
+def test_pick_with_broken_item_is_reported(env) -> None:
+    store, ch, bridge, _, _ = env
+    asyncio.run(bridge._handler._dispatch_contact_pick(_msg("1"), {"id": "x"}))
+    assert "finde ich nicht mehr" in ch.sent[-1]

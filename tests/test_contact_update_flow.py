@@ -361,3 +361,30 @@ class TestCodexReview456:
         nc.get = MagicMock(side_effect=httpx.ConnectError("auch weg"))
         done = nc.run(lambda: flow.confirm(r.pending_data))
         assert "unklar" in done.text and "nichts geändert" not in done.text.split("--")[0]
+
+
+class TestSmallPaths:
+    def test_same_value_needs_no_confirmation(self, client, store):
+        nc, c, flow = _setup(client, store)
+        r = nc.run(lambda: flow.propose(c, ContactChange("phone", "0170 1", "cell")))
+        assert not r.pending_confirmation and "ist schon" in r.text
+
+    def test_local_birthday_without_year_and_email(self, store):
+        c = store.add(USER, "Max")
+        flow = ContactUpdateFlow(store, USER, None)
+        flow.confirm(flow.propose(c, ContactChange("birthday", "14.03.")).pending_data)
+        flow.confirm(flow.propose(c, ContactChange("email", "m@x.de", "work")).pending_data)
+        max_ = store.get_by_id(c.id)
+        assert max_.birthday == "0000-03-14"
+        assert max_.get_emails_list() == [{"type": "work", "email": "m@x.de"}]
+
+    def test_local_two_entries_without_type_ask(self, store):
+        import json
+
+        c = store.add(
+            USER,
+            "Max",
+            phones=json.dumps([{"type": "cell", "number": "1"}, {"type": "home", "number": "2"}]),
+        )
+        r = ContactUpdateFlow(store, USER, None).propose(c, ContactChange("phone", "0171"))
+        assert r.kind == "needs_input" and "Welchen" in r.text
