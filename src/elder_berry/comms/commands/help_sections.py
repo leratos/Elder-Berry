@@ -172,6 +172,12 @@ Briefing:
     "kontakte": """📇 Kontakte:
   kontakt: Name, Rolle, Email, Anrede – Kontakt anlegen
     Beispiel: kontakt: Herr Müller, Vermieter, info@mueller.de, förmlich
+  ändere <Name>s <Feld> auf <Wert> – Kontakt ändern (Rückfrage vor dem Speichern)
+    Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, Notiz,
+            Rolle, Anrede (locker/förmlich)
+    Beispiele: ändere Lisas Adresse auf Musterstr. 1, 04109 Leipzig
+               neue Handynummer für Lisa: 0170 1234567
+               Lisas Geburtstag ist jetzt 14.03.1990
   wer ist <Name>? – Kontakt abrufen
   kontakte – Alle Kontakte anzeigen
   kontakte suche <Begriff> – Kontakt suchen

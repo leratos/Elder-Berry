@@ -39,6 +39,7 @@ import httpx
 from defusedxml.common import DefusedXmlException
 
 from elder_berry.core.http_defaults import with_user_agent
+from elder_berry.tools.fetched_vcard import FetchedVCard
 from elder_berry.tools.safe_xml import safe_fromstring
 
 if TYPE_CHECKING:
@@ -52,6 +53,19 @@ logger = logging.getLogger(__name__)
 # DAV XML namespace
 _DAV_NS = "DAV:"
 _DAV = f"{{{_DAV_NS}}}"
+
+#: CardDAV addressbook-query: genau eine UID, exakt (i;octet), serverseitig.
+#: Ein Request statt eines GET je Karte (Codex PR #456, Command-Timeout).
+_UID_QUERY_BODY = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<C:addressbook-query xmlns:D="DAV:" '
+    'xmlns:C="urn:ietf:params:xml:ns:carddav">'
+    "<D:prop><D:getetag/></D:prop>"
+    '<C:filter><C:prop-filter name="UID">'
+    '<C:text-match collation="i;octet" match-type="equals">{uid}</C:text-match>'
+    "</C:prop-filter></C:filter>"
+    "</C:addressbook-query>"
+)
 
 _PROPFIND_BODY = (
     '<?xml version="1.0" encoding="UTF-8"?>'
@@ -121,6 +135,14 @@ def exclusive_sync(what: str) -> Iterator[None]:
         yield
     finally:
         _SYNC_LOCK.release()
+
+
+class CardDAVWriteUncertain(CardDAVSyncError):
+    """PUT evtl. angekommen, Antwort aber verloren (Timeout/Abbruch).
+
+    Aufrufer dürfen weder "gespeichert" noch "nichts geändert" behaupten,
+    sondern gleichen den aktuellen Stand ab.
+    """
 
 
 # ── DTOs ───────────────────────────────────────────────────────────────
@@ -376,25 +398,42 @@ class CardDAVSyncClient:
             return f"Fehler: GET HTTP {resp.status_code}"
 
         # Lokal gesetzte Felder in bestehende vCard einfügen
+        etag = self._etag_of(resp)
         updated_vcard = self._inject_local_fields(resp.text, contact)
-        if self._same_content(resp.text, updated_vcard):
+        if self.same_content(resp.text, updated_vcard):
             return _OUTCOME_UNCHANGED
 
-        # Zurückschreiben
+        # Zurückschreiben -- F16 E6 (#1822): mit If-Match, damit eine
+        # Änderung am Handy zwischen GET und PUT nicht verloren geht.
+        if not etag:
+            logger.warning(
+                "Push %s: Nextcloud liefert kein ETag -- ohne Konfliktschutz "
+                "schreibe ich nicht, übersprungen",
+                contact.name,
+            )
+            return f"{_OUTCOME_SKIPPED} (kein ETag, kein Konfliktschutz)"
+        headers = {"Content-Type": "text/vcard; charset=utf-8", "If-Match": etag}
         resp = httpx.put(
             url,
             auth=self._auth,
-            headers=with_user_agent({"Content-Type": "text/vcard; charset=utf-8"}),
+            headers=with_user_agent(headers),
             content=updated_vcard.encode("utf-8"),
             timeout=15.0,
         )
         if resp.status_code in (200, 201, 204):
             return _OUTCOME_WRITTEN
+        if resp.status_code == 412:
+            logger.warning(
+                "Push %s: vCard inzwischen in Nextcloud geändert (412), "
+                "übersprungen -- der nächste Sync zieht zuerst",
+                contact.name,
+            )
+            return f"{_OUTCOME_SKIPPED} (inzwischen in Nextcloud geändert)"
         logger.warning("PUT updated vCard %s: HTTP %d", href, resp.status_code)
         return f"Fehler: PUT HTTP {resp.status_code}"
 
     @staticmethod
-    def _same_content(before: str, after: str) -> bool:
+    def same_content(before: str, after: str) -> bool:
         """Semantischer vCard-Vergleich (N3): Eigenschaften, Parameter, Werte.
 
         Reihenfolge der Eigenschaften und Zeilenumbrüche spielen keine Rolle
@@ -487,7 +526,7 @@ class CardDAVSyncClient:
 
         - Keine ADR in NC: neue ADR anlegen.
         - Lokaler Freitext gleich dem aus der ersten ADR abgeleiteten
-          (``_adr_to_freetext``, wie beim Pull): ADR unangetastet lassen.
+          (``adr_to_freetext``, wie beim Pull): ADR unangetastet lassen.
         - Sonst nur den Wert der ersten ADR ersetzen; ihre Parameter (TYPE
           usw.) und alle weiteren ADR bleiben erhalten.
 
@@ -498,7 +537,7 @@ class CardDAVSyncClient:
             card.add("adr").value = cls._parse_address_to_vcard(address)
             return
         primary = adr_lines[0]
-        if cls._adr_to_freetext(primary.value) == address.strip():
+        if cls.adr_to_freetext(primary.value) == address.strip():
             return
         primary.value = cls._parse_address_to_vcard(address)
 
@@ -548,7 +587,7 @@ class CardDAVSyncClient:
                     if failed_hrefs is not None:
                         failed_hrefs.append(href)
                     continue
-                data = self._vcard_to_dict(resp.text, user_id)
+                data = self._dict_from_vcard(href, resp.text, user_id)
                 if data is None:
                     # Parsefehler oder ohne FN: nicht übernehmbar -> zählt wie
                     # ein Lesefehler (Listing unvollständig, Reset bricht ab).
@@ -556,15 +595,6 @@ class CardDAVSyncClient:
                     if failed_hrefs is not None:
                         failed_hrefs.append(href)
                 else:
-                    if not data.get("vcard_uid"):
-                        data["vcard_uid"] = (
-                            _FILENAME_UID_PREFIX + self._href_filename(href)
-                        )
-                        logger.info(
-                            "vCard ohne UID (%s): Zuordnung über Dateiname %s",
-                            data.get("name", "?"),
-                            data["vcard_uid"],
-                        )
                     # UID→href Zuordnung merken für Push-Phase
                     if uid_href_map is not None:
                         uid_href_map[data["vcard_uid"]] = href
@@ -575,6 +605,259 @@ class CardDAVSyncClient:
                     failed_hrefs.append(href)
 
         return contacts
+
+    def _dict_from_vcard(
+        self, href: str, text: str, user_id: str
+    ) -> dict[str, Any] | None:
+        """``_vcard_to_dict`` plus Ersatz-UID ``href:<Datei>`` ohne UID."""
+        data = self._vcard_to_dict(text, user_id)
+        if data is not None and not data.get("vcard_uid"):
+            data["vcard_uid"] = _FILENAME_UID_PREFIX + self._href_filename(href)
+            logger.info(
+                "vCard ohne UID (%s): Zuordnung über Dateiname %s",
+                data.get("name", "?"),
+                data["vcard_uid"],
+            )
+        return data
+
+    @staticmethod
+    def _etag_of(resp: Any) -> str | None:
+        """ETag-Header einer Antwort oder None (auch bei Test-Attrappen)."""
+        etag = getattr(resp, "headers", {}).get("ETag")
+        return etag if isinstance(etag, str) and etag else None
+
+    # ── Einzel-vCard (F16 "Kontakte bearbeiten") ──────────────────────
+
+    def fetch_vcard(self, vcard_uid: str) -> FetchedVCard | None:
+        """Lädt die vCard zu ``vcard_uid`` samt ETag (für If-Match).
+
+        ``href:<Datei>``-UIDs werden über den Dateinamen gefunden.
+
+        Returns:
+            ``None``, wenn die vCard in Nextcloud nicht (mehr) existiert.
+
+        Raises:
+            CardDAVSyncError: Netz-/HTTP-Fehler oder kein ETag.
+        """
+        href = self._unique_href(vcard_uid)
+        if not href:
+            return None
+        try:
+            resp = httpx.get(
+                self._href_to_url(href),
+                auth=self._auth,
+                headers=with_user_agent(),
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            raise CardDAVSyncError(f"vCard laden fehlgeschlagen: {exc}") from exc
+        if resp.status_code in (404, 410):
+            return None
+        if resp.status_code != 200:
+            raise CardDAVSyncError(f"vCard laden: HTTP {resp.status_code}")
+        etag = self._etag_of(resp)
+        if not etag:
+            raise CardDAVSyncError("Nextcloud liefert kein ETag für die vCard")
+        if vcard_uid.startswith(_FILENAME_UID_PREFIX):
+            if (found_uid := self.uid_of(resp.text)) is not None:
+                raise CardDAVSyncError(
+                    f"Die Datei trägt inzwischen die UID {found_uid!r} -- bitte "
+                    "erst 'kontakte sync', dann noch einmal"
+                )
+        else:
+            found = self.uid_of(resp.text)
+            if found != vcard_uid:
+                # Nie eine fremde vCard zur Bearbeitung anbieten.
+                raise CardDAVSyncError(
+                    f"vCard unter {self._href_filename(href)} hat UID {found!r}, "
+                    f"erwartet {vcard_uid!r}"
+                )
+        return FetchedVCard(href=href, etag=etag, text=resp.text)
+
+    def _unique_href(self, vcard_uid: str) -> str | None:
+        """href der EINZIGEN vCard mit genau dieser UID (für Bearbeitungen).
+
+        Anders als :meth:`_find_vcard_href` (erster Treffer) wird das ganze
+        Adressbuch gelesen: Tragen zwei vCards dieselbe UID, ist die Person
+        nicht eindeutig -> CardDAVSyncError, keine Bearbeitung (Codex PR
+        #456; der Sync überspringt solche UIDs ebenso). ``href:``-UIDs sind
+        über den Dateinamen eindeutig.
+
+        Raises:
+            CardDAVSyncError: Netz-/HTTP-Fehler oder UID mehrfach vorhanden.
+        """
+        if vcard_uid.startswith(_FILENAME_UID_PREFIX):
+            return self._find_vcard_href(vcard_uid)
+        queried = self._query_uid_hrefs(vcard_uid)
+        if queried is not None:
+            if len(queried) > 1:
+                raise CardDAVSyncError(
+                    f"UID kommt in Nextcloud {len(queried)}-mal vor -- Person nicht eindeutig"
+                )
+            # fetch_vcard prüft danach die geparste UID der geladenen Karte.
+            return queried[0] if queried else None
+        # Server kann addressbook-query nicht: langsamer, aber korrekter Scan.
+        logger.warning("CardDAV addressbook-query nicht verfügbar -- lese das Adressbuch")
+        matches: list[str] = []
+        for href in self._list_vcf_hrefs():
+            try:
+                resp = httpx.get(
+                    self._href_to_url(href),
+                    auth=self._auth,
+                    headers=with_user_agent(),
+                    timeout=10.0,
+                )
+            except httpx.HTTPError as exc:
+                raise CardDAVSyncError(f"vCard-Fetch {href} fehlgeschlagen: {exc}") from exc
+            if resp.status_code in (404, 410):
+                continue
+            if resp.status_code != 200:
+                raise CardDAVSyncError(f"vCard-Fetch {href} lieferte HTTP {resp.status_code}")
+            if self.uid_of(resp.text) == vcard_uid:
+                matches.append(href)
+        if len(matches) > 1:
+            raise CardDAVSyncError(
+                f"UID kommt in Nextcloud {len(matches)}-mal vor -- Person nicht eindeutig"
+            )
+        return matches[0] if matches else None
+
+    def _query_uid_hrefs(self, vcard_uid: str) -> list[str] | None:
+        """hrefs aller vCards mit genau dieser UID per REPORT, sonst None.
+
+        ``None`` = der Server unterstützt die Abfrage nicht (Nicht-207) --
+        der Aufrufer fällt dann auf den Scan zurück. Netzfehler und nicht
+        parsebare Antworten sind CardDAVSyncError (fail-closed).
+        """
+        from xml.sax.saxutils import escape
+
+        try:
+            resp = httpx.request(
+                "REPORT",
+                self._carddav_base,
+                auth=self._auth,
+                headers=with_user_agent(
+                    {"Content-Type": "application/xml; charset=utf-8", "Depth": "1"}
+                ),
+                content=_UID_QUERY_BODY.format(uid=escape(vcard_uid)).encode("utf-8"),
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            raise CardDAVSyncError(f"CardDAV-UID-Abfrage fehlgeschlagen: {exc}") from exc
+        if resp.status_code != 207:
+            return None
+        try:
+            root = safe_fromstring(resp.text)
+        except (ET.ParseError, DefusedXmlException) as exc:
+            raise CardDAVSyncError(f"CardDAV-Antwort nicht sicher parsebar: {exc}") from exc
+        hrefs: list[str] = []
+        for response in root.findall(f"{_DAV}response"):
+            href_el = response.find(f"{_DAV}href")
+            if href_el is not None and href_el.text and href_el.text.endswith(".vcf"):
+                hrefs.append(href_el.text)
+        return hrefs
+
+    def get_vcard(self, href: str) -> FetchedVCard | None:
+        """Lädt die vCard unter ``href`` (für den Abgleich nach unklarem PUT).
+
+        Raises:
+            CardDAVSyncError: Netz-/HTTP-Fehler.
+        """
+        try:
+            resp = httpx.get(
+                self._href_to_url(href),
+                auth=self._auth,
+                headers=with_user_agent(),
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            raise CardDAVSyncError(f"vCard laden fehlgeschlagen: {exc}") from exc
+        if resp.status_code in (404, 410):
+            return None
+        if resp.status_code != 200:
+            raise CardDAVSyncError(f"vCard laden: HTTP {resp.status_code}")
+        return FetchedVCard(href=href, etag=self._etag_of(resp) or "", text=resp.text)
+
+    @staticmethod
+    def uid_of(text: str) -> str | None:
+        """UID-Eigenschaft einer vCard (exakt, geparst) oder None."""
+        import vobject
+
+        try:
+            card = vobject.readOne(text)
+        except Exception:
+            return None
+        return str(card.uid.value) if hasattr(card, "uid") else None
+
+    def put_vcard_if_match(self, href: str, text: str, etag: str) -> int:
+        """Schreibt ``text`` nach ``href`` NUR, wenn das ETag noch passt.
+
+        Returns:
+            HTTP-Status (2xx ok, 412 = inzwischen geändert).
+
+        Raises:
+            CardDAVSyncError: Verbindung kam nicht zustande (nicht gespeichert).
+            CardDAVWriteUncertain: Antwort fehlt -- Ergebnis unklar.
+        """
+        try:
+            resp = httpx.put(
+                self._href_to_url(href),
+                auth=self._auth,
+                headers=with_user_agent(
+                    {"Content-Type": "text/vcard; charset=utf-8", "If-Match": etag}
+                ),
+                content=text.encode("utf-8"),
+                timeout=15.0,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol) as exc:
+            # Verbindung kam nicht zustande -> Anfrage sicher nicht angekommen.
+            raise CardDAVSyncError(f"vCard speichern fehlgeschlagen: {exc}") from exc
+        except httpx.HTTPError as exc:
+            # Anfrage evtl. angekommen, Antwort verloren (Codex PR #456 P2).
+            raise CardDAVWriteUncertain(
+                f"Antwort auf das Speichern fehlt: {exc}"
+            ) from exc
+        return int(resp.status_code)
+
+    def refresh_local(
+        self,
+        contact_store: ContactStore,
+        user_id: str,
+        href: str,
+        text: str,
+        notes: str | None = None,
+    ) -> SyncResult:
+        """Lokalen Kontakt aus genau dieser vCard nachziehen (#1822 E4).
+
+        Gleiche Zuordnungsregeln wie der Pull (:meth:`_apply_pulled`), kein
+        eigener Zuordnungscode. ``notes`` (nur nach einer Notiz-Änderung)
+        setzt die lokalen Notizen auf genau den bestätigten Text -- nicht auf
+        das, was der Parser aus NOTE herausliest: Ein Text wie "Rolle: X"
+        würde sonst als alter Rollen-Marker gedeutet (Codex PR #456). Rolle
+        und Anrede nie aus NC: beide sind lokal führend, und ohne
+        X-ELDERBERRY-FORMALITY liefert der Parser "förmlich".
+        """
+        result = SyncResult()
+        data = self._dict_from_vcard(href, text, user_id)
+        if data is None:
+            result.errors.append("Gespeicherte vCard nicht lesbar")
+            return result
+        if notes is not None:
+            # Anrede und Rolle sind lokal führend: Eine zwischenzeitlich
+            # bestätigte Rolle darf der (ältere) Marker in der NOTE nicht
+            # zurückdrehen (Codex PR #456). Der nächste Sync schreibt den
+            # aktuellen Marker nach NC.
+            data.pop("formality", None)
+            data.pop("role", None)
+            data["notes"] = notes
+        self._apply_pulled(
+            contact_store,
+            user_id,
+            [data],
+            False,
+            result,
+            take_eb_fields=notes is not None,
+        )
+        return result
 
     @staticmethod
     def _href_filename(href: str) -> str:
@@ -999,7 +1282,7 @@ class CardDAVSyncClient:
 
         region = ""
         if len(parts) >= 4:
-            # Pull-Freitext "Straße, PLZ Ort, Region, Land" (_adr_to_freetext)
+            # Pull-Freitext "Straße, PLZ Ort, Region, Land" (adr_to_freetext)
             region = parts[2].strip()
             country = parts[3].strip()
         elif len(parts) == 3:
@@ -1014,7 +1297,7 @@ class CardDAVSyncClient:
         )
 
     @staticmethod
-    def _adr_to_freetext(adr: Any) -> str:
+    def adr_to_freetext(adr: Any) -> str:
         """Formt einen ADR-Wert in den lokalen Freitext um (Pull-Format).
 
         Format: "Straße, PLZ Ort, Region, Land" ohne leere Teile. Dieselbe
@@ -1096,7 +1379,7 @@ class CardDAVSyncClient:
         # Address (erste ADR → Freitext)
         address = ""
         if hasattr(card, "adr"):
-            address = CardDAVSyncClient._adr_to_freetext(card.adr.value)
+            address = CardDAVSyncClient.adr_to_freetext(card.adr.value)
 
         # Organization
         organization = ""
@@ -1305,7 +1588,9 @@ class CardDAVSyncClient:
                 raise CardDAVSyncError(
                     f"vCard-Fetch {href} lieferte HTTP {resp.status_code}"
                 )
-            if f"UID:{vcard_uid}" in resp.text:
+            # Exakter Vergleich der geparsten UID -- ein Teilstring-Test fand
+            # für "abc" auch "abc-long" (Codex PR #456 P1).
+            if self.uid_of(resp.text) == vcard_uid:
                 return href
 
         return None

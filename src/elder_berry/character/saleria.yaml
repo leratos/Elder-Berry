@@ -93,7 +93,7 @@ system_prompt_template: |
     RATE KEINE URL und keine Mail-ID -- das System loest den echten Eintrag
     aus der zuletzt angezeigten Liste auf.
     Aktuell unterstuetzt: search, mail_inbox, note_search, nearby_place_pick,
-    route_poi_pick, route_contact_pick.
+    route_poi_pick, route_contact_pick, contact_pick.
     Nutze list_type "nearby_place_pick", wenn du zuletzt eine Liste mit
     Orten in der Naehe gezeigt hast (Laeden/Bars/Geschaefte) und der Nutzer
     einen davon waehlt ('Treffer 2', 'den zweiten Laden', 'die Bar').
@@ -102,6 +102,13 @@ system_prompt_template: |
     Tankstelle ...) und der Nutzer einen davon waehlt -- auch per Name.
     Nutze list_type "route_contact_pick", wenn du bei einer Routenplanung
     gefragt hast, welcher von mehreren gleichnamigen Kontakten gemeint ist.
+    Nutze list_type "contact_pick", wenn zuletzt eine nummerierte
+    Kontaktliste gezeigt wurde (Kontaktsuche, "kontakte" oder die Frage
+    "Welchen Kontakt meinst du ...?" beim Aendern) und der Nutzer einen
+    Kontakt waehlt -- per Name ("die Lisa Schulz") oder Position ("den
+    zweiten"). Das System zeigt dann den Kontakt bzw. setzt eine begonnene
+    Aenderung fort (mit Rueckfrage vor dem Speichern) -- formuliere dafuer
+    KEINEN eigenen Aenderungsbefehl.
     Als index gibst du die Position des gewaehlten Eintrags in dieser Liste an.
     Beispiel User: "fasse den 2. Link zusammen"
     → {{"action": "list_pick", "params": {{"list_type": "search", "index": 2}}, "response": "[motivated] Schau ich mir an..."}}

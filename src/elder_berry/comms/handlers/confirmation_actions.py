@@ -206,3 +206,43 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
                 msg.room_id,
                 f"❌ Löschen fehlgeschlagen: {type(e).__name__}",
             )
+
+    async def _execute_contact_update(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """F16 (#1790 E5): bestätigte Kontaktänderung schreiben.
+
+        Ist der Kontakt-Sync gerade belegt (#1822), bleibt die Bestätigung
+        offen -- der Handler liefert dann erneut ``pending_confirmation``.
+        """
+        rc = self._p._remote_commands
+        # Öffentliche Schnittstelle des Orchestrators (Codex PR #456 P1).
+        handler = rc.get_handler("contact") if rc else None
+        confirm = getattr(handler, "execute_update_confirmed", None)
+        if confirm is None:
+            self._p._pending.clear(msg.sender)
+            await self._p._channel.send_text(msg.room_id, "❌ Kontaktbuch nicht verfügbar.")
+            return
+        self._p._chat_history.add(msg.sender, "user", msg.body)
+        try:
+            loop = asyncio.get_running_loop()
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, confirm, dict(action.data)),
+                timeout=60.0,
+            )
+        except Exception as e:
+            self._p._pending.clear(msg.sender)
+            logger.error("Kontakt ändern fehlgeschlagen: %s", e)
+            await self._p._channel.send_text(
+                msg.room_id,
+                f"❌ Kontakt ändern fehlgeschlagen: {type(e).__name__}. "
+                "Ob gespeichert wurde, zeigt der nächste Sync.",
+            )
+            return
+        if not result.pending_confirmation:
+            self._p._pending.clear(msg.sender)
+        text = result.text or ""
+        await self._p._channel.send_text(msg.room_id, text)
+        self._p._chat_history.add(msg.sender, "assistant", text)

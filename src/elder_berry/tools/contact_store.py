@@ -134,7 +134,9 @@ class Contact:
 
     def format_short(self) -> str:
         """Einzeilige Darstellung."""
-        parts = [f"#{self.id} {self.name}"]
+        # F16 E3a: kein "#id" in der Anzeige -- "#N" ist laut #1355 E4 die
+        # Mail-Referenz. Kontakte werden über nummerierte Listen gewählt.
+        parts = [self.name]
         if self.role:
             parts.append(f"– {self.role}")
         parts.append(f"({self.formality})")
@@ -145,7 +147,7 @@ class Contact:
 
     def format_detail(self) -> str:
         """Mehrzeilige Detail-Darstellung."""
-        lines = [f"📇 #{self.id} {self.name}"]
+        lines = [f"📇 {self.name}"]
         if self.nickname:
             lines.append(f"  Spitzname: {self.nickname}")
         if self.role:

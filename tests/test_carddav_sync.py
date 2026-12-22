@@ -967,7 +967,7 @@ class TestParseAddressToVcard:
     def test_freetext_roundtrip_with_region(self):
         original = "Alte Str. 1, 04109 Leipzig, Sachsen, Deutschland"
         adr = CardDAVSyncClient._parse_address_to_vcard(original)
-        assert CardDAVSyncClient._adr_to_freetext(adr) == original
+        assert CardDAVSyncClient.adr_to_freetext(adr) == original
 
     def test_street_city_without_plz(self):
         adr = CardDAVSyncClient._parse_address_to_vcard("Main Street 5, New York")
@@ -1256,8 +1256,10 @@ class _FakeNC:
         if fail is not None:
             return MagicMock(status_code=fail, text="")
         if href in self.cards:
-            return MagicMock(status_code=200, text=self.cards[href])
-        return MagicMock(status_code=404, text="")
+            # ETag = Inhalts-Hash: ändert sich mit jedem PUT (wie Nextcloud).
+            etag = f'"{abs(hash(self.cards[href]))}"'
+            return MagicMock(status_code=200, text=self.cards[href], headers={"ETag": etag})
+        return MagicMock(status_code=404, text="", headers={})
 
     def put(self, url, content=b"", headers=None, **kw):
         href = url[len(_HOST):]
@@ -1573,13 +1575,13 @@ class TestNoEmptyPut:
     def test_same_content_detects_region_change(self):
         a = _vc("u", "X", "ADR;TYPE=HOME:;;Weg 1;Leipzig;Sachsen;04109;DE")
         b = _vc("u", "X", "ADR;TYPE=HOME:;;Weg 1;Leipzig;;04109;DE")
-        assert CardDAVSyncClient._same_content(a, a) is True
-        assert CardDAVSyncClient._same_content(a, b) is False
+        assert CardDAVSyncClient.same_content(a, a) is True
+        assert CardDAVSyncClient.same_content(a, b) is False
 
     def test_same_content_ignores_property_order(self):
         a = _vc("u", "X", "TEL:1", "EMAIL:a@b.de")
         b = _vc("u", "X", "EMAIL:a@b.de", "TEL:1")
-        assert CardDAVSyncClient._same_content(a, b) is True
+        assert CardDAVSyncClient.same_content(a, b) is True
 
 
 class TestSyncLock:
@@ -1657,7 +1659,7 @@ class TestStoppFourErrorPaths:
         assert result.errors == ["PUT Max: Fehler: PUT HTTP 500"]  # Copilot #455
 
     def test_same_content_unparsable_counts_as_changed(self):
-        assert CardDAVSyncClient._same_content("kaputt", _vc("u", "X")) is False
+        assert CardDAVSyncClient.same_content("kaputt", _vc("u", "X")) is False
 
 
 class TestCopilotReview455:
@@ -1739,3 +1741,50 @@ def test_reset_aborts_on_duplicate_uid_before_deleting(client, cstore):
     with pytest.raises(CardDAVSyncError, match="mehrfach"):
         _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
     assert len(cstore.list_all(USER_ID, 10)) == 2
+
+
+class TestSyncIfMatch:
+    """F16 E6 (#1822): Sync-Update-PUT mit If-Match, 412 -> übersprungen."""
+
+    def _run_push(self, client, cstore, put_status):
+        c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
+        get = MagicMock(
+            return_value=MagicMock(
+                status_code=200, text=_vc("uuid-m", "Max"), headers={"ETag": '"e7"'}
+            )
+        )
+        put = MagicMock(return_value=MagicMock(status_code=put_status))
+        with (
+            patch("elder_berry.tools.carddav_sync.httpx.get", get),
+            patch("elder_berry.tools.carddav_sync.httpx.put", put),
+        ):
+            result = client.push_contacts(
+                [c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore
+            )
+        return result, put
+
+    def test_put_sends_if_match_from_get(self, client, cstore):
+        result, put = self._run_push(client, cstore, 204)
+        assert put.call_args.kwargs["headers"]["If-Match"] == '"e7"'
+        assert result.pushed == 1
+
+    def test_412_is_skipped_not_error(self, client, cstore, caplog):
+        with caplog.at_level("WARNING"):
+            result, _ = self._run_push(client, cstore, 412)
+        assert (result.pushed, result.skipped, result.errors) == (0, 1, [])
+        assert "inzwischen in Nextcloud geändert" in caplog.text
+
+    def test_no_etag_means_no_unprotected_write(self, client, cstore):
+        """Copilot PR #456: ohne ETag kein PUT ohne Konfliktschutz."""
+        c = cstore.add(USER_ID, "Max", vcard_uid="uuid-m", role="Freund")
+        get = MagicMock(return_value=MagicMock(status_code=200, text=_vc("uuid-m", "Max"), headers={}))
+        put = MagicMock(return_value=MagicMock(status_code=204))
+        with (
+            patch("elder_berry.tools.carddav_sync.httpx.get", get),
+            patch("elder_berry.tools.carddav_sync.httpx.put", put),
+        ):
+            result = client.push_contacts(
+                [c], uid_href_map={"uuid-m": f"{_BASE}m.vcf"}, contact_store=cstore
+            )
+        put.assert_not_called()
+        assert result.skipped == 1

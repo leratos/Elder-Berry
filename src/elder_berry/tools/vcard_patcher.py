@@ -1,0 +1,272 @@
+"""VCardPatcher -- ändert genau EINE Eigenschaft einer vCard (F16 E4, #1790).
+
+Grundsätze (Spezifikation #1790 E4, Nachtrag #1822):
+- Nur die Ziel-Eigenschaft wird angefasst. UID, PHOTO, X-*, weitere ADR/TEL/
+  EMAIL und ihre TYPE-Parameter bleiben erhalten.
+- Mehrdeutig (mehrere ADR/TEL/EMAIL ohne bzw. mit gleichem Typ) oder
+  unsicheres Parsing (Adresse ohne PLZ, Datum nicht erkennbar): KEINE
+  Vermutung, sondern :class:`VCardPatchQuestion` mit Rückfrage-Text.
+- NOTE nur, wenn das Feld "Notiz" ausdrücklich gewählt wurde. Der eigene
+  Rollen-Marker ``[Rolle: …]`` bleibt; der Rest wird durch den neuen Text
+  ersetzt. Vorher/Nachher zeigt die komplette NOTE (#1822).
+
+Die Klasse arbeitet rein auf Text (vobject), ohne Netz -- dadurch testbar und
+für Bestätigungsfrage und PUT identisch.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from elder_berry.tools.contact_change import ContactChange
+from elder_berry.tools.patch_plan import PatchPlan
+
+_PLZ_ADDRESS = re.compile(
+    r"^(?P<street>.+?)[,\s]+(?:in\s+)?(?P<code>\d{4,5})\s+(?P<city>.+)$",
+    re.IGNORECASE,
+)
+_PHONE = re.compile(r"^\+?[\d\s/().-]{4,}$")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DATE_DE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})?$")
+_DATE_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
+_OLD_ROLE_LINE = re.compile(r"^Rolle: ([^\n]+)")
+
+_KIND_TYPES: dict[str, frozenset[str]] = {
+    "cell": frozenset({"CELL", "MOBILE"}),
+    "home": frozenset({"HOME"}),
+    "work": frozenset({"WORK"}),
+}
+_NON_VOICE = frozenset({"FAX", "PAGER", "MODEM"})
+_KIND_LABEL = {"cell": "Handy", "home": "privat", "work": "Arbeit"}
+_NONE = "(keine)"
+
+
+class VCardPatchQuestion(Exception):
+    """Änderung nicht eindeutig -> Rückfrage an Lera statt Vermutung."""
+
+
+class VCardPatcher:
+    """Plant und erzeugt die Änderung genau einer vCard-Eigenschaft."""
+
+    @classmethod
+    def plan(cls, vcard_text: str, change: ContactChange, role: str = "") -> PatchPlan:
+        """Wendet ``change`` auf ``vcard_text`` an.
+
+        Args:
+            role: Lokale Rolle des Kontakts (für den NOTE-Rollen-Marker).
+
+        Raises:
+            VCardPatchQuestion: Mehrdeutig oder Wert nicht sicher erkannt.
+        """
+        import vobject
+
+        card = vobject.readOne(vcard_text)
+        before, after = cls._apply(card, change, role)
+        return PatchPlan(
+            label=change.label,
+            before=before,
+            after=after,
+            new_vcard=str(card.serialize()),
+        )
+
+    # ── Werte normalisieren (auch für den rein lokalen Pfad) ───────────
+
+    @staticmethod
+    def normalize_address(value: str) -> tuple[str, str, str]:
+        """``(Straße, PLZ, Ort)`` aus Freitext; unsicher -> Rückfrage."""
+        text = value.strip().strip("'\"„“”").strip()
+        m = _PLZ_ADDRESS.match(text)
+        if not m:
+            raise VCardPatchQuestion(
+                "Bei der Adresse bin ich mir nicht sicher. Bitte so: "
+                "Straße Nr, PLZ Ort (z.B. Böhlener Straße 7, 04571 Rötha)."
+            )
+        if "," in m.group("city"):
+            raise VCardPatchQuestion(
+                "Bitte nur Straße Nr, PLZ Ort angeben (ohne Bundesland/Land), "
+                "z.B. Böhlener Straße 7, 04571 Rötha."
+            )
+        street = m.group("street").strip().rstrip(",")
+        return street, m.group("code"), m.group("city").strip()
+
+    @staticmethod
+    def normalize_phone(value: str) -> str:
+        text = value.strip()
+        if not _PHONE.match(text) or not any(ch.isdigit() for ch in text):
+            raise VCardPatchQuestion(
+                f"'{text}' sieht nicht wie eine Telefonnummer aus."
+            )
+        return text
+
+    @staticmethod
+    def normalize_email(value: str) -> str:
+        text = value.strip()
+        if not _EMAIL.match(text):
+            raise VCardPatchQuestion(f"'{text}' sieht nicht wie eine E-Mail aus.")
+        return text
+
+    @staticmethod
+    def normalize_birthday(value: str) -> str:
+        """``YYYY-MM-DD`` bzw. ``--MM-DD`` (ohne Jahr), wie der Pull es liest."""
+        from datetime import date
+
+        text = value.strip().rstrip(".")
+        parts: tuple[int | None, int, int] | None = None
+        if m := _DATE_ISO.match(text):
+            parts = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        # "14.03" (ohne Jahr) wird zu "14.03." ergänzt, damit _DATE_DE greift.
+        elif m := _DATE_DE.match(text + ("." if text.count(".") == 1 else "")):
+            year = int(m.group(3)) if m.group(3) else None
+            parts = (year, int(m.group(2)), int(m.group(1)))
+        if parts is not None:
+            year_, month, day = parts
+            try:
+                # Echtes Kalenderdatum prüfen (Codex PR #456): ohne Jahr gegen
+                # ein Schaltjahr, damit der 29.02. erlaubt bleibt.
+                date(year_ if year_ is not None else 2000, month, day)
+            except ValueError:
+                pass
+            else:
+                if year_ is None:
+                    return f"--{month:02d}-{day:02d}"
+                return f"{year_:04d}-{month:02d}-{day:02d}"
+        raise VCardPatchQuestion(
+            f"Das Datum '{value.strip()}' erkenne ich nicht. Bitte z.B. 14.03.1990."
+        )
+
+    @staticmethod
+    def note_with_marker(existing: str, value: str, role: str) -> str:
+        """Neue NOTE: Rollen-Marker (lokale Rolle, sonst vorhandener) + Text."""
+        marker = f"[Rolle: {role}]" if role else ""
+        if not marker and (m := _ROLE_MARKER.match(existing)):
+            marker = m.group(0)
+        if not marker and (old := _OLD_ROLE_LINE.match(existing)):
+            # Altes Format "Rolle: X" (vom Pull ebenfalls erkannt) übernehmen.
+            marker = f"[Rolle: {old.group(1).strip()}]"
+        return "\n".join(p for p in (marker, value.strip()) if p)
+
+    # ── intern ─────────────────────────────────────────────────────────
+
+    @classmethod
+    def _apply(cls, card: Any, change: ContactChange, role: str) -> tuple[str, str]:
+        if change.field == "address":
+            return cls._apply_address(card, change)
+        if change.field == "phone":
+            return cls._apply_multi(
+                card, "tel", change, cls.normalize_phone(change.value), "Nummern"
+            )
+        if change.field == "email":
+            return cls._apply_multi(
+                card, "email", change, cls.normalize_email(change.value), "E-Mails"
+            )
+        if change.field == "birthday":
+            new = cls.normalize_birthday(change.value)
+            return cls._apply_single(card, "bday", new)
+        if change.field != "note":
+            # Rolle/Anrede sind lokal geführt (ContactUpdateFlow), nie per Patch.
+            raise ValueError(f"Feld {change.field!r} wird nicht in der vCard gepatcht")
+        if len(card.contents.get("note", [])) > 1:
+            raise VCardPatchQuestion(
+                "Dieser Kontakt hat mehrere Notizen in Nextcloud. Welche gemeint "
+                "ist, kann ich nicht erkennen -- bitte in Nextcloud zusammenführen."
+            )
+        existing = str(card.note.value) if hasattr(card, "note") else ""
+        new = cls.note_with_marker(existing, change.value, role)
+        return cls._apply_single(card, "note", new)
+
+    @staticmethod
+    def _types(line: Any) -> set[str]:
+        return {str(t).upper() for t in line.params.get("TYPE", [])}
+
+    @classmethod
+    def _matching(cls, lines: list[Any], kind: str) -> list[Any]:
+        wanted = _KIND_TYPES[kind]
+        mobile = _KIND_TYPES["cell"]
+        return [
+            line
+            for line in lines
+            if cls._types(line) & wanted
+            # TYPE=CELL,HOME ist ein privates Handy, kein Festnetz (Copilot #456).
+            and (kind == "cell" or not cls._types(line) & mobile)
+        ]
+
+    @classmethod
+    def _describe(cls, lines: list[Any], what: str) -> str:
+        kinds = []
+        for line in lines:
+            labels = [k for k, t in _KIND_TYPES.items() if cls._types(line) & t]
+            kinds.append(_KIND_LABEL[labels[0]] if labels else "ohne Typ")
+        return f"{len(lines)} {what} ({', '.join(kinds)})"
+
+    @classmethod
+    def _apply_address(cls, card: Any, change: ContactChange) -> tuple[str, str]:
+        import vobject
+
+        from elder_berry.tools.carddav_sync import CardDAVSyncClient
+
+        street, code, city = cls.normalize_address(change.value)
+        new_value = vobject.vcard.Address(street=street, code=code, city=city)
+        after = CardDAVSyncClient.adr_to_freetext(new_value)
+        lines = card.contents.get("adr", [])
+        targets = cls._matching(lines, change.kind) if change.kind else lines
+        if len(targets) > 1:
+            raise VCardPatchQuestion(
+                f"Es gibt {cls._describe(lines, 'Adressen')}. Welche? z.B. "
+                "'ändere die Privatadresse von …' oder '… Arbeitsadresse …'."
+            )
+        if targets:
+            before = CardDAVSyncClient.adr_to_freetext(targets[0].value) or _NONE
+            targets[0].value = new_value
+            return before, after
+        line = card.add("adr")
+        line.value = new_value
+        if change.kind:
+            line.type_param = change.kind.upper()
+        return _NONE, after
+
+    @classmethod
+    def _apply_multi(
+        cls, card: Any, prop: str, change: ContactChange, value: str, what: str
+    ) -> tuple[str, str]:
+        all_lines = card.contents.get(prop, [])
+        # Fax/Pager/Modem sind keine Sprechnummern: nie als Ziel wählen, sonst
+        # ginge die Faxnummer verloren (Codex PR #456).
+        lines = [
+            line for line in all_lines if not cls._types(line) & _NON_VOICE
+        ] if prop == "tel" else all_lines
+        if change.add:
+            lines = list(lines)  # Stand VOR dem Hinzufügen
+            line = card.add(prop)
+            line.value = value
+            if change.kind:
+                line.type_param = change.kind.upper()
+            current = ", ".join(str(x.value) for x in lines) or _NONE
+            return current, f"{current} + {value}" if current != _NONE else value
+        targets = cls._matching(lines, change.kind) if change.kind else lines
+        if len(targets) > 1:
+            raise VCardPatchQuestion(
+                f"Es gibt {cls._describe(targets, what)}. Welche soll ich ändern? "
+                "Bitte mit Typ, z.B. 'neue Handynummer für …' oder "
+                "'neue Festnetznummer für …'."
+            )
+        if targets:
+            before = str(targets[0].value)
+            targets[0].value = value
+            return before, value
+        line = card.add(prop)
+        line.value = value
+        if change.kind:
+            line.type_param = change.kind.upper()
+        return _NONE, value
+
+    @staticmethod
+    def _apply_single(card: Any, prop: str, value: str) -> tuple[str, str]:
+        if hasattr(card, prop):
+            line = getattr(card, prop)
+            before = str(line.value)
+            line.value = value
+            return before or _NONE, value
+        card.add(prop).value = value
+        return _NONE, value

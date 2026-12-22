@@ -2,8 +2,8 @@
 
 Commands:
 - kontakt: Name, Rolle, Email, Anrede       → Kontakt NUR neu anlegen (#1788)
-- kontakt ändern #ID: Feld=Wert             → Kontakt bearbeiten
-- kontakt #ID Feld: Wert                    → Kontakt bearbeiten (LLM-Variante)
+- ändere Lisas Adresse auf <Wert>            → Kontakt ändern (F16, mit Rückfrage)
+- kontakt <Name>: feld=wert                  → Kontakt ändern (F16, mit Rückfrage)
 - wer ist <Name>?                           → Kontakt abrufen
 - kontakte                                   → Alle Kontakte auflisten
 - kontakte suche <Begriff>                   → Volltextsuche
@@ -21,13 +21,21 @@ import json
 import logging
 import re
 from datetime import date
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from elder_berry.comms.commands.base import (
     CommandHandler,
     CommandPlugin,
     CommandResult,
     HandlerContext,
+)
+from elder_berry.comms.commands.contact_update_flow import ContactUpdateFlow
+from elder_berry.tools.contact_change import FORMALITY_FOERMLICH, FORMALITY_LOCKER
+from elder_berry.comms.commands.contact_update_parser import (
+    CONTACT_UPDATE_NATURAL_PATTERNS,
+    CONTACT_UPDATE_PATTERN,
+    ContactUpdateParser,
 )
 
 if TYPE_CHECKING:
@@ -42,7 +50,13 @@ CONTACT_SYNC_PATTERN = re.compile(
 )
 
 CONTACT_ADD_PATTERN = re.compile(
-    r"^(?:neuer?\s+)?kontakt[:\s]+(?!ändern\b|bearbeiten\b|update\b|löschen\b|lösche\b|suche?\b|sync\b)(.+)$",
+    r"^(?:neuer?\s+)?kontakt[:\s]+"
+    r"(?!ändern\b|aendern\b|bearbeiten\b|update\b|aktualisieren\b|löschen\b"
+    r"|lösche\b|suche?\b|sync\b)"
+    # F16 E1: "kontakt #20 …" und "kontakt <Name>: feld=wert" sind Änderungen
+    # (contact_update), kein Anlegen -- sonst Doppel-Kandidat im Router.
+    r"(?!#)(?![^,:=\n]+:\s*\+?[\wäöüÄÖÜß-]+(?::\w+)?\s*[=:])"
+    r"(.+)$",
     re.IGNORECASE,
 )
 
@@ -53,13 +67,6 @@ CONTACT_ADD_NATURAL_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-CONTACT_UPDATE_PATTERN = re.compile(
-    r"kontakt\s+(?:(?:ändern|bearbeiten|update)\s+)?(?:"
-    r"#?(\d+)[:\s]+"  # Branch 1: numerische ID (#118 oder 118)
-    r"|#([\w]+)\s*:\s*"  # Branch 2: #Name gefolgt von : (#lisa:)
-    r")(.+)",
-    re.IGNORECASE,
-)
 
 CONTACT_WHO_PATTERN = re.compile(
     r"^wer\s+ist\s+(.+?)\??\s*$",
@@ -71,7 +78,10 @@ CONTACT_LOOKUP_PATTERN = re.compile(
     # #1644 T-E6: "zeig (mir) (meine) termine ..." ist die Terminliste
     r"|(?:zeig|info|details)\s+(?:mir\s+)?(?!(?:(?:meine|die|alle)\s+)?termine?\b)"
     r"(?:zu\s+|von\s+)?(?:kontakt\s+)?(.+?)"
-    r"|kontakt\s+(?:info\s+)?(?:#(\d+)|(\S+.+?)))\??\s*$",
+    # F16 E1 (#1781 P2): Änderungsverben und "feld=wert"/"feld: wert" gehören
+    # zu contact_update -- früher schluckte dieser Zweig "kontakt ändern …".
+    r"|kontakt\s+(?!(?:ändern|aendern|bearbeiten|update|aktualisieren)\b)"
+    r"(?![^\n]*[=:])(?:info\s+)?(?:#(\d+)|(\S+.+?)))\??\s*$",
     re.IGNORECASE,
 )
 
@@ -108,17 +118,8 @@ CONTACT_GROUP_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-_FORMALITY_FOERMLICH = {"förmlich", "formell", "sie", "höflich", "distanziert"}
-_FORMALITY_LOCKER = {
-    "locker",
-    "informell",
-    "du",
-    "persönlich",
-    "freundschaftlich",
-    "casual",
-    "vertraut",
-    "familiär",
-}
+_FORMALITY_FOERMLICH = FORMALITY_FOERMLICH
+_FORMALITY_LOCKER = FORMALITY_LOCKER
 
 
 _FIELD_ALIASES: dict[str, str] = {
@@ -176,9 +177,12 @@ _FIELD_ALIASES: dict[str, str] = {
     "vcard_uid": "vcard_uid",
 }
 
-_ALLOWED_FIELDS_DISPLAY = (
-    "name, email, telefon, rolle, anrede, notizen, geburtstag, "
-    "adresse, firma, titel, gruppe, spitzname, jahrestag, website"
+
+_UPDATE_DESCRIPTION = (
+    "ändere <Name>s <Feld> auf <Wert> – Kontakt ändern, mit Rückfrage "
+    + "(Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, "
+    + "Notiz, Rolle, Anrede; z.B. ändere Lisas Adresse auf Musterstr. 1, "
+    + "04109 Leipzig)"
 )
 
 
@@ -203,7 +207,11 @@ class ContactCommandHandler(CommandHandler):
     def patterns(self) -> list[tuple[re.Pattern[str], str, bool, bool]]:
         return [
             (CONTACT_SYNC_PATTERN, "contact_sync", False, False),
-            (CONTACT_UPDATE_PATTERN, "contact_update", False, True),
+            (CONTACT_UPDATE_PATTERN, "contact_update", False, False),
+            *(
+                (pattern, "contact_update", False, False)
+                for pattern in CONTACT_UPDATE_NATURAL_PATTERNS
+            ),
             (CONTACT_DELETE_PATTERN, "contact_delete", False, False),
             (CONTACT_FIELD_QUERY_PATTERN, "contact_field_query", False, False),
             (CONTACT_GROUP_PATTERN, "contact_group", False, False),
@@ -256,7 +264,9 @@ class ContactCommandHandler(CommandHandler):
     def command_descriptions(self) -> list[str]:
         return [
             "kontakt: Name, Rolle, Email, Anrede – Kontakt anlegen",
-            "kontakt ändern #<ID>: feld=wert – Kontakt bearbeiten (z.B. kontakt ändern #118: adresse=Musterstr. 1)",
+            _UPDATE_DESCRIPTION,
+            "neue Handynummer für <Name>: <Nummer> – Nummer ersetzen (mit Rückfrage)",
+            "kontakt <Name>: feld=wert – Kontakt ändern (mit Rückfrage)",
             "wer ist <Name>? – Kontakt abrufen",
             "wann hat <Name> geburtstag? – Geburtstag abfragen",
             "was ist die adresse von <Name>? – Adresse abfragen",
@@ -347,12 +357,15 @@ class ContactCommandHandler(CommandHandler):
         name = fields.pop("name")
         contact = self._store.add_new(self._default_user_id, name=name, **fields)
         if contact is None:
-            # Hinweis ohne Änderungs-Befehlsform: "kontakt ändern …" landet
-            # heute im Router bei contact_lookup (#1781 P2, Fix in F16 #1790).
+            # Seit F16 (#1790 E1) routet die Änderungsform korrekt.
             return CommandResult(
                 command=command,
                 success=False,
-                text=f"📇 {name.strip()} gibt es schon, ich habe nichts geändert.",
+                text=(
+                    f"📇 {name.strip()} gibt es schon, ich habe nichts geändert. "
+                    f"Ändern geht z.B. mit: ändere die Adresse von {name.strip()} "
+                    "auf …"
+                ),
                 kind="needs_input",
             )
         return CommandResult(
@@ -362,94 +375,105 @@ class ContactCommandHandler(CommandHandler):
         )
 
     def _cmd_update(self, raw_text: str) -> CommandResult:
+        """Kontakt ändern (F16): nie direkt schreiben, immer Vorher/Nachher.
+
+        Formale (E1) und natürliche (E2) Formen; Ziel per ID oder Name
+        (Genitiv-Varianten). Mehrere Treffer -> nummerierte Liste, deren Pick
+        den Vorgang fortsetzt (E3b). Ergebnis ist eine PendingConfirmation
+        (E5) -- geschrieben wird erst nach "ja" (execute_update_confirmed).
+        """
         assert self._store is not None  # caller filtered
-        match = CONTACT_UPDATE_PATTERN.search(raw_text.strip())
-        if not match:
+        parsed = ContactUpdateParser.parse_formal(
+            raw_text
+        ) or ContactUpdateParser.parse_natural(raw_text)
+        if parsed is None:
+            # Regex traf, die inhaltliche Prüfung nicht (z.B. "Neue Mail von
+            # Chef ist da"): Gesprächssatz -> ans LLM durchreichen statt mit
+            # einem Format-Hinweis zu verschlucken (Codex PR #456).
             return CommandResult(
-                command="contact_update",
-                success=False,
-                text="Format: kontakt ändern #ID: feld=wert",
+                command="contact_update", success=False, text=None, fallthrough=True
             )
-        id_str = match.group(1)  # Branch 1: numerische ID
-        name_str = match.group(2)  # Branch 2: Name nach #
-        fields_raw = match.group(3).strip()
+        if parsed.problem or parsed.change is None:
+            return self._update_needs_input(parsed.problem or "Was soll ich ändern?")
+        change = parsed.change
+        if parsed.contact_id is not None:
+            contact = self._store.get_by_id(parsed.contact_id)
+            if contact is None:
+                return self._update_needs_input("Diesen Kontakt finde ich nicht.")
+            return self._update_flow().propose(contact, change)
 
-        # Kontakt auflösen: per ID oder per Name
-        if id_str:
-            contact = self._store.get_by_id(int(id_str))
-        else:
-            contact = self._find_contact_for_query(name_str)
-        if not contact:
-            label = f"#{id_str}" if id_str else f"'{name_str}'"
-            return CommandResult(
-                command="contact_update",
-                success=False,
-                text=f"Kontakt {label} nicht gefunden.",
+        user_id = self._default_user_id
+        hits: dict[int, Contact] = {}
+        for name in parsed.names:
+            found = self._store.find_by_name(user_id, name)
+            if found is not None:
+                hits[found.id] = found
+        fulltext = False
+        if not hits:
+            # Volltext trifft auch Rollen/Notizen ("Schwester von Lisa") --
+            # solche Treffer nie direkt nehmen, immer zur Auswahl (Copilot #456).
+            fulltext = True
+            for found in self._store.search(user_id, parsed.names[0], limit=5):
+                hits[found.id] = found
+        if not hits:
+            return self._update_needs_input(
+                f"Keinen Kontakt '{parsed.names[0]}' gefunden."
             )
+        if len(hits) == 1 and not fulltext:
+            return self._update_flow().propose(next(iter(hits.values())), change)
+        return self._contact_list_result(
+            "contact_update",
+            list(hits.values()),
+            f"📇 Welchen Kontakt meinst du ({change.label})?",
+            command_for=lambda c: (
+                f"kontakt #{c.id} {change.as_command_key()}={change.value}"
+            ),
+        )
 
-        updates: dict[str, str] = {}
-        warnings: list[str] = []
-        parsed = self._parse_field_assignments(fields_raw)
-        for raw_key, val in parsed:
-            resolved = self._resolve_field_key(raw_key.strip())
-            if resolved:
-                updates[resolved] = val.strip()
-            else:
-                warnings.append(
-                    f"⚠️ Unbekanntes Feld '{raw_key.strip()}' ignoriert. "
-                    f"Erlaubt: {_ALLOWED_FIELDS_DISPLAY}"
-                )
-        if not updates and not warnings:
-            return CommandResult(
-                command="contact_update",
-                success=False,
-                text=None,
-                fallthrough=True,
-            )
-        contact_id = contact.id
-        contact = self._store.update(contact_id, **updates)
-        if not contact:
-            return CommandResult(
-                command="contact_update",
-                success=False,
-                text=f"Kontakt #{contact_id} nicht gefunden.",
-            )
-        text = f"📇 Aktualisiert: {contact.format_short()}"
-        if warnings:
-            text += "\n" + "\n".join(warnings)
+    def execute_update_confirmed(self, data: dict[str, Any]) -> CommandResult:
+        """Nach "ja": bestätigte Änderung schreiben (confirmation_handlers)."""
+        assert self._store is not None
+        return self._update_flow().confirm(data)
+
+    def _update_flow(self) -> ContactUpdateFlow:
+        assert self._store is not None
+        return ContactUpdateFlow(self._store, self._default_user_id, self._carddav_sync)
+
+    @staticmethod
+    def _update_needs_input(text: str) -> CommandResult:
         return CommandResult(
-            command="contact_update",
-            success=True,
-            text=text,
+            command="contact_update", success=False, text=text, kind="needs_input"
         )
 
     @staticmethod
-    def _parse_field_assignments(fields_raw: str) -> list[tuple[str, str]]:
-        """Parst Feld-Zuweisungen aus verschiedenen Formaten.
+    def _contact_list_result(
+        command: str,
+        contacts: list[Contact],
+        header: str,
+        command_for: Callable[[Contact], str] | None = None,
+    ) -> CommandResult:
+        """Nummerierte Kontaktliste ohne "#id" + list_type contact_pick (E3a).
 
-        Unterstützt:
-        - feld=wert, feld2=wert2   (klassisch)
-        - feld: wert               (LLM-Variante, Wert darf Kommas enthalten)
+        Die interne id steckt nur im Listeneintrag. ``command_for`` liefert für
+        einen begonnenen Vorgang (z.B. Änderung) den Befehl, mit dem der Pick
+        ihn fortsetzt (E3b) -- ohne zweiten Draft-Speicher.
         """
-        results: list[tuple[str, str]] = []
-        if "=" in fields_raw:
-            # Mehrere Felder: feld1=wert1, feld2=wert2
-            # Einzelnes Feld: feld=wert (Kommas im Wert erhalten)
-            eq_count = fields_raw.count("=")
-            if eq_count == 1:
-                raw_key, val = fields_raw.split("=", 1)
-                results.append((raw_key, val))
-            else:
-                for part in fields_raw.split(","):
-                    if "=" in part:
-                        raw_key, val = part.split("=", 1)
-                        results.append((raw_key, val))
-            return results
-        # Fallback: feld: wert (einzelnes Feld, Wert darf Kommas enthalten)
-        colon_match = re.match(r"(\w+)\s*:\s*(.+)", fields_raw, re.DOTALL)
-        if colon_match:
-            results.append((colon_match.group(1), colon_match.group(2)))
-        return results
+        lines = [header]
+        items: list[dict[str, Any]] = []
+        for idx, c in enumerate(contacts, start=1):
+            lines.append(f"  {idx}. {c.format_short()}")
+            item: dict[str, Any] = {"id": c.id, "name": c.name}
+            if command_for is not None:
+                item["command"] = command_for(c)
+            items.append(item)
+        lines.append("Welchen nehmen? Nummer oder Name.")
+        return CommandResult(
+            command=command,
+            success=True,
+            text="\n".join(lines),
+            list_items=items,
+            list_type="contact_pick",
+        )
 
     @staticmethod
     def _resolve_field_key(raw_key: str) -> str | None:
@@ -477,10 +501,11 @@ class ContactCommandHandler(CommandHandler):
                 command=command, success=True, text=results[0].format_detail()
             )
         if len(results) > 1:
-            lines = [f"📇 {len(results)} Kontakte gefunden – welchen meinst du?"]
-            for c in results:
-                lines.append(f"  {c.format_short()}")
-            return CommandResult(command=command, success=True, text="\n".join(lines))
+            return self._contact_list_result(
+                command,
+                results,
+                f"📇 {len(results)} Kontakte gefunden – welchen meinst du?",
+            )
         return CommandResult(
             command=command, success=False, text=None, fallthrough=True
         )
@@ -732,11 +757,8 @@ class ContactCommandHandler(CommandHandler):
             return CommandResult(
                 command="contact_search", success=True, text="Keine Kontakte gefunden."
             )
-        lines = [f"📇 {len(results)} Treffer:"]
-        for c in results:
-            lines.append(f"  {c.format_short()}")
-        return CommandResult(
-            command="contact_search", success=True, text="\n".join(lines)
+        return self._contact_list_result(
+            "contact_search", results, f"📇 {len(results)} Treffer:"
         )
 
     def _cmd_list(self, _raw_text: str) -> CommandResult:
@@ -746,10 +768,9 @@ class ContactCommandHandler(CommandHandler):
             return CommandResult(
                 command="kontakte", success=True, text="Keine Kontakte gespeichert."
             )
-        lines = [f"📇 {len(contacts)} Kontakte:"]
-        for c in contacts:
-            lines.append(f"  {c.format_short()}")
-        return CommandResult(command="kontakte", success=True, text="\n".join(lines))
+        return self._contact_list_result(
+            "kontakte", contacts, f"📇 {len(contacts)} Kontakte:"
+        )
 
     def _cmd_delete(self, raw_text: str) -> CommandResult:
         assert self._store is not None  # caller filtered
@@ -945,6 +966,9 @@ class ContactCommandHandler(CommandHandler):
 
 HELP_SECTION_CONTACT = """Kontakte:
   kontakt: Name, Rolle, Email, Anrede -- Kontakt anlegen
+  aendere Lisas Adresse auf <Strasse Nr, PLZ Ort> -- Kontakt aendern (mit Rueckfrage)
+  neue Handynummer fuer <Name>: <Nummer> / <Name>s Geburtstag ist jetzt <Datum>
+  <Name>s Rolle ist jetzt <Rolle> / <Name>s Anrede ist jetzt locker|foermlich
   wer ist <Name>? -- Kontakt abrufen
   kontakte / kontakte suche <Begriff>
   kontakt loeschen #<ID>

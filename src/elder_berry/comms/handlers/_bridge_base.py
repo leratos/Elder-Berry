@@ -117,6 +117,11 @@ class BridgeHandlerBase:
     ) -> None:
         raise NotImplementedError
 
+    async def _dispatch_contact_pick(
+        self, msg: IncomingMessage, item: dict[str, Any]
+    ) -> None:
+        raise NotImplementedError
+
     async def _dispatch_nearby_pick(
         self, msg: IncomingMessage, item: dict[str, Any]
     ) -> None:
