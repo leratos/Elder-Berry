@@ -1239,6 +1239,7 @@ class _FakeNC:
         self.fail_get: dict[str, object] = {}  # href-Dateiname -> Status/Exception
 
     def request(self, method, url, **kw):
+        self.propfinds = getattr(self, "propfinds", 0) + 1
         body = "".join(
             f"<d:response><d:href>{h}</d:href></d:response>" for h in self.cards
         )
@@ -1653,6 +1654,78 @@ class TestStoppFourErrorPaths:
             ),
         )
         assert (result.pushed, result.skipped, result.unchanged) == (0, 0, 0)
+        assert result.errors == ["PUT Max: Fehler: PUT HTTP 500"]  # Copilot #455
 
     def test_same_content_unparsable_counts_as_changed(self):
         assert CardDAVSyncClient._same_content("kaputt", _vc("u", "X")) is False
+
+
+class TestCopilotReview455:
+    """Copilot-Review PR #455 (c033b58), je Befund ein Test."""
+
+    def test_unparsable_vcard_counts_as_failed_read(self, client, cstore):
+        """Parsefehler/ohne FN: Reset bricht ab, kein Umhängen."""
+        cstore.add(USER_ID, "Lisa", vcard_uid="OLD")
+        nc = _FakeNC({"n.vcf": _vc("NEW", "Lisa"), "o.vcf": "kein vcard"})
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa").vcard_uid == "OLD"
+        assert "GET o.vcf: nicht lesbar" in result.errors
+        with pytest.raises(CardDAVSyncError):
+            _run(nc, lambda: client.reset_and_pull(cstore, USER_ID))
+        assert cstore.find_by_name(USER_ID, "Lisa") is not None
+
+    def test_duplicate_uid_is_neither_taken_nor_pushed(self, client, cstore):
+        cstore.add(USER_ID, "Lisa", vcard_uid="D", notes="lokal")
+        nc = _FakeNC({"a.vcf": _vc("D", "Lisa"), "b.vcf": _vc("D", "Bob")})
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.puts == []
+        assert cstore.find_by_name(USER_ID, "Bob") is None
+        assert result.skipped == 3  # 2x Pull + 1x Push
+
+    def test_sync_pull_takes_role_and_notes_from_nc(self, client, cstore):
+        cstore.add(USER_ID, "Max", vcard_uid="m", role="Alt", notes="alt")
+        nc = _FakeNC({"m.vcf": _vc("m", "Max", "NOTE:[Rolle: Neu]\\nneu aus NC")})
+        _run(nc, lambda: client.pull_into(cstore, USER_ID))
+        max_ = cstore.find_by_name(USER_ID, "Max")
+        assert (max_.role, max_.notes) == ("Neu", "neu aus NC")
+        assert nc.puts == []
+
+    def test_no_new_vcard_while_listing_incomplete(self, client, cstore):
+        """Lokaler Kontakt ohne UID + gleichnamige, gerade nicht lesbare vCard."""
+        cstore.add(USER_ID, "Zuhause", address="Weg 1, 04109 Leipzig")
+        nc = _FakeNC({"z.vcf": _vc("uuid-z", "Zuhause")})
+        nc.fail_get["z.vcf"] = 503
+        result = _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.puts == []
+        assert nc.files() == ["z.vcf"]
+        assert result.skipped == 1
+
+    def test_role_marker_replaced_rest_of_note_kept(self, client, cstore):
+        nc = _FakeNC(
+            {
+                "m.vcf": _vc(
+                    "m", "Max", "ADR:;;Weg 1;Leipzig;;04109;",
+                    "NOTE:[Rolle: Alt]\\nAllergie Penicillin",
+                )
+            }
+        )
+        cstore.add(
+            USER_ID, "Max", vcard_uid="m", role="Neu", address="Weg 1, 04109 Leipzig"
+        )
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        import vobject as _vo
+
+        note = _vo.readOne(nc.card("m.vcf")).note.value
+        assert note == "[Rolle: Neu]\nAllergie Penicillin"
+
+    def test_failed_reads_reported_by_pull_into(self, client, cstore):
+        nc = _FakeNC({"a.vcf": _vc("a", "A"), "b.vcf": _vc("b", "B")})
+        nc.fail_get["b.vcf"] = 503
+        result = _run(nc, lambda: client.pull_into(cstore, USER_ID))
+        assert result.errors == ["GET b.vcf: nicht lesbar"]
+
+    def test_missing_uid_after_complete_listing_needs_no_scan(self, client, cstore):
+        nc = _FakeNC({f"x{i}.vcf": _vc(f"u{i}", f"P{i}") for i in range(5)})
+        cstore.add(USER_ID, "Leiche", vcard_uid="gone", address="Weg 1, 04109 Leipzig")
+        _run(nc, lambda: client.sync(cstore, USER_ID))
+        assert nc.propfinds == 1  # nur das Pull-Listing, kein Such-Scan
