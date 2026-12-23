@@ -19,6 +19,8 @@ from elder_berry.comms.commands.base import (
     HandlerContext,
 )
 from elder_berry.comms.pending_confirmation import PendingAction
+from elder_berry.tools.document_classifier import VALID_CATEGORIES
+from elder_berry.tools.nextcloud_files import NextcloudFileExistsError
 
 if TYPE_CHECKING:
     from elder_berry.comms.pending_confirmation import PendingConfirmationStore
@@ -366,7 +368,9 @@ class FilingCommandHandler(CommandHandler):
             # Mail-Anhang: lokale Datei direkt auf Nextcloud hochladen
             local_path = Path(action.data["local_temp"])
             try:
-                self._nc.upload(local_path, dest)
+                self._nc.upload(local_path, dest, overwrite=False)
+            except NextcloudFileExistsError:
+                return self._target_exists(action, "anhang_ablegen")
             except Exception as exc:
                 logger.error(
                     "Upload fehlgeschlagen: %s → %s: %s", local_path, dest, exc
@@ -381,6 +385,8 @@ class FilingCommandHandler(CommandHandler):
             source = action.data["source_path"]
             try:
                 self._nc.move(source, dest)
+            except NextcloudFileExistsError:
+                return self._target_exists(action, "anhang_ablegen")
             except Exception as exc:
                 logger.error("MOVE fehlgeschlagen: %s → %s: %s", source, dest, exc)
                 return CommandResult(
@@ -393,6 +399,8 @@ class FilingCommandHandler(CommandHandler):
             source = action.data["source_path"]
             try:
                 self._nc.move(source, dest)
+            except NextcloudFileExistsError:
+                return self._target_exists(action, "cloud_aufräumen")
             except Exception as exc:
                 logger.error("MOVE fehlgeschlagen: %s → %s: %s", source, dest, exc)
                 return CommandResult(
@@ -500,12 +508,47 @@ class FilingCommandHandler(CommandHandler):
 
     # ── Helpers ──────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _target_exists(action: PendingAction, command: str) -> CommandResult:
+        """Zieldatei existiert (F22 E2a): Vorschlag bleibt unverändert offen.
+
+        Lokale Zwischendatei und restliche Anhänge/Dateien bleiben erhalten.
+        """
+        target = action.data["suggestion"]["target_folder"]
+        filename = action.data["suggestion"]["filename"]
+        logger.info("Ablegen: Zieldatei existiert bereits, nichts überschrieben")
+
+        # handle_correction übernimmt keinen freien Dateinamen. Ohne LLM und
+        # damit verlässlich wirkt nur "<Kategorie> <Beschreibung>"; die
+        # Kategorie steht im Vorschlag "<Datum>_<Kategorie>_<Beschreibung>".
+        parts = filename.split("_")
+        category = parts[1] if len(parts) > 2 else ""
+        if category not in VALID_CATEGORIES:
+            category = "Sonstiges"
+
+        return CommandResult(
+            command=command,
+            success=False,
+            text=(
+                f"📄 In /{target}/ gibt es {filename} schon, "
+                f"ich habe nichts überschrieben.\n"
+                f"Anderer Name: 'ändern: {category} <neue Beschreibung>'. "
+                f"Sonst: 'überspringen'."
+            ),
+            pending_confirmation=True,
+            pending_data=action.data,
+        )
+
     def _process_remaining(
         self,
         remaining_names: list[str],
         last_dest: str | None = None,
     ) -> CommandResult:
-        """Listet den Eingang erneut und verarbeitet die nächste Datei."""
+        """Listet den Eingang erneut und verarbeitet die nächste Datei.
+
+        Nur noch ausstehende Namen: Eine übersprungene Datei liegt weiter im
+        Eingang und würde sonst sofort wieder angeboten.
+        """
         assert self._nc is not None  # caller filtered (handle_confirm/skip)
         try:
             entries = self._nc.list_dir(INBOX_FOLDER)
@@ -517,7 +560,7 @@ class FilingCommandHandler(CommandHandler):
                 text=f"Eingang konnte nicht gelesen werden: {exc}",
             )
 
-        files = [e for e in entries if not e.is_dir]
+        files = [e for e in entries if not e.is_dir and e.name in remaining_names]
         if not files:
             prefix = f"✅ Abgelegt: {last_dest.split('/')[-1]}\n\n" if last_dest else ""
             return CommandResult(
