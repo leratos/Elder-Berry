@@ -47,6 +47,11 @@ class FakeCardDAV:
         self.get_error: Exception | None = None
         self.propfind_error: Exception | None = None
         self.fail_get: set[str] = set()
+        #: #1930: zusätzliche Listing-Einträge (Name, getcontenttype oder None),
+        #: die keine Karten im Adressbuch sind.
+        self.extra_entries: list[tuple[str, str | None]] = []
+        #: #1930: getcontenttype weglassen (Server ohne diese Eigenschaft).
+        self.send_content_type = True
 
     # ── Teststeuerung ────────────────────────────────────────────────
 
@@ -68,14 +73,29 @@ class FakeCardDAV:
     def request(self, method: str, url: str, content: bytes = b"", **kw: Any) -> Any:
         if self.propfind_error is not None:
             raise self.propfind_error
-        hrefs = list(self.cards)
         if method == "REPORT":
             match = re.search(r'match-type="equals">([^<]*)<', content.decode())
             uid = match.group(1) if match else ""
             hrefs = [h for h in self.cards if f"\r\nUID:{uid}\r\n" in self.cards[h]]
-        body = "".join(f"<d:response><d:href>{h}</d:href></d:response>" for h in hrefs)
+            body = "".join(f"<d:response><d:href>{h}</d:href></d:response>" for h in hrefs)
+        else:
+            # Wie Nextcloud: das Adressbuch selbst, dann jede Karte mit Typ.
+            ctype = "text/vcard; charset=utf-8" if self.send_content_type else None
+            entries = [(BASE, "httpd/unix-directory")]
+            entries += [(h, ctype) for h in self.cards]
+            entries += [(f"{BASE}{n}", t) for n, t in self.extra_entries]
+            body = "".join(self._propfind_entry(h, t) for h, t in entries)
         return MagicMock(
             status_code=207, text=f'<d:multistatus xmlns:d="DAV:">{body}</d:multistatus>'
+        )
+
+    @staticmethod
+    def _propfind_entry(href: str, ctype: str | None) -> str:
+        prop = f"<d:getcontenttype>{ctype}</d:getcontenttype>" if ctype else ""
+        return (
+            f"<d:response><d:href>{href}</d:href><d:propstat><d:prop>"
+            f"{prop}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+            "</d:response>"
         )
 
     def get(self, url: str, **kw: Any) -> Any:

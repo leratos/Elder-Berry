@@ -132,4 +132,4 @@ class TestCardDavListHrefsHardened:
             "elder_berry.tools.carddav_sync.httpx.request", return_value=resp
         ):
             with pytest.raises(CardDAVSyncError):
-                client._list_vcf_hrefs()
+                client._list_card_hrefs()

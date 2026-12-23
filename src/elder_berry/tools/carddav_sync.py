@@ -582,7 +582,9 @@ class CardDAVSyncClient:
             uid_href_map: Optionales Dict, wird mit vcard_uid→href befüllt
                 (Seiteneffekt, vermeidet doppelten PROPFIND beim sync).
             failed_hrefs: Optionale Liste, wird mit den hrefs befüllt, deren
-                GET scheiterte. Leer = Listing vollständig gelesen.
+                GET scheiterte, dazu Listing-Einträge, die weder Sammlung
+                noch erkennbare vCard sind (#1930). Leer = Listing vollständig
+                gelesen.
 
         Returns:
             Liste von Dicts mit allen Contact-Feldern (kein Contact-Objekt,
@@ -591,7 +593,9 @@ class CardDAVSyncClient:
         if not self._has_credentials:
             return []
 
-        hrefs = self._list_vcf_hrefs()
+        # #1930: Einträge, die weder Sammlung noch erkennbare Karte sind,
+        # machen das Listing unvollständig (fail-closed für Abgleich/Reset).
+        hrefs = self._list_card_hrefs(unknown=failed_hrefs)
         contacts = []
         for href in hrefs:
             try:
@@ -719,7 +723,7 @@ class CardDAVSyncClient:
         # Server kann addressbook-query nicht: langsamer, aber korrekter Scan.
         logger.warning("CardDAV addressbook-query nicht verfügbar -- lese das Adressbuch")
         matches: list[str] = []
-        for href in self._list_vcf_hrefs():
+        for href in self._list_card_hrefs():
             try:
                 resp = httpx.get(
                     self._href_to_url(href),
@@ -772,7 +776,10 @@ class CardDAVSyncClient:
         hrefs: list[str] = []
         for response in root.findall(f"{_DAV}response"):
             href_el = response.find(f"{_DAV}href")
-            if href_el is not None and href_el.text and href_el.text.endswith(".vcf"):
+            # #1930: Nextcloud-Import legt Karten ohne ".vcf" an. Das
+            # addressbook-query liefert nur Karten -- jede Adresse, die keine
+            # Sammlung ist ("/" am Ende), zählt.
+            if href_el is not None and href_el.text and not href_el.text.endswith("/"):
                 hrefs.append(href_el.text)
         return hrefs
 
@@ -907,8 +914,8 @@ class CardDAVSyncClient:
 
     @staticmethod
     def _href_filename(href: str) -> str:
-        """Dateiname ohne ``.vcf`` -- dieselbe Form wie in ``_find_vcard_href``."""
-        return href.rsplit("/", 1)[-1].replace(".vcf", "")
+        """Letzter Pfadteil ohne ein abschließendes ``.vcf`` (#1930: nur am Ende)."""
+        return href.rsplit("/", 1)[-1].removesuffix(".vcf")
 
     def reset_and_pull(
         self,
@@ -935,7 +942,7 @@ class CardDAVSyncClient:
     ) -> SyncResult:
         result = SyncResult()
         # Phase 103 (P1): ZUERST pullen, DANN loeschen. pull_contacts ->
-        # _list_vcf_hrefs wirft CardDAVSyncError bei unsicherer/fehlerhafter
+        # _list_card_hrefs wirft CardDAVSyncError bei unsicherer/fehlerhafter
         # Server-Antwort -- in dem Fall darf NICHT geloescht werden (sonst
         # Datenverlust durch einen faelschlich "leeren" Pull).
         failed_hrefs: list[str] = []
@@ -1626,11 +1633,21 @@ class CardDAVSyncClient:
 
     # ── Hilfsmethoden ──────────────────────────────────────────────────
 
-    def _list_vcf_hrefs(self) -> list[str]:
-        """PROPFIND auf CardDAV-URL → Liste von .vcf-Hrefs.
+    def _list_card_hrefs(self, unknown: list[str] | None = None) -> list[str]:
+        """PROPFIND auf CardDAV-URL → Adressen (hrefs) aller vCards.
+
+        Karte ist jeder Eintrag, der keine Sammlung ist ("/" am Ende) und auf
+        ``.vcf`` endet ODER dessen getcontenttype mit ``text/vcard`` beginnt.
+        #1930: Der Import von Nextcloud 35 legt Karten unter einer reinen
+        UUID ohne ``.vcf`` an -- früher übersah Saleria sie, und der
+        Lösch-Abgleich (F17) entfernte solche Kontakte lokal.
+
+        Ein Eintrag, der weder Sammlung noch erkennbare Karte ist, wird mit
+        WARNING in ``unknown`` gesammelt. Aufrufer werten das Listing dann als
+        unvollständig (Lösch-Abgleich entfernt nichts, Reset bricht ab).
 
         Eine LEERE Liste bedeutet ausschliesslich "Adressbuch hat keine
-        .vcf-Eintraege" (valide, leere Multistatus-Antwort). Jeder echte
+        Karten" (valide, leere Multistatus-Antwort). Jeder echte
         Fehler -- Netz/HTTP, nicht parsbares oder vom Haertungs-Parser
         abgewehrtes XML -- wird als :class:`CardDAVSyncError` geworfen, NICHT
         als leere Liste signalisiert. Sonst wuerde ein mutierender Sync/Reset
@@ -1675,14 +1692,33 @@ class CardDAVSyncClient:
         hrefs = []
         for response in root.findall(f"{_DAV}response"):
             href_el = response.find(f"{_DAV}href")
-            if href_el is not None and href_el.text:
-                href = href_el.text
-                if href.endswith(".vcf"):
-                    hrefs.append(href)
+            if href_el is None or not href_el.text:
+                continue
+            href = href_el.text
+            if href.endswith("/"):
+                continue  # Sammlung (das Adressbuch selbst)
+            if href.endswith(".vcf") or self._is_vcard_type(response):
+                hrefs.append(href)
+                continue
+            logger.warning(
+                "CardDAV-Listing: Eintrag %s ist weder Sammlung noch vCard -- "
+                "Listing gilt als unvollständig",
+                href.rsplit("/", 1)[-1],
+            )
+            if unknown is not None:
+                unknown.append(href)
         return hrefs
 
+    @staticmethod
+    def _is_vcard_type(response: ET.Element) -> bool:
+        """getcontenttype des PROPFIND-Eintrags beginnt mit ``text/vcard``."""
+        for ctype in response.iter(f"{_DAV}getcontenttype"):
+            if (ctype.text or "").strip().lower().startswith("text/vcard"):
+                return True
+        return False
+
     def _find_vcard_href(self, vcard_uid: str) -> str | None:
-        """Sucht die .vcf-Href anhand der vCard-UID.
+        """Sucht die Adresse (href) der vCard anhand ihrer UID.
 
         Lädt alle hrefs und vergleicht mit der bekannten UID.
         Optimierung: UID ist oft der Dateiname.
@@ -1690,7 +1726,7 @@ class CardDAVSyncClient:
         Ersatz-UIDs ``href:<Dateiname>`` (vCard ohne UID) werden NUR über den
         Dateinamen gesucht -- der Inhalt hat ja keine UID.
         """
-        hrefs = self._list_vcf_hrefs()
+        hrefs = self._list_card_hrefs()
         if vcard_uid.startswith(_FILENAME_UID_PREFIX):
             wanted = vcard_uid[len(_FILENAME_UID_PREFIX):]
             for href in hrefs:
@@ -1699,10 +1735,9 @@ class CardDAVSyncClient:
             return None
 
         # Schneller Versuch: UID als Dateiname
-        # Nextcloud nutzt oft {UID}.vcf als Dateinamen
+        # Nextcloud nutzt oft {UID}.vcf, der Import (NC 35) die reine UUID.
         for href in hrefs:
-            filename = href.rsplit("/", 1)[-1].replace(".vcf", "")
-            if filename == vcard_uid:
+            if self._href_filename(href) == vcard_uid:
                 return href
 
         # Langsamer Fallback: Jede vCard laden und UID vergleichen

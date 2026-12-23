@@ -1028,7 +1028,7 @@ class TestSyncResult:
 
 
 class TestListVcfHrefsFailClosed:
-    """P1 (Codex PR #321): _list_vcf_hrefs darf Fehler NICHT als leeres
+    """P1 (Codex PR #321): _list_card_hrefs darf Fehler NICHT als leeres
     Adressbuch signalisieren, und reset_and_pull darf bei Pull-Fehler nicht
     loeschen."""
 
@@ -1038,7 +1038,7 @@ class TestListVcfHrefsFailClosed:
             "elder_berry.tools.carddav_sync.httpx.request", return_value=bad
         ):
             with pytest.raises(CardDAVSyncError):
-                client._list_vcf_hrefs()
+                client._list_card_hrefs()
 
     def test_raises_on_http_error(self, client):
         import httpx
@@ -1048,7 +1048,7 @@ class TestListVcfHrefsFailClosed:
             side_effect=httpx.ConnectError("refused"),
         ):
             with pytest.raises(CardDAVSyncError):
-                client._list_vcf_hrefs()
+                client._list_card_hrefs()
 
     def test_valid_empty_addressbook_returns_empty(self, client):
         empty = MagicMock(
@@ -1058,7 +1058,7 @@ class TestListVcfHrefsFailClosed:
         with patch(
             "elder_berry.tools.carddav_sync.httpx.request", return_value=empty
         ):
-            assert client._list_vcf_hrefs() == []
+            assert client._list_card_hrefs() == []
 
     def test_reset_and_pull_does_not_delete_on_propfind_failure(
         self, client, tmp_path: Path
@@ -1087,7 +1087,7 @@ class TestFindVcardHrefFailClosed:
 
         with (
             patch.object(
-                client, "_list_vcf_hrefs", return_value=["/addressbook/x.vcf"]
+                client, "_list_card_hrefs", return_value=["/addressbook/x.vcf"]
             ),
             patch(
                 "elder_berry.tools.carddav_sync.httpx.get",
@@ -1101,7 +1101,7 @@ class TestFindVcardHrefFailClosed:
         resp = MagicMock(status_code=404)
         with (
             patch.object(
-                client, "_list_vcf_hrefs", return_value=["/addressbook/x.vcf"]
+                client, "_list_card_hrefs", return_value=["/addressbook/x.vcf"]
             ),
             patch("elder_berry.tools.carddav_sync.httpx.get", return_value=resp),
         ):
@@ -1114,7 +1114,7 @@ class TestFindVcardHrefFailClosed:
         resp = MagicMock(status_code=status)
         with (
             patch.object(
-                client, "_list_vcf_hrefs", return_value=["/addressbook/x.vcf"]
+                client, "_list_card_hrefs", return_value=["/addressbook/x.vcf"]
             ),
             patch("elder_berry.tools.carddav_sync.httpx.get", return_value=resp),
         ):
