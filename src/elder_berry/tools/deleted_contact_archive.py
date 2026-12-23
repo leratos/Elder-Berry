@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,12 +100,28 @@ class DeletedContactArchive:
     def save_contact(self, contact: Contact) -> Path:
         """Lokalen Kontakt als vCard sichern (ohne Foto, mit Rolle/Notiz/Anrede).
 
-        Raises:
-            DeletedContactArchiveError: Ordner/Datei nicht schreibbar.
-        """
-        from elder_berry.tools.carddav_sync import CardDAVSyncClient
+        Eine Ersatz-UID ``href:<Datei>`` (vCard ohne UID in Nextcloud) kommt
+        NICHT in die Sicherung, sondern eine frische echte UID: Nach dem
+        Import wäre ``UID:href:b`` sonst eine echte UID, die über den
+        Dateinamen nie gefunden wird (N2, elder-berry#1920).
 
-        text = CardDAVSyncClient.contact_to_vcard(contact, uid=contact.vcard_uid)
+        Raises:
+            DeletedContactArchiveError: Ordner/Datei nicht schreibbar oder
+                Kontakt nicht in eine vCard umwandelbar (N1: ein defekter
+                Kontakt darf den Sync nicht abbrechen).
+        """
+        from elder_berry.tools.carddav_sync import FILENAME_UID_PREFIX, CardDAVSyncClient
+
+        uid = contact.vcard_uid
+        if uid.startswith(FILENAME_UID_PREFIX):
+            uid = f"elderberry-restored-{uuid.uuid4()}"
+        try:
+            text = CardDAVSyncClient.contact_to_vcard(contact, uid=uid)
+        except Exception as exc:  # noqa: BLE001 -- jeder Umwandlungsfehler = keine Sicherung
+            raise DeletedContactArchiveError(
+                f"Kontakt-id {contact.id} nicht als vCard sicherbar: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
         return self.save(contact.id, text)
 
     def cleanup(self) -> int:

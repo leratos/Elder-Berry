@@ -179,3 +179,33 @@ def test_brake_over_bridge_ja(env) -> None:
     _say(nc, bridge, "ja")
     assert "6 gelöscht" in ch.sent[-1]
     assert sorted(c.name for c in store.list_all(USER)) == ["Anna", "Lisa"]
+
+
+# ── F17 N3 (elder-berry#1920): Action-Sequence ──────────────────────
+
+
+def test_sequence_step_with_question_is_failure(env) -> None:
+    store, nc, ch, bridge, _, _ = env
+    c = store.add(USER, "Zuhause")
+    out = nc.run(
+        lambda: asyncio.run(
+            bridge._handler._execute_sub_command(0, "kontakt löschen Zuhause", _msg("x"))
+        )
+    )
+    assert out.status == "failure" and "Bestaetigung" in out.reason
+    assert store.get_by_id(c.id) is not None and bridge._pending.get(USER) is None
+
+
+def test_sequence_brake_counts_sync_as_done(env) -> None:
+    store, nc, ch, bridge, _, _ = env
+    for i in range(6):
+        nc.add(f"p{i}.vcf", vc(f"uuid-p{i}", f"Person {i}"))
+    _say(nc, bridge, "kontakte sync")
+    for i in range(6):
+        nc.remove(f"p{i}.vcf")
+    out = nc.run(
+        lambda: asyncio.run(bridge._handler._execute_sub_command(0, "kontakte sync", _msg("x")))
+    )
+    assert out.status == "success"
+    assert "wurde NICHT ausgeführt" in out.summary and "(ja/nein)" not in out.summary
+    assert len(store.list_all(USER)) == 8

@@ -49,7 +49,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CONTACT_SYNC_PATTERN = re.compile(
-    r"^kontakte?\s+sync(?:\s+(push|pull|reset))?\s*$",
+    # F17 N4: Satzzeichen am Ende (Spracheingabe, LLM) zulassen.
+    r"^kontakte?\s+sync(?:\s+(push|pull|reset))?\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 
@@ -58,7 +59,7 @@ CONTACT_ADD_PATTERN = re.compile(
     r"(?!ändern\b|aendern\b|bearbeiten\b|update\b|aktualisieren\b|löschen\b"
     r"|lösche\b|loeschen\b|loesche\b|entfernen\b|entferne\b|suche?\b|sync\b)"
     # F17 E1: "kontakt: Lisa, löschen" ist eine Löschung, kein Anlegen.
-    r"(?![^\n]*\b(?:löschen|loeschen|entfernen)\s*$)"
+    r"(?![^\n]*\b(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\s*[.!?]*\s*$)"
     # F16 E1: "kontakt #20 …" und "kontakt <Name>: feld=wert" sind Änderungen
     # (contact_update), kein Anlegen -- sonst Doppel-Kandidat im Router.
     r"(?!#)(?![^,:=\n]+:\s*\+?[\wäöüÄÖÜß-]+(?::\w+)?\s*[=:])"
@@ -90,7 +91,7 @@ CONTACT_LOOKUP_PATTERN = re.compile(
     # F17 E1: Löschformen ("kontakt entfernen Lisa", "kontakt Lisa löschen")
     # gehören zu contact_delete -- früher fielen sie hier ans LLM durch (B5).
     r"(?!(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\b)"
-    r"(?![^\n]*\b(?:löschen|loeschen|entfernen)\s*$)"
+    r"(?![^\n]*\b(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\s*[.!?]*\s*$)"
     r"(?![^\n]*[=:])(?:info\s+)?(?:#(\d+)|(\S+.+?)))\??\s*$",
     re.IGNORECASE,
 )
@@ -110,30 +111,31 @@ _DELETE_VERB_FIRST = r"(?:lösche|lösch|loesche|entferne)"
 
 CONTACT_DELETE_ALL_PATTERN = re.compile(
     rf"^(?:{_DELETE_VERB_FIRST}\s+alle\s+kontakte"
-    r"|kontakte?\s+(?:löschen|loeschen|entfernen)\s+alle)\s*$",
+    r"|kontakte?\s+(?:löschen|loeschen|entfernen)\s+alle)\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 
 CONTACT_DELETE_PATTERN = re.compile(
     r"^kontakte?\s+(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\s+"
-    r"(?:#(\d+)|(.+))$",
+    r"(?:#(\d+)[.!?]*|(.+?)[.!?]*)\s*$",
     re.IGNORECASE,
 )
 
 CONTACT_DELETE_VERB_FIRST_PATTERN = re.compile(
-    rf"^{_DELETE_VERB_FIRST}\s+(?:(?:den|meinen)\s+)?kontakt\s+(?:#(\d+)|(.+))$",
+    rf"^{_DELETE_VERB_FIRST}\s+(?:(?:den|meinen)\s+)?kontakt\s+(?:#(\d+)[.!?]*|(.+?)[.!?]*)\s*$",
     re.IGNORECASE,
 )
 
 CONTACT_DELETE_VERB_LAST_PATTERN = re.compile(
     r"^kontakt:?\s+(?!(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\b)"
-    r"(?:#(\d+)|(.+?)),?\s+(?:löschen|loeschen|entfernen)$",
+    r"(?:#(\d+)|(.+?)),?\s+(?:löschen|loeschen|lösche|loesche|entfernen|entferne)"
+    r"\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 
 CONTACT_DELETE_FROM_PATTERN = re.compile(
     rf"^{_DELETE_VERB_FIRST}\s+(.+?)\s+aus\s+"
-    r"(?:(?:meinen|den)\s+kontakten|dem\s+adressbuch)$",
+    r"(?:(?:meinen|den)\s+kontakten|dem\s+adressbuch)\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 
@@ -987,6 +989,11 @@ class ContactCommandHandler(CommandHandler):
             command="contact_sync",
             success=True,
             text=text + question,
+            without_confirmation_text=(
+                f"{text}\nIn Nextcloud fehlen {len(names)} Kontakte. Das Entfernen "
+                "braucht eine Bestätigung und wurde NICHT ausgeführt. Bitte "
+                "'kontakte sync' einzeln schicken."
+            ),
             pending_confirmation=True,
             pending_data={
                 "action_type": "contact_sync_prune",

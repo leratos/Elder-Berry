@@ -138,3 +138,17 @@ def test_cleanup_error_never_raises(tmp_path) -> None:
     archive.save(1, "BEGIN:VCARD\r\nEND:VCARD\r\n")
     with patch.object(Path, "unlink", side_effect=PermissionError("gesperrt")):
         assert _archive(tmp_path).cleanup() == 0
+
+
+def test_conversion_error_becomes_archive_error(store, tmp_path) -> None:
+    """N1 (elder-berry#1920): defekter Kontakt -> DeletedContactArchiveError."""
+    c = store.add(USER, "Kaputt", phones='[{"type": null, "number": "1"}]')
+    with pytest.raises(DeletedContactArchiveError, match="AttributeError"):
+        _archive(tmp_path).save_contact(c)
+
+
+def test_filename_uid_gets_fresh_real_uid(store, tmp_path) -> None:
+    """N2: Ersatz-UID href:<Datei> nie in die Sicherung."""
+    c = store.add(USER, "Bert", vcard_uid="href:b")
+    card = vobject.readOne(_archive(tmp_path).save_contact(c).read_text(encoding="utf-8"))
+    assert card.uid.value.startswith("elderberry-restored-")

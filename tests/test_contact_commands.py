@@ -1208,6 +1208,17 @@ _CORPUS = [
     ("lösche Lisa aus dem adressbuch", "contact_delete"),
     ("lösche alle kontakte", "contact_delete"),
     ("kontakte löschen alle", "contact_delete"),
+    # F17 N4 (elder-berry#1920): Satzzeichen am Ende (Sprache, LLM)
+    ("kontakt: Lisa, löschen.", "contact_delete"),
+    ("kontakt: Lisa, lösche", "contact_delete"),
+    ("kontakt: Lisa, entferne!", "contact_delete"),
+    ("kontakt Lisa löschen.", "contact_delete"),
+    ("lösche Lisa aus meinen kontakten.", "contact_delete"),
+    ("lösche den kontakt Lisa?", "contact_delete"),
+    ("kontakt löschen #3.", "contact_delete"),
+    ("lösche alle kontakte.", "contact_delete"),
+    ("kontakte sync reset.", "contact_sync"),
+    ("kontakte sync.", "contact_sync"),
     ("kontakte sync", "contact_sync"),
     ("kontakte sync pull", "contact_sync"),
     ("kontakte", "kontakte"),
@@ -1233,6 +1244,28 @@ class TestContactRoutingCorpus:
     )
     def test_counter_examples_never_contact_update(self, router, text: str) -> None:
         assert router.parse_command(text) != "contact_update"
+
+    @pytest.mark.parametrize(
+        "text",
+        [t for t, cmd in _CORPUS if cmd == "contact_delete"],
+    )
+    def test_no_delete_form_ever_adds_a_contact(self, router, store, text: str) -> None:
+        """N4: Keine Löschform legt einen Kontakt an (unbekannter Name)."""
+        command = router.parse_command(text)
+        router.execute(command, text)
+        assert store.list_all(USER) == []
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("kontakt löschen #3.", ("id", "3")),
+            ("kontakt Lisa löschen.", ("name", "Lisa")),
+            ("lösche Lisa aus meinen kontakten!", ("name", "Lisa")),
+            ("kontakt: Lisa, entferne", ("name", "Lisa")),
+        ],
+    )
+    def test_delete_target_without_punctuation(self, text, expected) -> None:
+        assert ContactCommandHandler._parse_delete_target(text) == expected
 
     @pytest.mark.parametrize(
         "text",

@@ -189,6 +189,14 @@ class CommandResult:
     -> "'X' am ... gibt es schon, nicht erneut eingetragen." Fuer direkt
     getippte Nachrichten bleibt es beim Vorschlag."""
 
+    without_confirmation_text: str | None = None
+    """F17 N3 (elder-berry#1920): Der Befehl selbst ist gelaufen, die
+    Rückfrage betrifft nur einen Folgeschritt (z.B. Sync gelaufen, Entfernen
+    fehlender Kontakte offen). Pfade, die keine Rückfrage stellen können
+    (Task-Chain, Action-Sequence), melden dann diesen Text als Erfolg statt
+    "nicht ausgeführt". Ohne diesen Text gilt jede Rückfrage dort als NICHT
+    ausgeführt."""
+
     kind: ResultKind = RESULT_KIND_ERROR
     """#1644 R-E1: Art des Ergebnisses bei ``success=False``. Default
     ``error`` (wie bisher: ERROR-Log + Matrix-Alarm). Rueckfragen,

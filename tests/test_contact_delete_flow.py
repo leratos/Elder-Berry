@@ -295,3 +295,12 @@ def test_bulk_delete_is_refused(store, client) -> None:
         r = handler.execute("contact_delete", text)
         assert r.text == "Ich lösche Kontakte nur einzeln.", text
     assert store.find_by_name(USER, "Lisa") is not None
+
+
+def test_broken_local_contact_is_refused_not_crashing(nc, store, client) -> None:
+    """N1: Umwandlungsfehler -> Absage, nichts gelöscht."""
+    c = store.add(USER, "Kaputt", phones='[{"type": null, "number": "1"}]')
+    r = _ask(nc, store, client, c)
+    done = _confirm(nc, store, client, r.pending_data)
+    assert not done.success and "Sicherungskopie" in done.text
+    assert store.get_by_id(c.id) is not None

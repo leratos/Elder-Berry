@@ -378,3 +378,55 @@ def test_candidates_empty_for_empty_or_incomplete_snapshot(store) -> None:
     other = [{"vcard_uid": "uuid-x", "name": "X"}]
     assert reconciler.candidates(RemoteSnapshot.of(other, ["kaputt.vcf"])) == []
     assert [c.name for c in reconciler.candidates(RemoteSnapshot.of(other, []))] == ["Lisa"]
+
+
+# ── F17 N1/N2 (elder-berry#1920) ─────────────────────────────────────
+
+_BROKEN_PHONES = '[{"type": null, "number": "1"}]'
+
+
+def test_broken_contact_does_not_block_sync(client, store, tmp_path) -> None:
+    """N1: _contact_to_vcard wirft -> Kontakt bleibt, gesunder wird entfernt,
+    der Sync (inkl. Push) läuft weiter."""
+    nc, _ = _nc_with(2)
+    _synced(nc, client, store)
+    broken = store.find_by_name(USER, "Person 0")
+    store.update(broken.id, phones=_BROKEN_PHONES)
+    store.add(USER, "Neu Lokal")
+    nc.remove("p0.vcf")
+    nc.remove("p1.vcf")
+    result = nc.run(lambda: client.sync(store, USER))
+    assert store.find_by_name(USER, "Person 0") is not None
+    assert store.find_by_name(USER, "Person 1") is None
+    assert result.deleted_names == ["Person 1"]
+    assert any("Person 0" in e and "nicht entfernt" in e for e in result.errors)
+    assert store.find_by_name(USER, "Neu Lokal").vcard_uid  # Push lief
+    assert len(archived(tmp_path)) == 1
+
+
+def test_broken_local_contact_aborts_reset(client, store) -> None:
+    nc, _ = _nc_with(1)
+    _synced(nc, client, store)
+    store.add(USER, "Kaputt", phones=_BROKEN_PHONES)
+    with pytest.raises(CardDAVSyncError, match="nicht als vCard sicherbar"):
+        nc.run(lambda: client.reset_and_pull(store, USER))
+    assert len(store.list_all(USER)) == 3  # Anna, Person 0, Kaputt
+
+
+def test_backup_of_filename_uid_restores_cleanly(client, store, tmp_path) -> None:
+    """N2: vCard ohne UID (lokal href:b) -> Sicherung -> Import -> sync ->
+    fetch_vcard findet den Kontakt."""
+    nc = FakeCardDAV({"anna.vcf": vc("uuid-a", "Anna"), "b.vcf": vc("", "Bert")})
+    _synced(nc, client, store)
+    assert store.find_by_name(USER, "Bert").vcard_uid == "href:b"
+    nc.remove("b.vcf")
+    _synced(nc, client, store)
+    assert store.find_by_name(USER, "Bert") is None
+    backup = archived(tmp_path)[0].read_bytes().decode("utf-8")  # CRLF erhalten
+    assert "href:" not in backup
+    nc.add("import-xyz.vcf", backup)
+    _synced(nc, client, store)
+    bert = store.find_by_name(USER, "Bert")
+    assert bert is not None and bert.vcard_uid.startswith("elderberry-restored-")
+    fetched = nc.run(lambda: client.fetch_vcard(bert.vcard_uid))
+    assert fetched is not None and fetched.href.endswith("import-xyz.vcf")

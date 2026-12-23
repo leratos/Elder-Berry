@@ -98,7 +98,8 @@ _ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
 
 #: Präfix der Ersatz-UID für vCards ohne UID (Dateiname). Eigener Namensraum,
 #: damit sie nie mit einer echten UID gleichen Wortlauts verschmilzt.
-_FILENAME_UID_PREFIX = "href:"
+FILENAME_UID_PREFIX = "href:"
+_FILENAME_UID_PREFIX = FILENAME_UID_PREFIX
 
 #: Ergebnis-Texte je Kontakt im Push-Log (N6) bzw. für die Zählung.
 _OUTCOME_WRITTEN = "geschrieben"

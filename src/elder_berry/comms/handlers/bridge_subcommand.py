@@ -98,6 +98,13 @@ class SubCommandMixin(BridgeHandlerBase):
             # PendingAction NICHT setzen -- die Sequenz darf nicht den User
             # mitten drin in einen Confirm-Flow zwingen. Etappe 3 loest das.
             self._pending.clear(msg.sender)
+            if result.without_confirmation_text:
+                # F17 N3: Befehl lief, nur der Folgeschritt braucht ein "ja".
+                return StepOutcome(
+                    index=index,
+                    status="success",
+                    summary=result.without_confirmation_text,
+                )
             return StepOutcome(
                 index=index,
                 status="failure",
