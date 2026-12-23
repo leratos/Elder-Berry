@@ -22,7 +22,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: F17 (B6): Kommandos, die ein contact_pick-Eintrag fortsetzen darf.
-_CONTACT_PICK_COMMANDS = frozenset({"contact_update", "contact_delete"})
+_CONTACT_PICK_COMMANDS = frozenset(
+    {"contact_update", "contact_delete", "contact_restore"}
+)
 
 LIST_INDEX_PATTERN = re.compile(
     r"^\s*(?:(?:treffer|nummer|nr\.?)\s*)?(\d{1,3})\s*$",
@@ -207,11 +209,13 @@ class PickDispatchMixin(BridgeHandlerBase):
         Greift nur, wenn die jüngste Liste Einträge mit ``pick_words`` hat
         (Typ-Auswahl beim Kontakt ändern) -- deterministisch VOR dem LLM.
         Sonst landete "privat" beim LLM und schaltete den Privatmodus ein.
+        F20 E3: ``pick_words`` können auch ganze Namen sein ("kontakt
+        wiederherstellen"); verglichen wird immer die ganze Nachricht.
         """
         if self._conversation_lists is None:
             return False
-        word = body.strip().strip(".!?").lower()
-        if not word or " " in word:
+        word = " ".join(body.split()).strip(".!?").lower()
+        if not word:
             return False
         latest = self._conversation_lists.get_latest_active(msg.sender)
         if latest is None:
@@ -455,8 +459,8 @@ class PickDispatchMixin(BridgeHandlerBase):
         Listeneintrag, es gibt keinen zweiten Draft-Speicher.
 
         F17 (B6): Der Eintrag nennt sein Kommando (``command_name``). Erlaubt
-        sind nur contact_update und contact_delete, ohne Angabe
-        contact_update. Beide enden in einer Rückfrage.
+        sind nur contact_update, contact_delete und contact_restore (F20),
+        ohne Angabe contact_update. Alle enden in einer Rückfrage.
         """
         from elder_berry.comms.message_channel import IncomingMessage as IM
 

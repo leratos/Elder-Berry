@@ -21,6 +21,12 @@
 > frühere Marker `[Rolle: …]` in NOTE wird beim nächsten Sync entfernt. Die
 > Notiz gehört Nextcloud. Spezifikation: Bramble-Journal elder-berry #1936
 > (Freigabe #1937).
+>
+> **Stand F20 (2026-12):** `kontakt wiederherstellen <Name>` holt eine
+> Sicherungskopie aus `deleted_contacts/` zurück (`ContactRestoreFlow`): nach
+> Rückfrage als neue Karte nach Nextcloud, dann lokal. Bestehende Kontakte
+> werden nie überschrieben. Spezifikation: Bramble-Journal elder-berry #1945
+> (Freigabe #1952).
 
 ## Übersicht
 

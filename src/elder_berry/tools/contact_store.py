@@ -90,25 +90,25 @@ class Contact:
 
     @property
     def email(self) -> str:
-        """Primäre Email-Adresse (erste aus emails-JSON)."""
-        try:
-            items = json.loads(self.emails) if self.emails else []
-            if items and isinstance(items, list):
-                return str(items[0].get("email", ""))
-        except (json.JSONDecodeError, AttributeError, IndexError):
-            pass
-        return ""
+        """Primäre Email-Adresse (erste nicht leere aus emails-JSON)."""
+        return self._first_value(self.get_emails_list(), "email")
 
     @property
     def phone(self) -> str:
-        """Primäre Telefonnummer (erste aus phones-JSON)."""
-        try:
-            items = json.loads(self.phones) if self.phones else []
-            if items and isinstance(items, list):
-                return str(items[0].get("number", ""))
-        except (json.JSONDecodeError, AttributeError, IndexError):
-            pass
-        return ""
+        """Primäre Telefonnummer (erste nicht leere aus phones-JSON)."""
+        return self._first_value(self.get_phones_list(), "number")
+
+    @staticmethod
+    def _filled(items: list[dict[str, str]], key: str) -> list[dict[str, str]]:
+        """Einträge mit Wert (F20 E7: Nextcloud legt leere TEL-Felder an)."""
+        return [
+            i for i in items if isinstance(i, dict) and str(i.get(key) or "").strip()
+        ]
+
+    @classmethod
+    def _first_value(cls, items: list[dict[str, str]], key: str) -> str:
+        filled = cls._filled(items, key)
+        return str(filled[0][key]) if filled else ""
 
     def get_phones_list(self) -> list[dict[str, str]]:
         """Parsed phones-JSON als Liste von Dicts."""
@@ -153,7 +153,7 @@ class Contact:
         if self.role:
             lines.append(f"  Rolle: {self.role}")
         # Emails
-        email_items = self.get_emails_list()
+        email_items = self._filled(self.get_emails_list(), "email")
         if email_items:
             if len(email_items) == 1:
                 lines.append(f"  Email: {email_items[0].get('email', '')}")
@@ -165,7 +165,7 @@ class Contact:
                     )
                     lines.append(f"  Email ({label}): {ei.get('email', '')}")
         # Phones
-        phone_items = self.get_phones_list()
+        phone_items = self._filled(self.get_phones_list(), "number")
         if phone_items:
             if len(phone_items) == 1:
                 lines.append(f"  Telefon: {phone_items[0].get('number', '')}")

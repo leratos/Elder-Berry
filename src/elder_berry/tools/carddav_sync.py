@@ -46,6 +46,7 @@ import httpx
 from defusedxml.common import DefusedXmlException
 
 from elder_berry.core.http_defaults import with_user_agent
+from elder_berry.tools.archived_contact import RESTORED_UID_PREFIX, stable_id
 from elder_berry.tools.contact_deletion_reconciler import (
     ContactDeletionReconciler,
     RemoteSnapshot,
@@ -884,6 +885,42 @@ class CardDAVSyncClient:
                 f"Antwort auf das Speichern fehlt: {exc}"
             ) from exc
         return int(resp.status_code)
+
+    def restored_href(self, vcard_uid: str) -> str:
+        """Feste Adresse einer wiederhergestellten Karte (F20 E5).
+
+        Die UID kommt nie direkt in die Adresse, sie kann "/" oder ".."
+        enthalten. Der feste Name macht einen zweiten Versuch ungefährlich.
+        """
+        return f"{self._carddav_base}{RESTORED_UID_PREFIX}{stable_id(vcard_uid)}.vcf"
+
+    def create_vcard(self, text: str, uid: str) -> tuple[str, int]:
+        """Legt ``text`` zeichengleich als neue Karte an, überschreibt nie (F20 E5).
+
+        Returns:
+            Adresse und HTTP-Status (2xx ok, 409 = UID schon im Adressbuch,
+            412 = Adresse schon belegt).
+
+        Raises:
+            CardDAVSyncError: Verbindung kam nicht zustande (nicht gespeichert).
+            CardDAVWriteUncertain: Antwort fehlt -- Ergebnis unklar.
+        """
+        href = self.restored_href(uid)
+        try:
+            resp = httpx.put(
+                self._href_to_url(href),
+                auth=self._auth,
+                headers=with_user_agent(
+                    {"Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"}
+                ),
+                content=text.encode("utf-8"),
+                timeout=15.0,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol) as exc:
+            raise CardDAVSyncError(f"vCard anlegen fehlgeschlagen: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise CardDAVWriteUncertain(f"Antwort auf das Anlegen fehlt: {exc}") from exc
+        return href, int(resp.status_code)
 
     def delete_vcard_if_match(self, href: str, etag: str) -> int:
         """Löscht die vCard unter ``href`` NUR, wenn das ETag noch passt.

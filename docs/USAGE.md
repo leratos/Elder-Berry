@@ -81,6 +81,8 @@ Wenn ein Kontakt zum Absender existiert (Phase 29), wird dessen Kontext
 | `<Name>s Geburtstag ist jetzt <Datum>` / `<Name> ist umgezogen nach <Adresse>` | weitere natürliche Formen |
 | `kontakt <Name>: feld=wert` | formale Form, ebenfalls mit Rückfrage |
 | `kontakt löschen <Name>` | Kontakt löschen, in Nextcloud und lokal – nur nach Rückfrage (ja/nein); vorher wird eine Sicherungskopie (.vcf) angelegt |
+| `kontakt wiederherstellen <Name>` | Gelöschten Kontakt bis 30 Tage nach dem Löschen zurückholen, in Nextcloud und lokal – nur nach Rückfrage; einen bestehenden Kontakt überschreibt das nie. Ein Foto kommt nur zurück, wenn über Saleria gelöscht wurde |
+| `gelöschte kontakte` | Liste der zurückholbaren Kontakte, Auswahl per Nummer |
 | `kontakte sync` | Nextcloud CardDAV Sync (bidirektional); die Meldung nennt nur, was sich geändert hat, sonst „alles aktuell“; in Nextcloud gelöschte Kontakte werden auch lokal entfernt, bei mehr als 5 auf einmal erst nach Rückfrage |
 | `kontakte sync pull` | Nur Nextcloud → lokal (gleicher Lösch-Abgleich) |
 | `kontakte sync reset` | Alles lokal löschen + frischer Pull, Rolle und Anrede bleiben erhalten – nur nach Rückfrage |

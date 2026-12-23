@@ -692,6 +692,8 @@ class RemoteCommandHandler:
                 for command, keywords in handler.keywords.items():
                     if command in existing_commands:
                         continue
+                    if handler.keyword_yields.get(command) in existing_commands:
+                        continue
                     for keyword in keywords:
                         kw_pattern = rf"(?<!\w){re.escape(keyword)}(?!\w)"
                         if re.search(kw_pattern, original_normalized):

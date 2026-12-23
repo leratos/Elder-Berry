@@ -44,6 +44,12 @@ class FakeCardDAV:
         self.delete_status: int | None = None
         self.delete_error: Exception | None = None
         self.delete_applies_before_error = False
+        #: F20: PUT-Antwort oder -Fehler einspielen (vor/nach dem Schreiben).
+        self.put_status: int | None = None
+        self.put_error: Exception | None = None
+        self.put_applies_before_error = False
+        #: F20 (B5): sabre/dav kann die Karte beim Speichern verändern.
+        self.on_store: Callable[[str], str] | None = None
         self.get_error: Exception | None = None
         self.propfind_error: Exception | None = None
         self.fail_get: set[str] = set()
@@ -118,9 +124,25 @@ class FakeCardDAV:
             return MagicMock(status_code=412)
         if "If-Match" in hdrs and hdrs["If-Match"] != self.etags.get(href):
             return MagicMock(status_code=412)
-        self.cards[href] = content.decode("utf-8")
+        if self.put_error is not None and not self.put_applies_before_error:
+            raise self.put_error
+        if self.put_status is not None:
+            return MagicMock(status_code=self.put_status)
+        text = content.decode("utf-8")
+        created = href not in self.cards
+        if created:
+            # Wie CardDavBackend::createCard (NC 35): ohne UID abgelehnt,
+            # vorhandene UID -> 409.
+            uid = CardDAVSyncClient.uid_of(text)
+            if not uid:
+                return MagicMock(status_code=415)
+            if any(CardDAVSyncClient.uid_of(c) == uid for c in self.cards.values()):
+                return MagicMock(status_code=409)
+        self.cards[href] = self.on_store(text) if self.on_store else text
         self.etags[href] = f'"e{next(self._counter)}"'
-        return MagicMock(status_code=204)
+        if self.put_error is not None:
+            raise self.put_error
+        return MagicMock(status_code=201 if created else 204)
 
     def delete(self, url: str, headers: Any = None, **kw: Any) -> Any:
         href = url[len(HOST):]

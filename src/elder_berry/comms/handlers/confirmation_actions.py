@@ -239,6 +239,20 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
             outcome_hint="Ob gelöscht wurde, zeigt der nächste Sync.",
         )
 
+    async def _execute_contact_restore(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """F20 E4: gelöschten Kontakt wiederherstellen (Nextcloud und lokal)."""
+        await self._execute_contact_action(
+            msg,
+            action,
+            method="execute_restore_confirmed",
+            failure="Kontakt wiederherstellen fehlgeschlagen",
+            outcome_hint="Ob der Kontakt wieder da ist, zeigt der nächste Sync.",
+        )
+
     async def _execute_contact_sync_prune(
         self,
         msg: IncomingMessage,

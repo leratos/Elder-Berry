@@ -260,6 +260,17 @@ class CommandHandler(ABC):
         return {}
 
     @property
+    def keyword_yields(self) -> dict[str, str]:
+        """Keyword-Kandidaten, die hinter einem anderen Command zurücktreten.
+
+        Returns:
+            Dict von command_name → Command desselben Handlers. Liegt dieser
+            schon als Kandidat vor, entsteht für ``command_name`` kein
+            Keyword-Kandidat.
+        """
+        return {}
+
+    @property
     def command_descriptions(self) -> list[str]:
         """Kompakte Beschreibungen aller Commands dieses Handlers.
 

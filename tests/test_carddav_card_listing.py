@@ -164,6 +164,9 @@ def test_update_and_delete_card_without_extension(client, store) -> None:
     r = nc.run(lambda: handler.execute("contact_delete", "kontakt löschen Probe"))
     assert "In Nextcloud und bei mir löschen?" in r.text
     done = nc.run(lambda: handler.execute_delete_confirmed(r.pending_data))
-    assert done.text == "🗑️ Probe gelöscht (Nextcloud und lokal)."
+    assert done.text == (
+        "🗑️ Probe gelöscht (Nextcloud und lokal).\n"
+        "Zurückholen geht 30 Tage lang mit 'kontakt wiederherstellen Probe'."
+    )
     assert nc.files() == ["anna.vcf"] and store.find_by_name(USER, "Probe") is None
     assert nc.deletes[0][0] == f"{BASE}{UUID}"

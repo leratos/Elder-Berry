@@ -8,6 +8,7 @@ typisiert (Vererbung), damit Cross-Block-Zugriffe auflösen.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -134,7 +135,7 @@ class ListPickMixin(BridgeHandlerBase):
             )
             return
 
-        list_ref, _items = active
+        list_ref, items = active
         # get_item ist 1-basiert, validiert Out-of-Range mit None
         # (Etappe-1-Journal-Hinweis: kein idx-1 hier).
         item = self._conversation_lists.get_item(msg.sender, list_ref, index)
@@ -145,8 +146,31 @@ class ListPickMixin(BridgeHandlerBase):
                 f"(Typ '{list_type}'). Schau nochmal nach.",
             )
             return
+        if self._is_ambiguous_name_pick(msg.body or "", item, items):
+            await self._channel.send_text(
+                msg.room_id,
+                f"Zu '{item['name']}' gibt es mehrere Einträge -- bitte mit Nummer.",
+            )
+            return
 
         await self._dispatch_pick(msg, list_type, item)
+
+    @staticmethod
+    def _is_ambiguous_name_pick(body: str, item: Any, items: list[Any]) -> bool:
+        """F20 E3: LLM löst einen Namen auf, der mehrfach in der Liste steht.
+
+        Dann nicht still den ersten nehmen. Nennt die Nachricht eine Zahl oder
+        keinen Teil des Namens ("die mit Foto"), gilt die Wahl des LLM. Nur
+        für contact_restore: Dort steht dieselbe Person bewusst mehrfach.
+        """
+        if not isinstance(item, dict) or item.get("command_name") != "contact_restore":
+            return False
+        name = str(item.get("name", "")).casefold()
+        same = [i for i in items if str(i.get("name", "")).casefold() == name]
+        if len(same) < 2 or re.search(r"\d", body):
+            return False
+        words = set(re.findall(r"\w+", body.casefold()))
+        return bool(words & set(re.findall(r"\w+", name)))
 
     async def _dispatch_pick(
         self,
