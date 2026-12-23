@@ -196,6 +196,19 @@ def test_client_num_ctx_is_kept():
     assert ollama.bodies[-1]["options"] == {"num_ctx": 8192, "temperature": 0.3}
 
 
+def test_client_num_ctx_value_not_logged(caplog):
+    """CodeQL py/log-injection (PR #460): der Client-Wert erscheint nicht im Log."""
+    caplog.set_level(logging.INFO)
+    secret = "x" * 30000  # zu lang für 2049 -> auch die WARNING-Zeile prüfen
+    body = {**_chat(secret), "options": {"num_ctx": 2049}}
+    with _client(_Ollama(), num_ctx=12288) as c:
+        assert c.post("/llm/chat", headers=HDR, json=body).status_code == 200
+    assert "2049" not in caplog.text
+    assert "num_ctx Client" in caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("num_ctx Client" in w and "kürzt" in w for w in warnings)
+
+
 def test_prompt_too_long_warns_without_content(caplog):
     caplog.set_level(logging.INFO)
     secret = "GEHEIM" + "x" * 30000  # ~10.000 Tokens > 4096

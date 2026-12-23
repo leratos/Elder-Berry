@@ -277,15 +277,19 @@ def create_llm_router(
         # #1889 F2: immer eine feste Kontextlänge (sonst Ollama-Default 4096 ->
         # stille Kürzung; wechselnde Werte -> Modell-Neuladen je Anfrage).
         options = body.setdefault("options", {})
+        client_ctx = "num_ctx" in options
         ctx = options.setdefault("num_ctx", configured_num_ctx())
+        # CodeQL py/log-injection (PR #460): den Client-Wert nie loggen, auch
+        # wenn er als int validiert ist -- nur den eigenen Wert oder "Client".
+        ctx_log = "Client" if client_ctx else str(configured_num_ctx())
         estimated = estimate_prompt_tokens(body["messages"])
         if estimated + ANSWER_TOKEN_RESERVE > ctx:
             logger.warning(
-                "Tower-LLM: Prompt ~%d Tokens + %d Antwort > num_ctx %d -- "
+                "Tower-LLM: Prompt ~%d Tokens + %d Antwort > num_ctx %s -- "
                 "Ollama kürzt den Prompt (tower_llm_num_ctx erhöhen)",
                 estimated,
                 ANSWER_TOKEN_RESERVE,
-                ctx,
+                ctx_log,
             )
         if busy.locked():
             return _error(429, "Tower-LLM ist mit einer anderen Anfrage beschäftigt")
@@ -324,12 +328,12 @@ def create_llm_router(
         )
         prompt_tokens = data.get("prompt_eval_count")
         logger.info(
-            "Tower-LLM: %s, %.1f s, %s Tokens, Prompt %s Tokens, num_ctx %d",
+            "Tower-LLM: %s, %.1f s, %s Tokens, Prompt %s Tokens, num_ctx %s",
             configured,
             duration,
             tokens,
             prompt_tokens if isinstance(prompt_tokens, int) else "?",
-            ctx,
+            ctx_log,
         )
         return JSONResponse(
             {
