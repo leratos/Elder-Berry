@@ -51,13 +51,17 @@ class DescribableContact(Protocol):
     """Merkmale für :meth:`ContactDeleteFlow.describe` (Kontakt oder Kopie)."""
 
     @property
-    def name(self) -> str: ...
+    def name(self) -> str:
+        """Anzeigename."""
     @property
-    def role(self) -> str: ...
+    def role(self) -> str:
+        """Rolle, leer wenn keine."""
     @property
-    def phone(self) -> str: ...
+    def phone(self) -> str:
+        """Erste Telefonnummer, leer wenn keine."""
     @property
-    def address(self) -> str: ...
+    def address(self) -> str:
+        """Freitext-Adresse mit PLZ und Ort."""
 
 
 def restore_hint(name: str) -> str:

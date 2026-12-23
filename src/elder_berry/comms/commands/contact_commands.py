@@ -351,7 +351,7 @@ class ContactCommandHandler(CommandHandler):
             "kontakt löschen <Name> – Kontakt löschen, in Nextcloud und lokal "
             "(mit Rückfrage)",
             "kontakt wiederherstellen <Name> – gelöschten Kontakt zurückholen, "
-            "bis 30 Tage nach dem Löschen (mit Rückfrage)",
+            + "bis 30 Tage nach dem Löschen (mit Rückfrage)",
             "gelöschte kontakte – Liste der zurückholbaren Kontakte",
             "kontakte sync – Kontakte mit Nextcloud synchronisieren",
             "kontakte sync pull – Nur Nextcloud → lokal",

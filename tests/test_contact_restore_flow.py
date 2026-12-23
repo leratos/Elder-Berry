@@ -122,7 +122,8 @@ def test_roundtrip_after_delete_in_nextcloud_has_no_photo(env) -> None:
     assert env.local() is None
     question = env.ask()
     assert ", ohne Foto. In Nextcloud" in question.text
-    assert env.yes(question).success
+    done = env.yes(question)
+    assert done.success
     lisa = env.local()
     assert (lisa.role, lisa.formality, lisa.notes) == ("Freundin", "locker", "wichtige Person")
     assert "alles aktuell" in str(env.sync()) and len(env.nc.puts) == 1
@@ -130,8 +131,10 @@ def test_roundtrip_after_delete_in_nextcloud_has_no_photo(env) -> None:
 
 def test_roundtrip_local_only_contact(env) -> None:
     env.store.add(USER, "Lisa", role="Nachbarin")
-    assert "Zurückholen geht 30 Tage" in env.delete("Lisa").text
-    assert env.yes(env.ask()).success
+    done = env.delete("Lisa")
+    assert "Zurückholen geht 30 Tage" in done.text
+    done = env.yes(env.ask())
+    assert done.success
     assert env.local().role == "Nachbarin" and len(env.nc.cards) == 2
 
 
@@ -139,7 +142,8 @@ def test_card_without_uid(env) -> None:
     env.nc.add("lisa.vcf", vc("", "Lisa", PHOTO))
     env.sync()
     env.delete("Lisa")
-    assert env.yes(env.ask()).success
+    done = env.yes(env.ask())
+    assert done.success
     [(href, _)] = env.nc.puts
     assert "\r\nUID:elderberry-restored-" in env.nc.cards[href]
     assert env.local().vcard_uid.startswith("elderberry-restored-")
@@ -150,14 +154,16 @@ def test_card_without_uid(env) -> None:
 def test_card_changed_by_server_is_what_counts_locally(env) -> None:
     env.backup(LISA)
     env.nc.on_store = lambda t: t.replace("wichtige Person", "vom Server")
-    assert env.yes(env.ask()).success
+    done = env.yes(env.ask())
+    assert done.success
     assert env.local().notes == "vom Server"
 
 
 @pytest.mark.parametrize("uid", ["a/b", "../../x", "mit Leer zeichen", "Müller", "a?b#c%2e"])
 def test_uid_never_reaches_the_address(env, uid: str) -> None:
     env.backup(vc(uid, "Lisa"))
-    assert env.yes(env.ask()).success
+    done = env.yes(env.ask())
+    assert done.success
     [(href, _)] = env.nc.puts
     assert href.startswith(f"{BASE}elderberry-restored-") and href.endswith(".vcf")
     assert "/" not in href[len(BASE):] and ".." not in href
@@ -186,7 +192,8 @@ def test_local_contact_appears_before_ja(env, fields) -> None:
     env.backup(LISA)
     question = env.ask()
     env.store.add(USER, **fields)
-    assert "gibt es schon" in env.yes(question).text
+    done = env.yes(question)
+    assert "gibt es schon" in done.text
     assert env.nc.puts == []
 
 
@@ -255,7 +262,8 @@ def test_lost_answer_but_written(env) -> None:
     env.backup(LISA)
     env.nc.put_error = httpx.ReadTimeout("weg")
     env.nc.put_applies_before_error = True
-    assert env.yes(env.ask()).text == "🗂️ Lisa ist wieder da (Nextcloud und lokal)."
+    done = env.yes(env.ask())
+    assert done.text == "🗂️ Lisa ist wieder da (Nextcloud und lokal)."
 
 
 def test_lost_answer_not_written(env) -> None:
@@ -273,10 +281,12 @@ def test_unclear_answer_then_second_ja_makes_no_copy(env, card: str) -> None:
     env.nc.put_applies_before_error = True
     env.nc.get_error = httpx.ConnectError("weg")
     # Die Prüfung vor dem PUT braucht hier kein GET (UID unbekannt).
-    assert "unklar, bitte in Nextcloud prüfen" in env.yes(question).text
+    done = env.yes(question)
+    assert "unklar, bitte in Nextcloud prüfen" in done.text
     assert env.local() is None and len(env.nc.cards) == 2
     env.nc.put_error = env.nc.get_error = None
-    assert "ist schon in Nextcloud" in env.yes(question).text
+    done = env.yes(question)
+    assert "ist schon in Nextcloud" in done.text
     assert len(env.nc.cards) == 2
 
 
@@ -315,7 +325,8 @@ def test_busy_sync_keeps_question_open(env) -> None:
         busy = env.yes(question)
     assert busy.pending_confirmation and busy.pending_data == question.pending_data
     assert env.nc.puts == []
-    assert env.yes(busy).success
+    done = env.yes(busy)
+    assert done.success
 
 
 def test_nextcloud_not_connected(env) -> None:
@@ -405,7 +416,8 @@ def test_delete_hint_only_on_success(env) -> None:
     env.nc.add("lisa.vcf", LISA)
     env.sync()
     env.nc.delete_status = 403
-    assert "Zurückholen" not in env.delete("Lisa").text
+    done = env.delete("Lisa")
+    assert "Zurückholen" not in done.text
 
 
 def test_uid_of_is_exact() -> None:
