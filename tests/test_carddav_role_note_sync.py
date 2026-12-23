@@ -220,6 +220,28 @@ class TestFirstLink:
         result = _sync(nc, client, store)
         assert result.errors and _lisa(store).notes == "nur lokal"
         assert _card(nc).note.value == "aus NC"
+        # Codex PR #462: auch keine Neuanlage als Duplikat.
+        assert nc.files() == ["l.vcf"] and nc.puts == []
+        assert _lisa(store).vcard_uid == ""
+
+    @pytest.mark.parametrize("second", ["NOTE:von B", "NOTE:"])
+    def test_second_card_same_name_does_not_take_pending_link(self, client, store, second) -> None:
+        """Codex PR #462: A wartet auf die Notiz, B darf nicht dazwischen."""
+        store.add(USER, "Lisa", notes="nur lokal")
+        nc = FakeCardDAV({"a.vcf": vc("a", "Lisa"), "b.vcf": vc("b", "Lisa", second)})
+        result = _sync(nc, client, store)
+        assert (result.pushed, result.created, result.skipped) == (1, 0, 1)
+        assert _card(nc, "a.vcf").note.value == "nur lokal"
+        assert nc.cards[f"{BASE}b.vcf"] == vc("b", "Lisa", second)
+        assert (_lisa(store).vcard_uid, _lisa(store).notes) == ("a", "nur lokal")
+
+    def test_failed_backup_blocks_second_card_too(self, client, store, tmp_path) -> None:
+        (tmp_path / "deleted_contacts").write_text("kein Ordner")
+        store.add(USER, "Lisa", notes="nur lokal")
+        nc = FakeCardDAV({"a.vcf": vc("a", "Lisa", "NOTE:von A"), "b.vcf": vc("b", "Lisa")})
+        result = _sync(nc, client, store)
+        assert result.errors and nc.puts == []
+        assert (_lisa(store).vcard_uid, _lisa(store).notes) == ("", "nur lokal")
 
     def test_same_note_links_without_backup(self, client, store, tmp_path) -> None:
         store.add(USER, "Lisa", notes="gleich")

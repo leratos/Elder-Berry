@@ -229,6 +229,9 @@ class _PullOutcome:
     fill_notes: dict[int, str] = field(default_factory=dict)
     """Kontakt-id → vcard_uid: Erstverknüpfung mit leerer NOTE. Die lokale
     Notiz ist noch zu übertragen, erst dann wird verknüpft (F19 E2)."""
+    failed_ids: set[int] = field(default_factory=set)
+    """Kontakte, deren Übernahme scheiterte: in diesem Lauf weder einer
+    weiteren Karte zuordnen noch pushen (sonst Duplikat, Codex PR #462)."""
 
 
 # ── Client ─────────────────────────────────────────────────────────────
@@ -1213,6 +1216,8 @@ class CardDAVSyncClient:
         # Phase 2: Push lokal gesetzte Felder (lokal → NC)
         to_push = []
         for c in contact_store.list_all(user_id, limit=None):
+            if c.id in pulled.failed_ids:
+                continue  # steht schon als Fehler im Ergebnis
             if c.id in pulled.fill_notes:
                 # Erstverknüpfung: die UID steht lokal erst nach dem PUT.
                 to_push.append(replace(c, vcard_uid=pulled.fill_notes[c.id]))
@@ -1351,6 +1356,20 @@ class CardDAVSyncClient:
                     )
                 if not existing and name:
                     existing = contact_store.find_by_name(user_id, name)
+                    if existing and (
+                        existing.id in outcome.fill_notes
+                        or existing.id in outcome.failed_ids
+                    ):
+                        # Schon einer früheren Karte zugeordnet, lokal steht
+                        # deren UID nur noch nicht (Codex PR #462).
+                        logger.warning(
+                            "Pull %s: vCard %s nicht übernommen (zweite vCard "
+                            "gleichen Namens, Verknüpfung noch offen)",
+                            existing.name,
+                            vcard_uid,
+                        )
+                        result.skipped += 1
+                        continue
                     if existing and not self._may_relink(
                         existing, vcard_uid, remote_uids, listing_complete
                     ):
@@ -1379,6 +1398,7 @@ class CardDAVSyncClient:
                 )
                 if existing is not None:
                     result.touched_ids.add(existing.id)
+                    outcome.failed_ids.add(existing.id)
         return outcome
 
     def _update_from_remote(
