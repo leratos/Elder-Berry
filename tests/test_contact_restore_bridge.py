@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -14,11 +15,14 @@ from elder_berry.tools.deleted_contact_archive import DeletedContactArchive  # n
 from tests.fake_carddav import vc  # noqa: E402
 from tests.test_contact_delete_bridge import USER, _say, env  # noqa: E402, F401
 
+#: Eigene id je Kopie: Die Windows-Uhr liefert sonst gleiche Dateinamen.
+_BACKUP_IDS = itertools.count(100)
+
 
 def _backup(store, text: str, days_ago: int = 0) -> None:
     when = datetime.now(timezone.utc) - timedelta(days=days_ago)
     folder = store.db_path.parent / "deleted_contacts"
-    DeletedContactArchive(folder, clock=lambda: when).save(5, text)
+    DeletedContactArchive(folder, clock=lambda: when).save(next(_BACKUP_IDS), text)
 
 
 def _pick(assistant, index: int) -> None:

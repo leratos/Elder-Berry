@@ -6,6 +6,7 @@ Ablehnung ohne UID. Kein Nachweis gegen die Produktivinstanz.
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -42,6 +43,8 @@ class Env:
 
     def __init__(self, tmp_path: Path) -> None:
         self.tmp_path = tmp_path
+        #: Eigene id je Kopie: Die Windows-Uhr liefert sonst gleiche Dateinamen.
+        self._backup_ids = itertools.count(100)
         self.store = make_store(tmp_path)
         self.nc = FakeCardDAV({"anna.vcf": vc("uuid-a", "Anna")})
         self.client = make_client()
@@ -66,10 +69,10 @@ class Env:
         data = dict(question.pending_data)
         return self.nc.run(lambda: self.handler.execute_delete_confirmed(data))
 
-    def backup(self, text: str, days_ago: float = 0, contact_id: int = 99) -> str:
+    def backup(self, text: str, days_ago: float = 0) -> str:
         when = datetime.now(timezone.utc) - timedelta(days=days_ago)
         folder = self.tmp_path / "deleted_contacts"
-        return DeletedContactArchive(folder, clock=lambda: when).save(contact_id, text).stem
+        return DeletedContactArchive(folder, clock=lambda: when).save(next(self._backup_ids), text).stem
 
     def local(self, name: str = "Lisa"):
         return self.store.find_by_name(USER, name)
