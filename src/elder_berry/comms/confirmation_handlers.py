@@ -126,6 +126,8 @@ class ConfirmationHandler(
             await self._execute_contact_update(msg, action)
         elif action.action_type == "contact_delete":
             await self._execute_contact_delete(msg, action)
+        elif action.action_type == "contact_restore":
+            await self._execute_contact_restore(msg, action)
         elif action.action_type == "contact_sync_prune":
             await self._execute_contact_sync_prune(msg, action)
         elif action.action_type == "contact_sync_reset":

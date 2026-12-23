@@ -9,6 +9,8 @@ Commands:
 - kontakte suche <Begriff>                   → Volltextsuche
 - kontakt löschen <Name>                     → Löschen (F17, mit Rückfrage,
                                                in Nextcloud und lokal)
+- kontakt wiederherstellen [<Name>]          → Zurückholen (F20, mit Rückfrage);
+                                               ohne Namen: Liste
 - kontakte sync [pull]                       → CardDAV-Sync (push → normaler
                                                Sync, #1808); fehlen mehr als
                                                5 Kontakte in NC: Rückfrage
@@ -34,6 +36,13 @@ from elder_berry.comms.commands.base import (
     HandlerContext,
 )
 from elder_berry.comms.commands.contact_delete_flow import ContactDeleteFlow
+from elder_berry.comms.commands.contact_restore_flow import ContactRestoreFlow
+from elder_berry.comms.commands.contact_restore_patterns import (
+    CONTACT_RESTORE_PATTERNS,
+    NOT_DELETED_LIST,
+    NOT_RESTORE_AFTER_KONTAKT,
+    parse_restore_target,
+)
 from elder_berry.comms.commands.contact_update_flow import ContactUpdateFlow
 from elder_berry.tools.contact_change import FORMALITY_FOERMLICH, FORMALITY_LOCKER
 from elder_berry.comms.commands.contact_update_parser import (
@@ -60,6 +69,8 @@ CONTACT_ADD_PATTERN = re.compile(
     r"|lösche\b|loeschen\b|loesche\b|entfernen\b|entferne\b|suche?\b|sync\b)"
     # F17 E1: "kontakt: Lisa, löschen" ist eine Löschung, kein Anlegen.
     r"(?![^\n]*\b(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\s*[.!?]*\s*$)"
+    + NOT_RESTORE_AFTER_KONTAKT  # F20 E2
+    +
     # F16 E1: "kontakt #20 …" und "kontakt <Name>: feld=wert" sind Änderungen
     # (contact_update), kein Anlegen -- sonst Doppel-Kandidat im Router.
     r"(?!#)(?![^,:=\n]+:\s*\+?[\wäöüÄÖÜß-]+(?::\w+)?\s*[=:])"
@@ -83,7 +94,7 @@ CONTACT_WHO_PATTERN = re.compile(
 CONTACT_LOOKUP_PATTERN = re.compile(
     r"^(?:was\s+wei(?:ss|ß)t?\s+du\s+(?:zu|über)\s+(?:(?:meinen?|den|dem)\s+)?(?:kontakt\s+)?(.+?)"
     # #1644 T-E6: "zeig (mir) (meine) termine ..." ist die Terminliste
-    r"|(?:zeig|info|details)\s+(?:mir\s+)?(?!(?:(?:meine|die|alle)\s+)?termine?\b)"
+    r"|(?:zeig|info|details)\s+" + NOT_DELETED_LIST + r"(?:mir\s+)?(?!(?:(?:meine|die|alle)\s+)?termine?\b)"
     r"(?:zu\s+|von\s+)?(?:kontakt\s+)?(.+?)"
     # F16 E1 (#1781 P2): Änderungsverben und "feld=wert"/"feld: wert" gehören
     # zu contact_update -- früher schluckte dieser Zweig "kontakt ändern …".
@@ -92,7 +103,8 @@ CONTACT_LOOKUP_PATTERN = re.compile(
     # gehören zu contact_delete -- früher fielen sie hier ans LLM durch (B5).
     r"(?!(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\b)"
     r"(?![^\n]*\b(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\s*[.!?]*\s*$)"
-    r"(?![^\n]*[=:])(?:info\s+)?(?:#(\d+)|(\S+.+?)))\??\s*$",
+    + NOT_RESTORE_AFTER_KONTAKT  # F20 E2
+    + r"(?![^\n]*[=:])(?:info\s+)?(?:#(\d+)|(\S+.+?)))\??\s*$",
     re.IGNORECASE,
 )
 
@@ -265,6 +277,7 @@ class ContactCommandHandler(CommandHandler):
                 for pattern in CONTACT_UPDATE_NATURAL_PATTERNS
             ),
             *((pattern, "contact_delete", False, False) for pattern in CONTACT_DELETE_PATTERNS),
+            *((pattern, "contact_restore", False, False) for pattern in CONTACT_RESTORE_PATTERNS),
             (CONTACT_FIELD_QUERY_PATTERN, "contact_field_query", False, False),
             (CONTACT_GROUP_PATTERN, "contact_group", False, False),
             (CONTACT_WHO_PATTERN, "contact_who", False, False),
@@ -305,12 +318,22 @@ class ContactCommandHandler(CommandHandler):
                 "kontakt entfernen",
                 "lösche kontakt",
             ],
+            "contact_restore": [
+                "kontakt wiederherstellen",
+                "gelöschte kontakte",
+                "gelöschten kontakte",
+            ],
             "contact_update": [
                 "kontakt ändern",
                 "kontakt bearbeiten",
                 "kontakt aktualisieren",
             ],
         }
+
+    @property
+    def keyword_yields(self) -> dict[str, str]:
+        """F20 E2: "gelöschte kontakte" ist nicht auch die Kontaktliste."""
+        return {"kontakte": "contact_restore"}
 
     @property
     def command_descriptions(self) -> list[str]:
@@ -327,6 +350,9 @@ class ContactCommandHandler(CommandHandler):
             "kontakte gruppe <Name> – Kontakte einer Gruppe anzeigen",
             "kontakt löschen <Name> – Kontakt löschen, in Nextcloud und lokal "
             "(mit Rückfrage)",
+            "kontakt wiederherstellen <Name> – gelöschten Kontakt zurückholen, "
+            "bis 30 Tage nach dem Löschen (mit Rückfrage)",
+            "gelöschte kontakte – Liste der zurückholbaren Kontakte",
             "kontakte sync – Kontakte mit Nextcloud synchronisieren",
             "kontakte sync pull – Nur Nextcloud → lokal",
             "kontakte sync reset – Alles lokal löschen + frisch aus Nextcloud "
@@ -346,6 +372,7 @@ class ContactCommandHandler(CommandHandler):
             "contact_lookup": self._cmd_lookup,
             "contact_search": self._cmd_search,
             "contact_delete": self._cmd_delete,
+            "contact_restore": self._cmd_restore,
             "contact_sync": self._cmd_sync,
             "contact_field_query": self._cmd_field_query,
             "contact_group": self._cmd_group,
@@ -905,6 +932,18 @@ class ContactCommandHandler(CommandHandler):
         assert self._store is not None
         return ContactDeleteFlow(self._store, self._default_user_id, self._carddav_sync)
 
+    def _cmd_restore(self, raw_text: str) -> CommandResult:
+        """Gelöschten Kontakt zurückholen (F20): Liste oder Rückfrage."""
+        return self._restore_flow().select(parse_restore_target(raw_text))
+
+    def execute_restore_confirmed(self, data: dict[str, Any]) -> CommandResult:
+        """Nach "ja": Wiederherstellen ausführen (confirmation_handlers)."""
+        return self._restore_flow().confirm(data)
+
+    def _restore_flow(self) -> ContactRestoreFlow:
+        assert self._store is not None
+        return ContactRestoreFlow(self._store, self._default_user_id, self._carddav_sync)
+
     @staticmethod
     def _delete_needs_input(text: str) -> CommandResult:
         return CommandResult(
@@ -1209,6 +1248,8 @@ HELP_SECTION_CONTACT = """Kontakte:
   wer ist <Name>? -- Kontakt abrufen
   kontakte / kontakte suche <Begriff>
   kontakt loeschen <Name> -- Kontakt loeschen (mit Rueckfrage, auch in Nextcloud)
+  kontakt wiederherstellen <Name> -- geloeschten Kontakt zurueckholen (30 Tage, mit Rueckfrage)
+  geloeschte kontakte -- Liste der zurueckholbaren Kontakte
   kontakte sync [pull] / kontakte sync reset (mit Rueckfrage)
   wann hat <Name> geburtstag? / was ist die adresse von <Name>?"""
 

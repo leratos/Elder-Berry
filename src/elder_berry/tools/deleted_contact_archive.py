@@ -1,4 +1,4 @@
-"""DeletedContactArchive – Sicherungskopie vor jedem Kontakt-Löschen (F17 E3).
+"""DeletedContactArchive – Sicherungskopien gelöschter Kontakte (F17 E3, F20 E1).
 
 Vor JEDEM Entfernen eines Kontakts (Löschen mit Rückfrage, Lösch-Abgleich
 beim Sync, Reset) wird eine .vcf-Datei im Ordner ``deleted_contacts`` neben
@@ -12,8 +12,13 @@ sein.
 - Ordner 0700, Datei 0600 (unter Windows wirkt chmod nur eingeschränkt).
 - Aufbewahrung 30 Tage; :meth:`cleanup` läuft beim nächsten Sync und wirft
   nie.
-- Wiederherstellen: Datei in Nextcloud Contacts importieren, dann
-  "kontakte sync". Einen eigenen Befehl dafür gibt es nicht.
+- Wiederherstellen: "kontakt wiederherstellen <Name>" (F20,
+  :class:`ContactRestoreFlow`). Gelesen wird über :meth:`list_entries` und
+  :meth:`load`; die Kopie bleibt danach bis zum Ablauf liegen.
+- Nicht jede Datei ist eine Löschung: Der Sync sichert hier auch Kontakte,
+  deren Notiz er ersetzt (F19 E2).
+- Die Dateien tragen keine user_id. Der Ordner gilt für den einen Nutzer der
+  Installation.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from elder_berry.tools.archived_contact import ArchivedContact
 from elder_berry.tools.fetched_vcard import FILENAME_UID_PREFIX
 
 if TYPE_CHECKING:
@@ -45,7 +51,9 @@ RETENTION_DAYS = 30
 ARCHIVE_DIR_NAME = "deleted_contacts"
 
 _STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
-_FILE_RE = re.compile(r"^(\d{8}T\d{12}Z)-(\d+)\.vcf$")
+_KEY = r"([0-9]{8}T[0-9]{12}Z)-([0-9]+)"
+_KEY_RE = re.compile(_KEY)
+_FILE_RE = re.compile(rf"^{_KEY}\.vcf$")
 
 
 class DeletedContactArchiveError(Exception):
@@ -53,7 +61,7 @@ class DeletedContactArchiveError(Exception):
 
 
 class DeletedContactArchive:
-    """Schreibt und räumt die .vcf-Sicherungskopien gelöschter Kontakte."""
+    """Schreibt, liest und räumt die .vcf-Sicherungskopien gelöschter Kontakte."""
 
     def __init__(
         self,
@@ -135,6 +143,51 @@ class DeletedContactArchive:
             ) from exc
         return self.save(contact.id, text)
 
+    def list_entries(self) -> list[ArchivedContact]:
+        """Alle lesbaren, nicht abgelaufenen Kopien, neueste zuerst. Wirft nie."""
+        try:
+            if not self._dir.is_dir():
+                return []
+            names = [path.name for path in self._dir.iterdir()]
+        except OSError as exc:
+            logger.warning("Sicherungskopien nicht lesbar: %s", exc)
+            return []
+        entries = [
+            entry
+            for name in names
+            if _FILE_RE.fullmatch(name)
+            and (entry := self.load(name.removesuffix(".vcf"))) is not None
+        ]
+        return sorted(entries, key=lambda e: (e.deleted_at, e.contact_id), reverse=True)
+
+    def load(self, key: str) -> ArchivedContact | None:
+        """Kopie zu ``key`` ("<Zeitstempel>-<id>") oder None.
+
+        Der Pfad entsteht nur aus dem vollständig geprüften key, nie aus
+        freiem Nutzer- oder LLM-Text. None auch bei abgelaufener, fehlender
+        oder nicht lesbarer Datei und bei Symlinks.
+        """
+        match = _KEY_RE.fullmatch(key)
+        if match is None:
+            return None
+        path = self._dir / f"{key}.vcf"
+        try:
+            deleted_at = self._written_at(match.group(1))
+            if deleted_at < self._cutoff():
+                return None
+            if path.is_symlink() or not path.is_file():
+                return None
+            # newline="": der Text muss zeichengleich bleiben.
+            with path.open(encoding="utf-8", newline="") as fh:
+                text = fh.read()
+            return ArchivedContact.parse(key, deleted_at, int(match.group(2)), text)
+        except UnicodeDecodeError:
+            # Eigener Zweig: Die Meldung enthielte sonst Dateiinhalt.
+            logger.warning("Sicherungskopie %s übersprungen: kein UTF-8", path.name)
+        except (OSError, ValueError) as exc:
+            logger.warning("Sicherungskopie %s übersprungen: %s", path.name, exc)
+        return None
+
     def cleanup(self) -> int:
         """Sicherungskopien älter als die Aufbewahrung löschen. Wirft nie.
 
@@ -144,16 +197,13 @@ class DeletedContactArchive:
         try:
             if not self._dir.is_dir():
                 return 0
-            cutoff = self._clock().astimezone(timezone.utc) - self._retention
+            cutoff = self._cutoff()
             removed = 0
             for path in self._dir.iterdir():
                 match = _FILE_RE.match(path.name)
                 if match is None:
                     continue
-                written = datetime.strptime(match.group(1), _STAMP_FORMAT).replace(
-                    tzinfo=timezone.utc
-                )
-                if written < cutoff:
+                if self._written_at(match.group(1)) < cutoff:
                     path.unlink()
                     removed += 1
             if removed:
@@ -162,6 +212,13 @@ class DeletedContactArchive:
         except (OSError, ValueError) as exc:
             logger.warning("Sicherungskopien aufräumen fehlgeschlagen: %s", exc)
             return 0
+
+    def _cutoff(self) -> datetime:
+        return self._clock().astimezone(timezone.utc) - self._retention
+
+    @staticmethod
+    def _written_at(stamp: str) -> datetime:
+        return datetime.strptime(stamp, _STAMP_FORMAT).replace(tzinfo=timezone.utc)
 
     def _ensure_dir(self) -> None:
         self._dir.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -149,7 +149,10 @@ def test_local_contact_got_uid_meanwhile(nc, store, client) -> None:
 def test_ja_deletes_with_if_match_then_local(nc, store, client, lisa, tmp_path) -> None:
     r = _ask(nc, store, client, lisa)
     done = _confirm(nc, store, client, r.pending_data)
-    assert done.text == "🗑️ Lisa gelöscht (Nextcloud und lokal)."
+    assert done.text == (
+        "🗑️ Lisa gelöscht (Nextcloud und lokal).\n"
+        "Zurückholen geht 30 Tage lang mit 'kontakt wiederherstellen Lisa'."
+    )
     href, headers = nc.deletes[0]
     assert href == f"{BASE}lisa.vcf"
     assert headers["If-Match"] == r.pending_data["etag"]

@@ -91,7 +91,8 @@ INITIATIVE_CONFIRM_WORDS = frozenset(
 #    sofort OHNE eigene PendingConfirmation -- sie duerfen daher nie ueber
 #    den Initiativ-Pfad laufen. contact_delete loescht seit F17
 #    (elder-berry#1906) nicht mehr ohne Rueckfrage, bleibt aber gesperrt:
-#    Loeschen ist nicht umkehrbar.
+#    Loeschen ist nicht umkehrbar. contact_restore (F20,
+#    elder-berry#1945) fehlt ebenfalls bewusst: Es schreibt nach Nextcloud.
 # 3) "Anlegen" muss wirklich NUR anlegen: Ein Upsert waere ein verdeckter
 #    Schreib-/Ueberschreibbefehl (contact_add war bis #1788 einer und hat
 #    u.a. Telefon/E-Mail eines bestehenden Kontakts geleert, #1781 STOPP-3).

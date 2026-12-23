@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from elder_berry.comms.commands.base import CommandResult
 from elder_berry.tools.deleted_contact_archive import (
+    RETENTION_DAYS,
     DeletedContactArchive,
     DeletedContactArchiveError,
 )
@@ -44,6 +45,27 @@ MODE_LOCAL = "local"
 _CITY_RE = re.compile(r"\b\d{4,5}\s+([^,]+)")
 
 _NOTHING = "Ich habe nichts gelöscht."
+
+
+class DescribableContact(Protocol):
+    """Merkmale für :meth:`ContactDeleteFlow.describe` (Kontakt oder Kopie)."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def role(self) -> str: ...
+    @property
+    def phone(self) -> str: ...
+    @property
+    def address(self) -> str: ...
+
+
+def restore_hint(name: str) -> str:
+    """Zweite Zeile jeder Erfolgsmeldung (F20 E6)."""
+    return (
+        f"\nZurückholen geht {RETENTION_DAYS} Tage lang mit "
+        f"'kontakt wiederherstellen {name}'."
+    )
 
 
 class ContactDeleteFlow:
@@ -112,7 +134,7 @@ class ContactDeleteFlow:
         )
 
     @staticmethod
-    def describe(contact: Contact) -> str:
+    def describe(contact: DescribableContact) -> str:
         """Name plus Merkmale zum Wiedererkennen (Rolle, Telefon, Ort)."""
         features: list[str] = []
         if contact.role:
@@ -190,7 +212,9 @@ class ContactDeleteFlow:
             )
         logger.info("Kontakt löschen %s: nur lokal gelöscht", current.name)
         return CommandResult(
-            command=COMMAND, success=True, text=f"🗑️ {current.name} gelöscht (nur bei mir)."
+            command=COMMAND,
+            success=True,
+            text=f"🗑️ {current.name} gelöscht (nur bei mir)." + restore_hint(current.name),
         )
 
     def _confirm_nc_gone(self, data: dict[str, Any]) -> CommandResult:
@@ -290,7 +314,11 @@ class ContactDeleteFlow:
                     "nicht entfernen. Der nächste Sync räumt das auf."
                 ),
             )
-        return CommandResult(command=COMMAND, success=True, text=success_text.format(name=name))
+        return CommandResult(
+            command=COMMAND,
+            success=True,
+            text=success_text.format(name=name) + restore_hint(name),
+        )
 
     def _backup(
         self, contact_id: int, *, text: str | None = None, contact: Contact | None = None

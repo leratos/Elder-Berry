@@ -71,7 +71,10 @@ def test_nextcloud_contact_ja_deletes_both(env) -> None:
     assert "In Nextcloud und bei mir löschen? (ja/nein)" in ch.sent[-1]
     assert nc.deletes == []
     _say(nc, bridge, "ja")
-    assert ch.sent[-1] == "🗑️ Lisa gelöscht (Nextcloud und lokal)."
+    assert ch.sent[-1] == (
+        "🗑️ Lisa gelöscht (Nextcloud und lokal).\n"
+        "Zurückholen geht 30 Tage lang mit 'kontakt wiederherstellen Lisa'."
+    )
     assert nc.files() == ["anna.vcf"] and store.find_by_name(USER, "Lisa") is None
     assert bridge._pending.get(USER) is None
 

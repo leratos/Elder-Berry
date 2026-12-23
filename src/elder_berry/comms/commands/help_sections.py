@@ -184,6 +184,8 @@ Briefing:
   kontakte – Alle Kontakte anzeigen
   kontakte suche <Begriff> – Kontakt suchen
   kontakt löschen <Name> – Kontakt löschen (mit Rückfrage, auch in Nextcloud)
+  kontakt wiederherstellen <Name> – Gelöschten Kontakt zurückholen (30 Tage, mit Rückfrage)
+  gelöschte kontakte – Liste der zurückholbaren Kontakte
   kontakte sync – Kontakte mit Nextcloud synchronisieren
   kontakte sync pull – Nur Nextcloud → lokal
   kontakte sync reset – Alles neu aus Nextcloud laden (mit Rückfrage)""",
