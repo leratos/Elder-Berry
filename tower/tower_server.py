@@ -74,21 +74,30 @@ class _Engines:
         self.stt = None  # FasterWhisperEngine | None
         self.actions = None  # WindowsActionController | None
         self._monitor_index = 1  # Aktiver Monitor für Computer Use / Screenshot
+        # #1889 F1: Hat die Tower-TTS eine Referenzstimme? (/status, Selfcheck)
+        self.tts_voice_configured = False
 
-    def init_tts(self) -> None:
-        """Initialisiert CoquiTTSEngine mit Default-Konfiguration."""
+    def init_tts(self, voices_dir: Path | None = None) -> None:
+        """Initialisiert CoquiTTSEngine mit der Saleria-Stimme aus dem Repo.
+
+        #1889 F1: Früher ``Path("data/voices")`` (relativ zum Arbeitsverzeichnis,
+        existiert nicht) mit Dateinamen als Schlüssel -> jede Synthese scheiterte
+        mit "Kein Speaker-WAV verfügbar" (500). Jetzt wie in den anderen Modi
+        über die SaleriaEngine: Schlüssel = Emotions-Name, Default = neutral.
+        """
         from elder_berry.tts.coqui_engine import CoquiTTSEngine
 
-        voice_dir = Path("data/voices")
-        voice_map = {}
-        if voice_dir.exists():
-            for wav in voice_dir.glob("*.wav"):
-                voice_map[wav.stem] = wav
-            logger.info("TTS Voice-Map: %s", list(voice_map.keys()))
-
-        default_wav = voice_map.get("neutral") or (
-            next(iter(voice_map.values())) if voice_map else None
-        )
+        voice_map, default_wav = load_saleria_voices(voices_dir)
+        self.tts_voice_configured = default_wav is not None
+        if default_wav is None:
+            logger.warning(
+                "Tower-TTS: keine Stimme konfiguriert (keine Saleria-WAVs gefunden) "
+                "-- Sprachausgabe über den Tower scheitert."
+            )
+        else:
+            logger.info(
+                "Tower-TTS: Stimme %s, %d Emotionen", default_wav.name, len(voice_map)
+            )
 
         self.tts = CoquiTTSEngine(
             voice_map=voice_map,
@@ -123,6 +132,32 @@ class _Engines:
             self.stt = None
             logger.info("FasterWhisperEngine entladen")
         self.actions = None
+
+
+def load_saleria_voices(
+    voices_dir: Path | None = None,
+) -> tuple[dict[str, Path], Path | None]:
+    """Voice-Map (Emotions-Name -> WAV) und Default-Stimme der Saleria.
+
+    Quelle wie in ``start_saleria._init_local_tts``: ``saleria.yaml`` +
+    ``src/elder_berry/tts/voices/`` (bzw. ``voices_dir`` für Tests). Default
+    ist ``neutral``, sonst die erste vorhandene. Fehler -> leere Map.
+    """
+    try:
+        from elder_berry.character.base import Emotion
+        from elder_berry.character.saleria import SaleriaEngine
+
+        engine = SaleriaEngine(voices_dir=voices_dir)
+    except Exception as exc:  # noqa: BLE001 -- Start darf daran nicht scheitern
+        logger.warning("Tower-TTS: Saleria-Stimmen nicht ladbar (%s)", type(exc).__name__)
+        return {}, None
+    voice_map: dict[str, Path] = {}
+    for emotion in Emotion:
+        sample = engine.get_voice_sample(emotion)
+        if sample is not None:
+            voice_map[emotion.value] = sample
+    default = voice_map.get("neutral") or next(iter(voice_map.values()), None)
+    return voice_map, default
 
 
 engines = _Engines()
@@ -356,6 +391,7 @@ async def status():
         "online": True,
         "hostname": socket.gethostname(),
         "tts_available": engines.tts is not None,
+        "tts_voice_configured": engines.tts_voice_configured,
         "stt_available": engines.stt is not None,
         "actions_available": engines.actions is not None,
     }

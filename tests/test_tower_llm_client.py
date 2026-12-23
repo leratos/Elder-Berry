@@ -62,7 +62,9 @@ class _Tower:
         app.state.tower_token = TOKEN
         app.include_router(
             create_llm_router(
-                model=tower_model, transport=httpx.MockTransport(self.ollama.handler)
+                model=tower_model,
+                transport=httpx.MockTransport(self.ollama.handler),
+                num_ctx=12288,
             )
         )
         self.client = TestClient(app)

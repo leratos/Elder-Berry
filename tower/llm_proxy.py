@@ -46,6 +46,14 @@ MAX_BODY_BYTES = 512 * 1024
 GENERATION_TIMEOUT = 120.0
 TAGS_TIMEOUT = 3.0
 MAX_NUM_CTX = 32768
+#: #1889 F2: Ollama-Default (4096) kürzte den Saleria-Prompt (5840-7051 Tokens
+#: gemessen) still auf 2050. 12288 = Prompt + Antwort mit Reserve (P0 #1890).
+DEFAULT_NUM_CTX = 12288
+MIN_NUM_CTX = 2048
+#: Grobe Schätzung für die Kürzungswarnung: gemessen ~3,2 Zeichen/Token
+#: (deutscher Saleria-Prompt); 3 ist bewusst konservativ.
+CHARS_PER_TOKEN = 3
+ANSWER_TOKEN_RESERVE = 512
 ALLOWED_ROLES = frozenset({"system", "user", "assistant"})
 ALLOWED_TOP_LEVEL = frozenset({"model", "messages", "options"})
 MAX_MESSAGES = 64
@@ -83,6 +91,51 @@ def load_llm_model() -> str:
     if stored_raw:
         logger.warning("tower_llm_model im SecretStore ungültig -- ignoriert")
     return DEFAULT_LLM_MODEL
+
+
+def _parse_num_ctx(raw: object) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return None
+    return value if MIN_NUM_CTX <= value <= MAX_NUM_CTX else None
+
+
+def load_num_ctx() -> int:
+    """Kontextlänge für Ollama (Env -> SecretStore -> Default), #1889 F2.
+
+    Env ``ELDER_BERRY_TOWER_LLM_NUM_CTX`` -> SecretStore ``tower_llm_num_ctx``
+    -> :data:`DEFAULT_NUM_CTX`. Gültig: 2048 bis 32768, sonst Default + WARNING.
+    """
+    raw_env = os.environ.get("ELDER_BERRY_TOWER_LLM_NUM_CTX", "")
+    if raw_env.strip():
+        value = _parse_num_ctx(raw_env)
+        if value is not None:
+            return value
+        logger.warning(
+            "ELDER_BERRY_TOWER_LLM_NUM_CTX ungültig -- Default %d", DEFAULT_NUM_CTX
+        )
+    try:
+        from elder_berry.core.secret_store import SecretStore
+
+        stored = SecretStore().get_or_none("tower_llm_num_ctx")
+    except Exception as exc:  # noqa: BLE001 -- SecretStore optional
+        logger.debug("SecretStore für tower_llm_num_ctx nicht verfügbar: %s", exc)
+        stored = None
+    if stored:
+        value = _parse_num_ctx(stored)
+        if value is not None:
+            return value
+        logger.warning("tower_llm_num_ctx ungültig -- Default %d", DEFAULT_NUM_CTX)
+    return DEFAULT_NUM_CTX
+
+
+def estimate_prompt_tokens(messages: list[dict[str, str]]) -> int:
+    """Grobe Token-Schätzung (Zeichen/3 + kleiner Overhead je Nachricht)."""
+    chars = sum(len(m["content"]) for m in messages)
+    return chars // CHARS_PER_TOKEN + 4 * len(messages)
 
 
 def validate_chat_request(payload: Any) -> dict[str, Any]:
@@ -156,10 +209,18 @@ def create_llm_router(
     ollama_url: str = OLLAMA_LOCAL_URL,
     generation_timeout: float = GENERATION_TIMEOUT,
     transport: httpx.AsyncBaseTransport | None = None,
+    num_ctx: int | None = None,
 ) -> APIRouter:
     """Baut den ``/llm``-Router (DI für Tests: Modell, Ollama-URL, Timeout, Transport)."""
     router = APIRouter(prefix="/llm")
     resolved: dict[str, str] = {}
+    resolved_ctx: dict[str, int] = {}
+
+    def configured_num_ctx() -> int:
+        if "ctx" not in resolved_ctx:
+            resolved_ctx["ctx"] = _parse_num_ctx(num_ctx) or load_num_ctx()
+        return resolved_ctx["ctx"]
+
     base = ollama_url.rstrip("/")
     busy = asyncio.Lock()
 
@@ -213,6 +274,23 @@ def create_llm_router(
         if not model_names_match(body["model"], configured):
             return _error(403, "Modell nicht erlaubt")
         body["model"] = configured
+        # #1889 F2: immer eine feste Kontextlänge (sonst Ollama-Default 4096 ->
+        # stille Kürzung; wechselnde Werte -> Modell-Neuladen je Anfrage).
+        options = body.setdefault("options", {})
+        client_ctx = "num_ctx" in options
+        ctx = options.setdefault("num_ctx", configured_num_ctx())
+        # CodeQL py/log-injection (PR #460): den Client-Wert nie loggen, auch
+        # wenn er als int validiert ist -- nur den eigenen Wert oder "Client".
+        ctx_log = "Client" if client_ctx else str(configured_num_ctx())
+        estimated = estimate_prompt_tokens(body["messages"])
+        if estimated + ANSWER_TOKEN_RESERVE > ctx:
+            logger.warning(
+                "Tower-LLM: Prompt ~%d Tokens + %d Antwort > num_ctx %s -- "
+                "Ollama kürzt den Prompt (tower_llm_num_ctx erhöhen)",
+                estimated,
+                ANSWER_TOKEN_RESERVE,
+                ctx_log,
+            )
         if busy.locked():
             return _error(429, "Tower-LLM ist mit einer anderen Anfrage beschäftigt")
         async with busy:
@@ -248,7 +326,15 @@ def create_llm_router(
         tokens = (
             data.get("eval_count") if isinstance(data.get("eval_count"), int) else None
         )
-        logger.info("Tower-LLM: %s, %.1f s, %s Tokens", configured, duration, tokens)
+        prompt_tokens = data.get("prompt_eval_count")
+        logger.info(
+            "Tower-LLM: %s, %.1f s, %s Tokens, Prompt %s Tokens, num_ctx %s",
+            configured,
+            duration,
+            tokens,
+            prompt_tokens if isinstance(prompt_tokens, int) else "?",
+            ctx_log,
+        )
         return JSONResponse(
             {
                 "model": configured,

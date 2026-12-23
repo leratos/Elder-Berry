@@ -523,6 +523,10 @@ class SelfcheckCommandHandler(CommandHandler):
                     tower_online = True
                 suffix = f" ({detail})" if detail else ""
                 checks.append(f"✅ {label}{suffix}")
+                if key == "tower_agent" and not self._tower_tts_voice_ok(svc):
+                    # #1889 F1: Tower erreichbar, aber TTS ohne Referenzstimme.
+                    checks.append("⚠️ Tower-TTS: keine Stimme konfiguriert")
+                    warnings += 1
             elif key in optional_services:
                 suffix = f": {detail}" if detail else ""
                 checks.append(f"⚠️ {label}{suffix} (optional)")
@@ -533,6 +537,22 @@ class SelfcheckCommandHandler(CommandHandler):
                 errors += 1
 
         return warnings, errors
+
+    @staticmethod
+    def _tower_tts_voice_ok(svc: Any) -> bool:
+        """False nur, wenn der Tower ausdrücklich ``tts_voice_configured: false``
+        meldet (TTS geladen, aber ohne Stimme). Ältere Tower ohne das Feld und
+        Fehler zählen als ok -- die Erreichbarkeit prüft schon ``_probe_service``.
+        """
+        try:
+            headers = svc._auth_headers() if hasattr(svc, "_auth_headers") else {}
+            r = httpx.get(f"http://{svc.host}/status", timeout=3.0, headers=headers)
+            data = r.json() if r.status_code == 200 else {}
+        except Exception:  # noqa: BLE001 -- Zusatzinfo, darf nie kippen
+            return True
+        if not isinstance(data, dict) or not data.get("tts_available"):
+            return True
+        return data.get("tts_voice_configured") is not False
 
     @staticmethod
     def _probe_service(key: str, svc: Any) -> tuple[bool, str]:
