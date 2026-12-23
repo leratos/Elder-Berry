@@ -7,9 +7,12 @@ Commands:
 - wer ist <Name>?                           → Kontakt abrufen
 - kontakte                                   → Alle Kontakte auflisten
 - kontakte suche <Begriff>                   → Volltextsuche
-- kontakt löschen #<ID>                      → Per ID löschen
-- kontakt löschen <Name>                     → Per Name löschen
-- kontakte sync [pull|reset]                 → CardDAV-Sync (push → normaler Sync, #1808)
+- kontakt löschen <Name>                     → Löschen (F17, mit Rückfrage,
+                                               in Nextcloud und lokal)
+- kontakte sync [pull]                       → CardDAV-Sync (push → normaler
+                                               Sync, #1808); fehlen mehr als
+                                               5 Kontakte in NC: Rückfrage
+- kontakte sync reset                        → Alles neu laden (mit Rückfrage)
 - wann hat <Name> geburtstag?               → Feld-Abfrage
 - was ist die adresse von <Name>?           → Feld-Abfrage
 - kontakte gruppe <Name>                     → Gruppen-Listing
@@ -30,6 +33,7 @@ from elder_berry.comms.commands.base import (
     CommandResult,
     HandlerContext,
 )
+from elder_berry.comms.commands.contact_delete_flow import ContactDeleteFlow
 from elder_berry.comms.commands.contact_update_flow import ContactUpdateFlow
 from elder_berry.tools.contact_change import FORMALITY_FOERMLICH, FORMALITY_LOCKER
 from elder_berry.comms.commands.contact_update_parser import (
@@ -39,7 +43,7 @@ from elder_berry.comms.commands.contact_update_parser import (
 )
 
 if TYPE_CHECKING:
-    from elder_berry.tools.carddav_sync import CardDAVSyncClient
+    from elder_berry.tools.carddav_sync import CardDAVSyncClient, SyncResult
     from elder_berry.tools.contact_store import Contact, ContactStore
 
 logger = logging.getLogger(__name__)
@@ -52,7 +56,9 @@ CONTACT_SYNC_PATTERN = re.compile(
 CONTACT_ADD_PATTERN = re.compile(
     r"^(?:neuer?\s+)?kontakt[:\s]+"
     r"(?!ändern\b|aendern\b|bearbeiten\b|update\b|aktualisieren\b|löschen\b"
-    r"|lösche\b|suche?\b|sync\b)"
+    r"|lösche\b|loeschen\b|loesche\b|entfernen\b|entferne\b|suche?\b|sync\b)"
+    # F17 E1: "kontakt: Lisa, löschen" ist eine Löschung, kein Anlegen.
+    r"(?![^\n]*\b(?:löschen|loeschen|entfernen)\s*$)"
     # F16 E1: "kontakt #20 …" und "kontakt <Name>: feld=wert" sind Änderungen
     # (contact_update), kein Anlegen -- sonst Doppel-Kandidat im Router.
     r"(?!#)(?![^,:=\n]+:\s*\+?[\wäöüÄÖÜß-]+(?::\w+)?\s*[=:])"
@@ -81,6 +87,10 @@ CONTACT_LOOKUP_PATTERN = re.compile(
     # F16 E1 (#1781 P2): Änderungsverben und "feld=wert"/"feld: wert" gehören
     # zu contact_update -- früher schluckte dieser Zweig "kontakt ändern …".
     r"|kontakt\s+(?!(?:ändern|aendern|bearbeiten|update|aktualisieren)\b)"
+    # F17 E1: Löschformen ("kontakt entfernen Lisa", "kontakt Lisa löschen")
+    # gehören zu contact_delete -- früher fielen sie hier ans LLM durch (B5).
+    r"(?!(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\b)"
+    r"(?![^\n]*\b(?:löschen|loeschen|entfernen)\s*$)"
     r"(?![^\n]*[=:])(?:info\s+)?(?:#(\d+)|(\S+.+?)))\??\s*$",
     re.IGNORECASE,
 )
@@ -93,10 +103,50 @@ CONTACT_SEARCH_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-CONTACT_DELETE_PATTERN = re.compile(
-    r"^kontakte?\s+(?:löschen|lösche|entferne?)\s+(?:#(\d+)|(.+))$",
+# F17 E1 (elder-berry#1906): alle Formen führen zu contact_delete, das nie
+# direkt löscht, sondern nur fragt (ContactDeleteFlow). "lösche Lisa" ohne das
+# Wort Kontakt bekommt bewusst KEIN Pattern (Termin/Notiz/Mail möglich).
+_DELETE_VERB_FIRST = r"(?:lösche|lösch|loesche|entferne)"
+
+CONTACT_DELETE_ALL_PATTERN = re.compile(
+    rf"^(?:{_DELETE_VERB_FIRST}\s+alle\s+kontakte"
+    r"|kontakte?\s+(?:löschen|loeschen|entfernen)\s+alle)\s*$",
     re.IGNORECASE,
 )
+
+CONTACT_DELETE_PATTERN = re.compile(
+    r"^kontakte?\s+(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\s+"
+    r"(?:#(\d+)|(.+))$",
+    re.IGNORECASE,
+)
+
+CONTACT_DELETE_VERB_FIRST_PATTERN = re.compile(
+    rf"^{_DELETE_VERB_FIRST}\s+(?:(?:den|meinen)\s+)?kontakt\s+(?:#(\d+)|(.+))$",
+    re.IGNORECASE,
+)
+
+CONTACT_DELETE_VERB_LAST_PATTERN = re.compile(
+    r"^kontakt:?\s+(?!(?:löschen|loeschen|lösche|loesche|entfernen|entferne)\b)"
+    r"(?:#(\d+)|(.+?)),?\s+(?:löschen|loeschen|entfernen)$",
+    re.IGNORECASE,
+)
+
+CONTACT_DELETE_FROM_PATTERN = re.compile(
+    rf"^{_DELETE_VERB_FIRST}\s+(.+?)\s+aus\s+"
+    r"(?:(?:meinen|den)\s+kontakten|dem\s+adressbuch)$",
+    re.IGNORECASE,
+)
+
+CONTACT_DELETE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    CONTACT_DELETE_ALL_PATTERN,
+    CONTACT_DELETE_PATTERN,
+    CONTACT_DELETE_VERB_FIRST_PATTERN,
+    CONTACT_DELETE_VERB_LAST_PATTERN,
+    CONTACT_DELETE_FROM_PATTERN,
+)
+
+#: Bremse-Rückfrage: ab so vielen fehlenden Kontakten Namen kürzen (E4).
+_PRUNE_NAMES_SHOWN = 10
 
 # Natürliche Feld-Abfragen
 # E4.3: Nur explizite Feldmarker (Geburtstag, Adresse, Telefon, Mailadresse),
@@ -212,7 +262,7 @@ class ContactCommandHandler(CommandHandler):
                 (pattern, "contact_update", False, False)
                 for pattern in CONTACT_UPDATE_NATURAL_PATTERNS
             ),
-            (CONTACT_DELETE_PATTERN, "contact_delete", False, False),
+            *((pattern, "contact_delete", False, False) for pattern in CONTACT_DELETE_PATTERNS),
             (CONTACT_FIELD_QUERY_PATTERN, "contact_field_query", False, False),
             (CONTACT_GROUP_PATTERN, "contact_group", False, False),
             (CONTACT_WHO_PATTERN, "contact_who", False, False),
@@ -273,10 +323,12 @@ class ContactCommandHandler(CommandHandler):
             "kontakte – Alle Kontakte auflisten",
             "kontakte suche <Begriff> – Kontakt suchen",
             "kontakte gruppe <Name> – Kontakte einer Gruppe anzeigen",
-            "kontakt löschen #<ID> – Kontakt löschen",
+            "kontakt löschen <Name> – Kontakt löschen, in Nextcloud und lokal "
+            "(mit Rückfrage)",
             "kontakte sync – Kontakte mit Nextcloud synchronisieren",
             "kontakte sync pull – Nur Nextcloud → lokal",
-            "kontakte sync reset – Alles löschen + frischer Pull",
+            "kontakte sync reset – Alles lokal löschen + frisch aus Nextcloud "
+            "laden (mit Rückfrage)",
         ]
 
     def execute(self, command: str, raw_text: str) -> CommandResult:
@@ -462,12 +514,14 @@ class ContactCommandHandler(CommandHandler):
         contacts: list[Contact],
         header: str,
         command_for: Callable[[Contact], str] | None = None,
+        command_name: str | None = None,
     ) -> CommandResult:
         """Nummerierte Kontaktliste ohne "#id" + list_type contact_pick (E3a).
 
         Die interne id steckt nur im Listeneintrag. ``command_for`` liefert für
         einen begonnenen Vorgang (z.B. Änderung) den Befehl, mit dem der Pick
-        ihn fortsetzt (E3b) -- ohne zweiten Draft-Speicher.
+        ihn fortsetzt (E3b) -- ohne zweiten Draft-Speicher. ``command_name``
+        nennt das Kommando dazu (F17: contact_delete; ohne -> contact_update).
         """
         lines = [header]
         items: list[dict[str, Any]] = []
@@ -476,6 +530,8 @@ class ContactCommandHandler(CommandHandler):
             item: dict[str, Any] = {"id": c.id, "name": c.name}
             if command_for is not None:
                 item["command"] = command_for(c)
+                if command_name is not None:
+                    item["command_name"] = command_name
             items.append(item)
         lines.append("Welchen nehmen? Nummer oder Name.")
         return CommandResult(
@@ -784,32 +840,71 @@ class ContactCommandHandler(CommandHandler):
         )
 
     def _cmd_delete(self, raw_text: str) -> CommandResult:
+        """Kontakt löschen (F17 E2): nie direkt, immer erst eine Rückfrage.
+
+        Exakter Name -> Frage. Volltexttreffer -> IMMER nummerierte Liste,
+        deren Pick in die Frage führt. Kein Treffer -> needs_input.
+        """
         assert self._store is not None  # caller filtered
-        match = CONTACT_DELETE_PATTERN.match(raw_text.strip())
-        if not match:
-            return CommandResult(
-                command="contact_delete",
-                success=False,
-                text="Format: kontakt löschen #<ID> oder <Name>",
-            )
-        id_str = match.group(1)
-        name_str = match.group(2)
-        if id_str:
-            ok = self._store.delete(int(id_str))
-            label = f"#{id_str}"
-        else:
-            ok = self._store.delete_by_name(self._default_user_id, name_str.strip())
-            label = name_str.strip()
-        if ok:
-            return CommandResult(
-                command="contact_delete",
-                success=True,
-                text=f"📇 Kontakt {label} gelöscht.",
-            )
+        target = self._parse_delete_target(raw_text)
+        if target is None:
+            return self._delete_needs_input("Format: kontakt löschen <Name>")
+        kind, value = target
+        if kind == "all":
+            return self._delete_needs_input("Ich lösche Kontakte nur einzeln.")
+        user_id = self._default_user_id
+        if kind == "id":
+            contact = self._store.get_for_user(user_id, int(value))
+            if contact is None:
+                return self._delete_needs_input("Diesen Kontakt finde ich nicht.")
+            return self._delete_flow().propose(contact)
+        exact = self._store.find_by_name(user_id, value)
+        if exact is not None:
+            return self._delete_flow().propose(exact)
+        hits = self._store.search(user_id, value, limit=5)
+        if not hits:
+            return self._delete_needs_input(f"Keinen Kontakt '{value}' gefunden.")
+        return self._contact_list_result(
+            "contact_delete",
+            hits,
+            "🗑️ Welchen Kontakt soll ich löschen?",
+            command_for=lambda c: f"kontakt löschen #{c.id}",
+            command_name="contact_delete",
+        )
+
+    @staticmethod
+    def _parse_delete_target(raw_text: str) -> tuple[str, str] | None:
+        """("all"|"id"|"name", Wert) aus einer Löschform oder None."""
+        text = raw_text.strip()
+        if CONTACT_DELETE_ALL_PATTERN.match(text):
+            return ("all", "")
+        for pattern in CONTACT_DELETE_PATTERNS[1:]:
+            match = pattern.match(text)
+            if match is None:
+                continue
+            groups = [g for g in match.groups() if g]
+            if len(match.groups()) == 2 and match.group(1):
+                return ("id", match.group(1))
+            name = (groups[-1] if groups else "").strip().rstrip(".!?").strip()
+            if not name:
+                return None
+            if name.casefold() in ("alle", "alle kontakte"):
+                return ("all", "")
+            return ("name", name)
+        return None
+
+    def execute_delete_confirmed(self, data: dict[str, Any]) -> CommandResult:
+        """Nach "ja": bestätigte Löschung ausführen (confirmation_handlers)."""
+        return self._delete_flow().confirm(data)
+
+    def _delete_flow(self) -> ContactDeleteFlow:
+        assert self._store is not None
+        return ContactDeleteFlow(self._store, self._default_user_id, self._carddav_sync)
+
+    @staticmethod
+    def _delete_needs_input(text: str) -> CommandResult:
         return CommandResult(
-            command="contact_delete",
-            success=False,
-            text=f"Kontakt {label} nicht gefunden.",
+            command="contact_delete", success=False, text=text, kind="needs_input"
         )
 
     def _cmd_sync(self, raw_text: str) -> CommandResult:
@@ -826,15 +921,14 @@ class ContactCommandHandler(CommandHandler):
         direction = match.group(1).lower() if match and match.group(1) else None
         user_id = self._default_user_id
         prefix = ""
+        if direction == "reset":
+            # F17 E5 (B4): Reset löscht rein lokale Kontakte endgültig --
+            # nie ohne Rückfrage, auch nicht vom LLM formuliert.
+            return self._reset_question()
 
         try:
             if direction == "pull":
                 result = self._carddav_sync.pull_into(self._store, user_id)
-            elif direction == "reset":
-                result = self._carddav_sync.reset_and_pull(
-                    self._store,
-                    user_id,
-                )
             else:
                 # #1808 V2: keine eigene Push-Richtung mehr. "sync push"
                 # schrieb ALLE vCards neu und legte in NC gelöschte Kontakte
@@ -846,12 +940,7 @@ class ContactCommandHandler(CommandHandler):
                     )
                 result = self._carddav_sync.sync(self._store, user_id)
         except CardDAVSyncBusy:
-            return CommandResult(
-                command="contact_sync",
-                success=False,
-                text="📇 Kontakt-Sync läuft bereits, bitte kurz warten.",
-                kind="needs_input",
-            )
+            return self._sync_busy()
         except Exception as exc:
             logger.error("CardDAV Sync fehlgeschlagen: %s", exc)
             return CommandResult(
@@ -861,9 +950,137 @@ class ContactCommandHandler(CommandHandler):
             )
 
         text = f"{prefix}📇 Kontakte-Sync abgeschlossen: {result}"
+        text += self._sync_details(result)
+        if result.pending_deletions:
+            return self._prune_question(text, result)
+        return CommandResult(command="contact_sync", success=True, text=text)
+
+    @staticmethod
+    def _sync_details(result: SyncResult) -> str:
+        """Lösch-Abgleich (F17 E4) und Fehler als Zusatzzeilen."""
+        text = ""
+        if result.deleted_names:
+            text += "\nIn Nextcloud gelöscht, auch hier entfernt: " + ", ".join(
+                result.deleted_names
+            )
+        if result.empty_listing:
+            text += (
+                "\n⚠️ Nextcloud hat ein leeres Adressbuch geliefert. Ich habe lokal "
+                "nichts entfernt."
+            )
+        if result.errors:
+            text += "\n⚠️ Fehler:\n" + "\n".join(f"  - {e}" for e in result.errors)
+        return text
+
+    @staticmethod
+    def _prune_question(text: str, result: SyncResult) -> CommandResult:
+        """Bremse gegriffen (E4): Rückfrage mit Anzahl und Namen."""
+        names = [name for _, name in result.pending_deletions]
+        shown = ", ".join(names[:_PRUNE_NAMES_SHOWN])
+        if len(names) > _PRUNE_NAMES_SHOWN:
+            shown += f" und {len(names) - _PRUNE_NAMES_SHOWN} weitere"
+        question = (
+            f"\n🗑️ In Nextcloud fehlen {len(names)} Kontakte: {shown}. "
+            "Auch bei mir entfernen? (ja/nein)"
+        )
+        return CommandResult(
+            command="contact_sync",
+            success=True,
+            text=text + question,
+            pending_confirmation=True,
+            pending_data={
+                "action_type": "contact_sync_prune",
+                "uids": [uid for uid, _ in result.pending_deletions],
+            },
+        )
+
+    def _reset_question(self) -> CommandResult:
+        """E5: Anzahl lokaler Kontakte und die rein lokalen, die verloren gehen."""
+        assert self._store is not None
+        contacts = self._store.list_all(self._default_user_id, limit=None)
+        local_only = [c.name for c in contacts if not c.vcard_uid]
+        lost = (
+            f"Nur bei mir gespeichert und danach weg: {', '.join(local_only)} "
+            "(ich lege vorher eine Sicherungskopie an)."
+            if local_only
+            else "Kontakte, die es nur bei mir gibt, sind keine dabei."
+        )
+        return CommandResult(
+            command="contact_sync",
+            success=True,
+            text=(
+                f"⚠️ Reset: Ich lösche alle {len(contacts)} Kontakte bei mir und lade "
+                f"sie neu aus Nextcloud. {lost} Fortfahren? (ja/nein)"
+            ),
+            pending_confirmation=True,
+            pending_data={"action_type": "contact_sync_reset"},
+        )
+
+    def execute_prune_confirmed(self, data: dict[str, Any]) -> CommandResult:
+        """Nach "ja" zur Bremse: neuer Abgleich, nur bestätigte UIDs (E4)."""
+        assert self._store is not None
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy, CardDAVSyncError
+
+        if not self._carddav_sync:
+            return self.not_configured("contact_sync", "CardDAV-Sync (Nextcloud)")
+        uids = {str(u) for u in data.get("uids", [])}
+        try:
+            result = self._carddav_sync.prune_confirmed(
+                self._store, self._default_user_id, uids
+            )
+        except CardDAVSyncBusy:
+            return self._sync_busy(data)
+        except CardDAVSyncError as exc:
+            logger.warning("Lösch-Abgleich (bestätigt) fehlgeschlagen: %s", exc)
+            return CommandResult(
+                command="contact_sync",
+                success=False,
+                text=f"Abgleich fehlgeschlagen ({exc}). Ich habe nichts entfernt.",
+            )
+        if not result.deleted_names:
+            text = "📇 Nichts entfernt: Die Kontakte fehlen inzwischen nicht mehr in Nextcloud."
+            text += self._sync_details(result)
+        else:
+            text = f"📇 Abgleich abgeschlossen: {result}" + self._sync_details(result)
+        return CommandResult(command="contact_sync", success=True, text=text)
+
+    def execute_reset_confirmed(self, data: dict[str, Any]) -> CommandResult:
+        """Nach "ja" zum Reset (E5): reset_and_pull mit allen Abbrüchen."""
+        assert self._store is not None
+        from elder_berry.tools.carddav_sync import CardDAVSyncBusy, CardDAVSyncError
+
+        if not self._carddav_sync:
+            return self.not_configured("contact_sync", "CardDAV-Sync (Nextcloud)")
+        try:
+            result = self._carddav_sync.reset_and_pull(self._store, self._default_user_id)
+        except CardDAVSyncBusy:
+            return self._sync_busy(data)
+        except CardDAVSyncError as exc:
+            logger.warning("Kontakt-Reset abgebrochen: %s", exc)
+            return CommandResult(command="contact_sync", success=False, text=f"⚠️ {exc}")
+        text = f"📇 Reset abgeschlossen: {result}"
         if result.errors:
             text += "\n⚠️ Fehler:\n" + "\n".join(f"  - {e}" for e in result.errors)
         return CommandResult(command="contact_sync", success=True, text=text)
+
+    @staticmethod
+    def _sync_busy(data: dict[str, Any] | None = None) -> CommandResult:
+        """Sync belegt. Mit ``data``: Bestätigung bleibt offen."""
+        if data is None:
+            return CommandResult(
+                command="contact_sync",
+                success=False,
+                text="📇 Kontakt-Sync läuft bereits, bitte kurz warten.",
+                kind="needs_input",
+            )
+        return CommandResult(
+            command="contact_sync",
+            success=False,
+            text="Der Kontakt-Sync läuft gerade, bitte gleich nochmal 'ja'.",
+            kind="needs_input",
+            pending_confirmation=True,
+            pending_data=dict(data),
+        )
 
     # ------------------------------------------------------------------
     # Parsing
@@ -982,8 +1199,8 @@ HELP_SECTION_CONTACT = """Kontakte:
   <Name>s Rolle ist jetzt <Rolle> / <Name>s Anrede ist jetzt locker|foermlich
   wer ist <Name>? -- Kontakt abrufen
   kontakte / kontakte suche <Begriff>
-  kontakt loeschen #<ID>
-  kontakte sync [pull|reset]
+  kontakt loeschen <Name> -- Kontakt loeschen (mit Rueckfrage, auch in Nextcloud)
+  kontakte sync [pull] / kontakte sync reset (mit Rueckfrage)
   wann hat <Name> geburtstag? / was ist die adresse von <Name>?"""
 
 

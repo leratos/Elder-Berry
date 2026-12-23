@@ -124,6 +124,12 @@ class ConfirmationHandler(
             await self._execute_privacy_enable(msg, action)
         elif action.action_type == "contact_update":
             await self._execute_contact_update(msg, action)
+        elif action.action_type == "contact_delete":
+            await self._execute_contact_delete(msg, action)
+        elif action.action_type == "contact_sync_prune":
+            await self._execute_contact_sync_prune(msg, action)
+        elif action.action_type == "contact_sync_reset":
+            await self._execute_contact_sync_reset(msg, action)
         elif action.action_type == "recipe_save":
             await self._execute_recipe_save(msg, action)
         else:

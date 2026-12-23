@@ -1302,7 +1302,11 @@ class TestNoRecreate:
     """V1: Für Kontakte mit vcard_uid wird NIE neu angelegt."""
 
     def test_sync_does_not_resurrect_contact_deleted_in_nc(self, client, cstore):
-        """#1806 S-B: Leiche mit Adresse (in Push-Auswahl), vCard in NC weg."""
+        """#1806 S-B: Leiche mit Adresse (in Push-Auswahl), vCard in NC weg.
+
+        F17 E4 (elder-berry#1906): neuer Vertrag -- der Kontakt wird lokal
+        entfernt. Weiterhin KEINE Neuanlage in NC.
+        """
         nc = _FakeNC({"a.vcf": _vc("uuid-a", "Anna")})
         cstore.add(USER_ID, "Anna", vcard_uid="uuid-a")
         cstore.add(
@@ -1313,18 +1317,23 @@ class TestNoRecreate:
 
         assert nc.files() == ["a.vcf"]  # keine elderberry-Kopie
         assert nc.puts == []
-        assert result.skipped == 1
         assert result.pushed == 0
-        assert cstore.find_by_name(USER_ID, "Nadine Zuhause").vcard_uid == "4a4ff1ca"
+        assert result.deleted == 1
+        assert result.deleted_names == ["Nadine Zuhause"]
+        assert cstore.find_by_name(USER_ID, "Nadine Zuhause") is None
 
     def test_second_sync_keeps_uid_no_relink_to_copy(self, client, cstore):
-        """Früher: Kopie angelegt, nächster Pull hängte lokal per Name um."""
+        """Früher: Kopie angelegt, nächster Pull hängte lokal per Name um.
+
+        F17 E4: lokal entfernt, auch nach dem zweiten Sync keine Kopie in NC.
+        """
         nc = _FakeNC({"a.vcf": _vc("uuid-a", "Anna")})
         cstore.add(USER_ID, "Nadine", vcard_uid="gone", address="Weg 1, 04109 Leipzig")
         for _ in range(2):
             _run(nc, lambda: client.sync(cstore, USER_ID))
         assert nc.files() == ["a.vcf"]
-        assert cstore.find_by_name(USER_ID, "Nadine").vcard_uid == "gone"
+        assert nc.puts == []
+        assert cstore.find_by_name(USER_ID, "Nadine") is None
 
     def test_push_contacts_with_uid_never_creates(self, client, cstore):
         nc = _FakeNC({"a.vcf": _vc("uuid-a", "Anna")})

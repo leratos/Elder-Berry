@@ -139,3 +139,35 @@ class TestAutoSync:
         # Darf nicht crashen
         briefing = scheduler.build_briefing(now=_WEDNESDAY)
         assert isinstance(briefing, str)
+
+
+class TestAutoSyncDeletionNotice:
+    """F17 V-4 (elder-berry#1909): eine Zeile, wenn der Auto-Sync Kontakte
+    entfernt oder die Bremse gegriffen hat. Sonst nichts."""
+
+    def _briefing(self, store: ContactStore, result) -> str:
+        mock_sync = MagicMock()
+        mock_sync.sync.return_value = result
+        return _make_scheduler(store, carddav_sync=mock_sync).build_briefing(now=_WEDNESDAY)
+
+    def test_removed_contacts_get_one_line(self, store: ContactStore) -> None:
+        from elder_berry.tools.carddav_sync import SyncResult
+
+        result = SyncResult(deleted=2, deleted_names=["Lisa", "Max"])
+        briefing = self._briefing(store, result)
+        assert "📇 In Nextcloud gelöscht, auch hier entfernt: Lisa, Max" in briefing
+        assert briefing.count("📇") == 1
+
+    def test_brake_gets_one_line(self, store: ContactStore) -> None:
+        from elder_berry.tools.carddav_sync import SyncResult
+
+        result = SyncResult(pending_deletions=[(f"u{i}", f"P{i}") for i in range(7)])
+        briefing = self._briefing(store, result)
+        assert "In Nextcloud fehlen 7 Kontakte" in briefing
+        assert "nichts entfernt" in briefing
+
+    def test_nothing_removed_no_line(self, store: ContactStore) -> None:
+        from elder_berry.tools.carddav_sync import SyncResult
+
+        briefing = self._briefing(store, SyncResult(pulled=3, updated=1))
+        assert "Nextcloud" not in briefing

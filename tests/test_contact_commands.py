@@ -265,25 +265,32 @@ class TestCmdContactSearch:
 
 
 class TestCmdContactDelete:
-    def test_delete_by_id_success(
+    """F17 (elder-berry#1906): früher löschten diese Befehle sofort. Neuer
+    Vertrag: nur eine Rückfrage, gelöscht wird erst nach "ja"."""
+
+    def test_delete_by_id_only_asks(
         self, handler: ContactCommandHandler, store: ContactStore
     ) -> None:
         c = store.add(USER, "Lisa")
         r = handler.execute("contact_delete", f"kontakt löschen #{c.id}")
-        assert r.success
-        assert "gelöscht" in r.text
+        assert r.pending_confirmation
+        assert r.pending_data["action_type"] == "contact_delete"
+        assert store.get_by_id(c.id) is not None
 
-    def test_delete_by_name_success(
+    def test_delete_by_name_only_asks(
         self, handler: ContactCommandHandler, store: ContactStore
     ) -> None:
         store.add(USER, "Lisa")
         r = handler.execute("contact_delete", "kontakt löschen Lisa")
-        assert r.success
+        assert r.pending_confirmation
+        assert "(ja/nein)" in r.text
+        assert store.find_by_name(USER, "Lisa") is not None
 
     def test_delete_not_found(self, handler: ContactCommandHandler) -> None:
         r = handler.execute("contact_delete", "kontakt löschen #999")
         assert not r.success
-        assert "nicht gefunden" in r.text
+        assert r.kind == "needs_input"
+        assert "finde ich nicht" in r.text
 
 
 class TestContactKeywords:
@@ -365,6 +372,7 @@ class TestContactSyncCommand:
         assert "1 gepullt" in r.text
 
     def test_sync_reset(self, store: ContactStore) -> None:
+        """F17 E5: Reset erst nach Rückfrage, dann Ergebnis wie bisher."""
         from unittest.mock import MagicMock
         from elder_berry.tools.carddav_sync import SyncResult
 
@@ -379,9 +387,12 @@ class TestContactSyncCommand:
             carddav_sync=mock_sync,
         )
         r = h.execute("contact_sync", "kontakte sync reset")
-        assert r.success
-        assert "5 gelöscht" in r.text
-        assert "10 gepullt" in r.text
+        assert r.pending_confirmation
+        mock_sync.reset_and_pull.assert_not_called()
+        done = h.execute_reset_confirmed(r.pending_data)
+        assert done.success
+        assert "5 gelöscht" in done.text
+        assert "10 gepullt" in done.text
 
 
 # ── Pattern-Priorität ──
@@ -1178,6 +1189,25 @@ _CORPUS = [
     ("wann hat Lisa geburtstag", "contact_field_query"),
     ("kontakte gruppe Familie", "contact_group"),
     ("kontakt löschen Lisa", "contact_delete"),
+    # F17 E1 (elder-berry#1906): alle Löschformen -> contact_delete (nur Frage)
+    ("lösche kontakt Lisa", "contact_delete"),
+    ("kontakt loeschen Lisa", "contact_delete"),
+    ("kontakt lösche Lisa", "contact_delete"),
+    ("kontakt entfernen Lisa", "contact_delete"),
+    ("kontakt entferne Lisa", "contact_delete"),
+    ("kontakt löschen #3", "contact_delete"),
+    ("lösche den kontakt Lisa", "contact_delete"),
+    ("lösch meinen kontakt Lisa", "contact_delete"),
+    ("entferne kontakt Lisa", "contact_delete"),
+    ("entferne den kontakt Lisa", "contact_delete"),
+    ("kontakt Lisa löschen", "contact_delete"),
+    ("kontakt Lisa entfernen", "contact_delete"),
+    ("kontakt: Lisa, löschen", "contact_delete"),
+    ("lösche Lisa aus meinen kontakten", "contact_delete"),
+    ("entferne Lisa aus den kontakten", "contact_delete"),
+    ("lösche Lisa aus dem adressbuch", "contact_delete"),
+    ("lösche alle kontakte", "contact_delete"),
+    ("kontakte löschen alle", "contact_delete"),
     ("kontakte sync", "contact_sync"),
     ("kontakte sync pull", "contact_sync"),
     ("kontakte", "kontakte"),
@@ -1203,6 +1233,21 @@ class TestContactRoutingCorpus:
     )
     def test_counter_examples_never_contact_update(self, router, text: str) -> None:
         assert router.parse_command(text) != "contact_update"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "lösche Lisa",
+            "lösche den termin mit Lisa",
+            "lösche die mail von Lisa",
+            "notiz löschen #3",
+            "ändere Lisas Adresse auf Weg 1, 12345 Ort",
+            "kontakt Lisa",
+        ],
+    )
+    def test_counter_examples_never_contact_delete(self, router, text: str) -> None:
+        """F17 E1: diese Sätze dürfen nicht im Kontakt-Löschen landen."""
+        assert router.parse_command(text) != "contact_delete"
 
 
 class TestUpdateNeedsConfirmation:
