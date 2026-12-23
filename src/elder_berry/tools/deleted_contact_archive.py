@@ -27,8 +27,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from elder_berry.tools.fetched_vcard import FILENAME_UID_PREFIX
+
 if TYPE_CHECKING:
     from elder_berry.tools.contact_store import Contact, ContactStore
+
+#: Kontakt -> vCard-Text (``CardDAVSyncClient.contact_to_vcard``). Injiziert,
+#: damit dieses Modul carddav_sync nicht importiert (kein Importzyklus,
+#: CodeQL py/unsafe-cyclic-import, PR #461).
+VCardConverter = Callable[["Contact", str], str]
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +60,17 @@ class DeletedContactArchive:
         directory: Path,
         retention_days: int = RETENTION_DAYS,
         clock: Callable[[], datetime] | None = None,
+        to_vcard: VCardConverter | None = None,
     ) -> None:
         self._dir = directory
+        self._to_vcard = to_vcard
         self._retention = timedelta(days=retention_days)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     @classmethod
-    def for_store(cls, contact_store: ContactStore) -> DeletedContactArchive | None:
+    def for_store(
+        cls, contact_store: ContactStore, to_vcard: VCardConverter | None = None
+    ) -> DeletedContactArchive | None:
         """Archiv neben der contacts.db oder None (z.B. Store-Attrappe).
 
         Ohne Archiv löscht kein Pfad: Aufrufer behandeln None wie eine
@@ -68,7 +79,7 @@ class DeletedContactArchive:
         db_path = getattr(contact_store, "db_path", None)
         if not isinstance(db_path, Path):
             return None
-        return cls(db_path.parent / ARCHIVE_DIR_NAME)
+        return cls(db_path.parent / ARCHIVE_DIR_NAME, to_vcard=to_vcard)
 
     @property
     def directory(self) -> Path:
@@ -110,13 +121,13 @@ class DeletedContactArchive:
                 Kontakt nicht in eine vCard umwandelbar (N1: ein defekter
                 Kontakt darf den Sync nicht abbrechen).
         """
-        from elder_berry.tools.carddav_sync import FILENAME_UID_PREFIX, CardDAVSyncClient
-
+        if self._to_vcard is None:
+            raise DeletedContactArchiveError("kein vCard-Umwandler, nichts gesichert")
         uid = contact.vcard_uid
         if uid.startswith(FILENAME_UID_PREFIX):
             uid = f"elderberry-restored-{uuid.uuid4()}"
         try:
-            text = CardDAVSyncClient.contact_to_vcard(contact, uid=uid)
+            text = self._to_vcard(contact, uid)
         except Exception as exc:  # noqa: BLE001 -- jeder Umwandlungsfehler = keine Sicherung
             raise DeletedContactArchiveError(
                 f"Kontakt-id {contact.id} nicht als vCard sicherbar: "

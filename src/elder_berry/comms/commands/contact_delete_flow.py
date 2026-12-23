@@ -59,7 +59,13 @@ class ContactDeleteFlow:
         self._store = contact_store
         self._user_id = user_id
         self._carddav = carddav_sync
-        self._archive = archive or DeletedContactArchive.for_store(contact_store)
+        if archive is None:
+            from elder_berry.tools.carddav_sync import CardDAVSyncClient
+
+            archive = DeletedContactArchive.for_store(
+                contact_store, CardDAVSyncClient.contact_to_vcard
+            )
+        self._archive = archive
 
     # ── Schritt 1: Rückfrage ──────────────────────────────────────────
 

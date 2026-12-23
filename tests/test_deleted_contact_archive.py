@@ -18,6 +18,7 @@ import pytest
 
 vobject = pytest.importorskip("vobject", reason="vobject nicht installiert")
 
+from elder_berry.tools.carddav_sync import CardDAVSyncClient  # noqa: E402
 from elder_berry.tools.contact_store import ContactStore  # noqa: E402
 from elder_berry.tools.deleted_contact_archive import (  # noqa: E402
     ARCHIVE_DIR_NAME,
@@ -38,7 +39,11 @@ def store(tmp_path: Path):
 
 
 def _archive(tmp_path: Path, now: datetime = NOW) -> DeletedContactArchive:
-    return DeletedContactArchive(tmp_path / ARCHIVE_DIR_NAME, clock=lambda: now)
+    return DeletedContactArchive(
+        tmp_path / ARCHIVE_DIR_NAME,
+        clock=lambda: now,
+        to_vcard=CardDAVSyncClient.contact_to_vcard,
+    )
 
 
 def test_for_store_lives_beside_contacts_db(store, tmp_path: Path) -> None:
@@ -152,3 +157,29 @@ def test_filename_uid_gets_fresh_real_uid(store, tmp_path) -> None:
     c = store.add(USER, "Bert", vcard_uid="href:b")
     card = vobject.readOne(_archive(tmp_path).save_contact(c).read_text(encoding="utf-8"))
     assert card.uid.value.startswith("elderberry-restored-")
+
+
+def test_without_converter_nothing_is_saved(store, tmp_path) -> None:
+    """PR #461: Umwandler wird injiziert; fehlt er, gibt es keine Sicherung
+    (und damit kein Löschen) statt eines stillen Fehlers."""
+    c = store.add(USER, "Lisa")
+    archive = DeletedContactArchive(tmp_path / ARCHIVE_DIR_NAME, clock=lambda: NOW)
+    with pytest.raises(DeletedContactArchiveError, match="Umwandler"):
+        archive.save_contact(c)
+
+
+def test_archive_module_does_not_import_carddav_sync() -> None:
+    """PR #461 (CodeQL py/unsafe-cyclic-import): kein Importzyklus."""
+    import ast
+    import inspect
+
+    from elder_berry.tools import contact_deletion_reconciler, deleted_contact_archive
+
+    for module in (deleted_contact_archive, contact_deletion_reconciler):
+        tree = ast.parse(inspect.getsource(module))
+        imported = {
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+        }
+        assert "elder_berry.tools.carddav_sync" not in imported, module.__name__

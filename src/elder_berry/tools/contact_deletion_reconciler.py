@@ -28,12 +28,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from elder_berry.tools.deleted_contact_archive import DeletedContactArchiveError
 
 if TYPE_CHECKING:
-    from elder_berry.tools.carddav_sync import SyncResult
     from elder_berry.tools.contact_store import Contact, ContactStore
     from elder_berry.tools.deleted_contact_archive import DeletedContactArchive
 
@@ -41,6 +40,20 @@ logger = logging.getLogger(__name__)
 
 #: V-2 (elder-berry#1909): Bremse ab MEHR als 5 fehlenden Kontakten.
 MAX_AUTO_DELETIONS = 5
+
+
+class DeletionResult(Protocol):
+    """Was der Abgleich fortschreibt (erfüllt von ``SyncResult``).
+
+    Protocol statt Import von carddav_sync: kein Importzyklus (CodeQL
+    py/unsafe-cyclic-import, PR #461).
+    """
+
+    deleted: int
+    deleted_names: list[str]
+    pending_deletions: list[tuple[str, str]]
+    empty_listing: bool
+    errors: list[str]
 
 
 @dataclass(frozen=True)
@@ -94,7 +107,7 @@ class ContactDeletionReconciler:
     def apply(
         self,
         snapshot: RemoteSnapshot,
-        result: SyncResult,
+        result: DeletionResult,
         confirmed_uids: Collection[str] | None = None,
     ) -> None:
         """Abgleich ausführen und ``result`` fortschreiben.
@@ -129,7 +142,7 @@ class ContactDeletionReconciler:
         for contact in found:
             self._remove(contact, result)
 
-    def _remove(self, contact: Contact, result: SyncResult) -> None:
+    def _remove(self, contact: Contact, result: DeletionResult) -> None:
         if self._archive is None:
             result.errors.append(
                 f"Entfernen {contact.name}: keine Sicherungskopie möglich, nicht entfernt"

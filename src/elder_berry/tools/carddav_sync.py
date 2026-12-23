@@ -52,7 +52,7 @@ from elder_berry.tools.deleted_contact_archive import (
     DeletedContactArchive,
     DeletedContactArchiveError,
 )
-from elder_berry.tools.fetched_vcard import FetchedVCard
+from elder_berry.tools.fetched_vcard import FILENAME_UID_PREFIX, FetchedVCard
 from elder_berry.tools.safe_xml import safe_fromstring
 
 if TYPE_CHECKING:
@@ -98,7 +98,6 @@ _ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
 
 #: Präfix der Ersatz-UID für vCards ohne UID (Dateiname). Eigener Namensraum,
 #: damit sie nie mit einer echten UID gleichen Wortlauts verschmilzt.
-FILENAME_UID_PREFIX = "href:"
 _FILENAME_UID_PREFIX = FILENAME_UID_PREFIX
 
 #: Ergebnis-Texte je Kontakt im Push-Log (N6) bzw. für die Zählung.
@@ -989,7 +988,9 @@ class CardDAVSyncClient:
         ]
         if not lost:
             return
-        archive = DeletedContactArchive.for_store(contact_store)
+        archive = DeletedContactArchive.for_store(
+            contact_store, CardDAVSyncClient.contact_to_vcard
+        )
         if archive is None:
             raise CardDAVSyncError(
                 "Reset abgebrochen: keine Sicherungskopie möglich, lokal nichts gelöscht"
@@ -1016,7 +1017,7 @@ class CardDAVSyncClient:
             # pull_contacts liefert ohne Zugangsdaten [] -- das ist kein
             # leeres Adressbuch.
             return
-        archive = DeletedContactArchive.for_store(contact_store)
+        archive = DeletedContactArchive.for_store(contact_store, self.contact_to_vcard)
         if archive is not None:
             archive.cleanup()
         ContactDeletionReconciler(contact_store, user_id, archive).apply(
