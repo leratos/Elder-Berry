@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
+from elder_berry.comms.commands.pdf_commands import PDFCommandHandler
 from elder_berry.tools.nextcloud_files import (
     NextcloudError,
+    NextcloudFile,
     NextcloudFileExistsError,
 )
 from tests.fake_nextcloud_files import PREFIX, install
@@ -147,6 +150,37 @@ def test_download_replaces_chars_windows_forbids(nc, tmp_path):
     result = client.download('a:b?"c".pdf', tmp_path)
     assert result == tmp_path / "a_b__c_.pdf"
     assert result.read_bytes() == b"x"
+
+
+def test_download_keeps_files_apart_that_share_a_local_name(nc, tmp_path):
+    fake, client = nc
+    fake.files = {"report:1.pdf": b"a", "report|1.pdf": b"b"}
+    first = client.download("report:1.pdf", tmp_path)
+    second = client.download("report|1.pdf", tmp_path)
+    assert (first.name, second.name) == ("report_1.pdf", "report_1 (2).pdf")
+    assert (first.read_bytes(), second.read_bytes()) == (b"a", b"b")
+
+
+def test_pdf_merge_keeps_same_names_from_two_folders_apart(nc):
+    fake, client = nc
+    fake.files = {"A/scan.pdf": b"a", "B/scan.pdf": b"b"}
+    hits = {
+        path: [NextcloudFile("scan.pdf", path, False, 1, "")] for path in fake.files
+    }
+    client.search = hits.__getitem__
+    merged: list[bytes] = []
+
+    def merge(paths, output):
+        merged.extend(path.read_bytes() for path in paths)
+        output.write_bytes(b"ab")
+        return MagicMock(success=True, message="ok")
+
+    stirling = MagicMock()
+    stirling.merge.side_effect = merge
+    handler = PDFCommandHandler(stirling_pdf=stirling, nextcloud_files=client)
+    result = handler._cmd_merge("pdf zusammenfügen A/scan.pdf B/scan.pdf")
+    assert result.success, result.text
+    assert merged == [b"a", b"b"]
 
 
 # ── D3: ungültige Pfade ───────────────────────────────────────────────

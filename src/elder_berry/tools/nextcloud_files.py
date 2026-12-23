@@ -435,7 +435,8 @@ class NextcloudFilesClient:
 
         Returns:
             Path to the downloaded local file. In Windows-Dateinamen
-            verbotene Zeichen sind im lokalen Namen durch "_" ersetzt.
+            verbotene Zeichen sind im lokalen Namen durch "_" ersetzt; ist
+            dieser Name belegt, bekommt er eine Nummer.
 
         Raises:
             NextcloudError: Download failed or file not found.
@@ -465,10 +466,17 @@ class NextcloudFilesClient:
         if resp.status_code not in (200,):
             raise NextcloudError(f"Download fehlgeschlagen: HTTP {resp.status_code}")
 
-        filename = _LOCAL_FORBIDDEN_CHARS.sub(
-            "_", remote_path.rstrip("/").split("/")[-1]
-        )
+        remote_name = remote_path.rstrip("/").split("/")[-1]
+        filename = _LOCAL_FORBIDDEN_CHARS.sub("_", remote_name)
         local_path = local_dir / filename
+        if filename != remote_name:
+            # "a:1.pdf" und "a|1.pdf" ergeben lokal denselben Namen.
+            number = 2
+            while local_path.exists():
+                local_path = local_dir / (
+                    f"{Path(filename).stem} ({number}){Path(filename).suffix}"
+                )
+                number += 1
         local_path.write_bytes(resp.content)
 
         logger.info("Download OK: %s → %s", remote_path, local_path)
