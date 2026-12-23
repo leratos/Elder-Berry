@@ -65,8 +65,10 @@ class TestOnlyTargetChanges:
         ],
     )
     def test_only_target_property_differs(self, change, prop):
-        plan = VCardPatcher.plan(REAL, change, role="Freundin")
-        diff = _changed(REAL, plan.new_vcard)
+        # Ohne alten Marker: dessen Umzug prüft TestNote.
+        before = REAL.replace("[Rolle: Freundin]\\n", "")
+        plan = VCardPatcher.plan(before, change, role="Freundin")
+        diff = _changed(before, plan.new_vcard)
         assert diff, "Änderung fehlt"
         assert {name for name, _, _ in diff} == {prop}
 
@@ -131,14 +133,40 @@ class TestPhoneEmail:
 
 
 class TestNote:
-    def test_marker_kept_rest_replaced_full_note_shown(self):
-        plan = VCardPatcher.plan(REAL, ContactChange("note", "mag Hunde"), role="Freundin")
-        assert plan.before == "[Rolle: Freundin]\nmag Katzen"
-        assert plan.after == "[Rolle: Freundin]\nmag Hunde"
+    @pytest.mark.parametrize(("role", "stored"), [("Schwester", "Schwester"), ("", "Freundin")])
+    def test_marker_moves_to_property_and_is_not_shown(self, role, stored):
+        """F19 E2: nur der Notiztext; lokale Rolle hat Vorrang vor dem Marker."""
+        plan = VCardPatcher.plan(REAL, ContactChange("note", "mag Hunde"), role=role)
+        assert (plan.before, plan.after) == ("mag Katzen", "mag Hunde")
+        card = vobject.readOne(plan.new_vcard)
+        assert card.note.value == "mag Hunde"
+        assert card.contents["x-elderberry-role"][0].value == stored
 
-    def test_existing_marker_kept_without_local_role(self):
-        plan = VCardPatcher.plan(REAL, ContactChange("note", "neu"), role="")
-        assert plan.after == "[Rolle: Freundin]\nneu"
+    def test_note_without_marker_writes_no_role(self):
+        text = REAL.replace("[Rolle: Freundin]\\n", "")
+        plan = VCardPatcher.plan(text, ContactChange("note", "neu"), role="Freundin")
+        assert "ELDERBERRY" not in plan.new_vcard
+
+
+class TestLabelAfterChoice:
+    """F19 E7 (#1854): Bestätigung nennt den Typ des gewählten Eintrags."""
+
+    @pytest.mark.parametrize(
+        ("change", "label"),
+        [
+            (ContactChange("address", "Weg 1, 12345 Ort", target=0), "Privatadresse"),
+            (ContactChange("address", "Weg 1, 12345 Ort", target=1), "Arbeitsadresse"),
+            (ContactChange("phone", "0171 9", target=1), "Festnetznummer"),
+            (ContactChange("email", "a@b.de", target=0), "private E-Mail"),
+            (ContactChange("birthday", "14.03.1990"), "Geburtstag"),
+        ],
+    )
+    def test_label(self, change, label):
+        assert VCardPatcher.plan(REAL, change).label == label
+
+    def test_missing_target_still_asks(self):
+        with pytest.raises(VCardPatchQuestion, match="nicht mehr"):
+            VCardPatcher.plan(REAL, ContactChange("phone", "0171 9", target=9))
 
 
 class TestBirthday:
@@ -189,10 +217,11 @@ class TestCopilotReview456:
         with pytest.raises(VCardPatchQuestion, match="mehrere Notizen"):
             VCardPatcher.plan(text, ContactChange("note", "neu"))
 
-    def test_old_role_line_is_kept_as_marker(self):
+    def test_old_role_line_is_kept_as_property(self):
         text = REAL.replace("NOTE:[Rolle: Freundin]\\nmag Katzen", "NOTE:Rolle: Nachbarin\\nalt")
         plan = VCardPatcher.plan(text, ContactChange("note", "neu"), role="")
-        assert plan.after == "[Rolle: Nachbarin]\nneu"
+        assert plan.after == "neu"
+        assert "X-ELDERBERRY-ROLE:Nachbarin" in plan.new_vcard
 
     def test_cell_home_is_not_landline(self):
         text = REAL.replace("TEL;TYPE=CELL:0170 1\r\nTEL;TYPE=HOME:0341 2", "TEL;TYPE=CELL,HOME:0170 1")

@@ -6,9 +6,11 @@ Grundsätze (Spezifikation #1790 E4, Nachtrag #1822):
 - Mehrdeutig (mehrere ADR/TEL/EMAIL ohne bzw. mit gleichem Typ) oder
   unsicheres Parsing (Adresse ohne PLZ, Datum nicht erkennbar): KEINE
   Vermutung, sondern :class:`VCardPatchQuestion` mit Rückfrage-Text.
-- NOTE nur, wenn das Feld "Notiz" ausdrücklich gewählt wurde. Der eigene
-  Rollen-Marker ``[Rolle: …]`` bleibt; der Rest wird durch den neuen Text
-  ersetzt. Vorher/Nachher zeigt die komplette NOTE (#1822).
+- NOTE nur, wenn das Feld "Notiz" ausdrücklich gewählt wurde, und dann nur
+  der Notiztext (F19 E2, #1936). Ein alter eigener Marker ``[Rolle: …]`` am
+  Anfang wandert dabei nach X-ELDERBERRY-ROLE (lokale Rolle hat Vorrang).
+  Vorher/Nachher zeigt den Text ohne Marker.
+- Nach einer Typ-Auswahl nennt das Label den Typ des gewählten Eintrags.
 
 Die Klasse arbeitet rein auf Text (vobject), ohne Netz -- dadurch testbar und
 für Bestätigungsfrage und PUT identisch.
@@ -17,9 +19,11 @@ für Bestätigungsfrage und PUT identisch.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
-from elder_berry.tools.contact_change import ContactChange
+from elder_berry.tools.contact_change import FIELD_KINDS, ContactChange
+from elder_berry.tools.eb_vcard_fields import ROLE_PROPERTY, EbVCardFields
 from elder_berry.tools.patch_plan import PatchPlan
 
 _PLZ_ADDRESS = re.compile(
@@ -30,8 +34,6 @@ _PHONE = re.compile(r"^\+?[\d\s/().-]{4,}$")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DATE_DE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})?$")
 _DATE_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
-_ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
-_OLD_ROLE_LINE = re.compile(r"^Rolle: ([^\n]+)")
 
 _KIND_TYPES: dict[str, frozenset[str]] = {
     "cell": frozenset({"CELL", "MOBILE"}),
@@ -83,7 +85,8 @@ class VCardPatcher:
         """Wendet ``change`` auf ``vcard_text`` an.
 
         Args:
-            role: Lokale Rolle des Kontakts (für den NOTE-Rollen-Marker).
+            role: Lokale Rolle des Kontakts (Vorrang vor einem alten
+                Rollen-Marker in NOTE).
 
         Raises:
             VCardPatchQuestion: Mehrdeutig oder Wert nicht sicher erkannt.
@@ -91,6 +94,7 @@ class VCardPatcher:
         import vobject
 
         card = vobject.readOne(vcard_text)
+        change = cls._with_target_kind(card, change)
         before, after = cls._apply(card, change, role)
         return PatchPlan(
             label=change.label,
@@ -164,18 +168,32 @@ class VCardPatcher:
             f"Das Datum '{value.strip()}' erkenne ich nicht. Bitte z.B. 14.03.1990."
         )
 
-    @staticmethod
-    def note_with_marker(existing: str, value: str, role: str) -> str:
-        """Neue NOTE: Rollen-Marker (lokale Rolle, sonst vorhandener) + Text."""
-        marker = f"[Rolle: {role}]" if role else ""
-        if not marker and (m := _ROLE_MARKER.match(existing)):
-            marker = m.group(0)
-        if not marker and (old := _OLD_ROLE_LINE.match(existing)):
-            # Altes Format "Rolle: X" (vom Pull ebenfalls erkannt) übernehmen.
-            marker = f"[Rolle: {old.group(1).strip()}]"
-        return "\n".join(p for p in (marker, value.strip()) if p)
-
     # ── intern ─────────────────────────────────────────────────────────
+
+    @classmethod
+    def _with_target_kind(cls, card: Any, change: ContactChange) -> ContactChange:
+        """Typ des per Auswahl gewählten Eintrags ergänzen (F19 E7, #1854).
+
+        Damit heißt es in der Bestätigung "Privatadresse" statt "Adresse". Die
+        Wahl des Eintrags ändert das nicht: ``target`` hat immer Vorrang.
+        """
+        prop = {"address": "adr", "phone": "tel", "email": "email"}.get(change.field)
+        if prop is None or change.kind or change.target < 0:
+            return change
+        lines = cls._candidates(card, prop)
+        if change.target >= len(lines):
+            return change  # _choose meldet den fehlenden Eintrag
+        kind = cls._kind_of(lines[change.target])
+        return replace(change, kind=kind) if kind in FIELD_KINDS[change.field] else change
+
+    @classmethod
+    def _candidates(cls, card: Any, prop: str) -> list[Any]:
+        """Änderbare Einträge. Fax/Pager/Modem sind keine Sprechnummern: nie
+        als Ziel wählen, sonst ginge die Faxnummer verloren (Codex PR #456)."""
+        lines = list(card.contents.get(prop, []))
+        if prop == "tel":
+            return [line for line in lines if not cls._types(line) & _NON_VOICE]
+        return lines
 
     @classmethod
     def _apply(cls, card: Any, change: ContactChange, role: str) -> tuple[str, str]:
@@ -200,9 +218,15 @@ class VCardPatcher:
                 "Dieser Kontakt hat mehrere Notizen in Nextcloud. Welche gemeint "
                 "ist, kann ich nicht erkennen -- bitte in Nextcloud zusammenführen."
             )
-        existing = str(card.note.value) if hasattr(card, "note") else ""
-        new = cls.note_with_marker(existing, change.value, role)
-        return cls._apply_single(card, "note", new)
+        fields = EbVCardFields.of(card)
+        EbVCardFields.move_marker(card, role)
+        if not fields.has_marker and not fields.role_property and fields.role:
+            # Altes Format "Rolle: X" als erste Zeile: Der neue Text ersetzt
+            # sie, die Rolle bleibt als unsichtbare Eigenschaft erhalten.
+            EbVCardFields.set_property(
+                card, ROLE_PROPERTY, EbVCardFields.normalize(role) or fields.role
+            )
+        return cls._apply_single(card, "note", change.value.strip())
 
     @staticmethod
     def _types(line: Any) -> set[str]:
@@ -291,21 +315,14 @@ class VCardPatcher:
     def _apply_multi(
         cls, card: Any, prop: str, change: ContactChange, value: str, what: str
     ) -> tuple[str, str]:
-        all_lines = card.contents.get(prop, [])
-        # Fax/Pager/Modem sind keine Sprechnummern: nie als Ziel wählen, sonst
-        # ginge die Faxnummer verloren (Codex PR #456).
-        lines = [
-            line for line in all_lines if not cls._types(line) & _NON_VOICE
-        ] if prop == "tel" else all_lines
+        lines = cls._candidates(card, prop)  # Stand VOR dem Hinzufügen
         if change.add:
-            lines = list(lines)  # Stand VOR dem Hinzufügen
             line = card.add(prop)
             line.value = value
             if change.kind:
                 line.type_param = change.kind.upper()
             current = ", ".join(str(x.value) for x in lines) or _NONE
             return current, f"{current} + {value}" if current != _NONE else value
-        lines = list(lines)
         targets = cls._matching(lines, change.kind) if change.kind else lines
         target = cls._choose(lines, targets, change, lambda line: str(line.value), what)
         if target is not None:

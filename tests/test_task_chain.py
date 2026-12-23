@@ -376,7 +376,7 @@ class TestChainConfirmationStep:
             nc.remove(f"p{i}.vcf")
         step = nc.run(lambda: runner._execute_step(2, "kontakte sync", ""))
         assert step.success is True
-        assert "Kontakte-Sync abgeschlossen" in step.result_text
+        assert "📇 Kontakte-Sync: 1 unverändert." in step.result_text
         assert "wurde NICHT ausgeführt" in step.result_text
         assert "(ja/nein)" not in step.result_text
         assert len(store.list_all(user)) == 7

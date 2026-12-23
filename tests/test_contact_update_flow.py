@@ -167,8 +167,8 @@ class TestPropose:
         # STOPP-5 S5-1: echte Auswahl statt Freitext
         assert r.list_type == "contact_pick" and not r.pending_confirmation
         assert [i["command"] for i in r.list_items] == [
-            f"kontakt #{c.id} phone:cell@0=0171",
-            f"kontakt #{c.id} phone:cell@1=0171",
+            f'kontakt #{c.id} phone:cell@0="0171"',
+            f'kontakt #{c.id} phone:cell@1="0171"',
         ]
 
 
@@ -218,17 +218,17 @@ class TestConfirm:
         nc, c, flow, data = self._proposed(
             client, store, change=ContactChange("note", "mag Hunde"), role="Freundin"
         )
-        assert data["after"] == "[Rolle: Freundin]\nmag Hunde"
+        assert data["after"] == "mag Hunde"
         nc.run(lambda: flow.confirm(data))
         local = store.get_by_id(c.id)
         assert (local.notes, local.role) == ("mag Hunde", "Freundin")
-        # Erster Sync darf höchstens die Anrede (X-ELDERBERRY-FORMALITY)
-        # ergänzen, der zweite schreibt nichts mehr; die NOTE bleibt exakt.
+        # Erster Sync ergänzt nur die Rolle (X-ELDERBERRY-ROLE), der zweite
+        # schreibt nichts mehr; die NOTE bleibt exakt.
         nc.run(lambda: client.sync(store, USER))
         second = nc.run(lambda: client.sync(store, USER))
         assert second.pushed == 0
         note = vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value
-        assert note == "[Rolle: Freundin]\nmag Hunde"
+        assert note == "mag Hunde"
 
     def test_note_edit_keeps_local_formality(self, client, store):
         nc, c, flow, data = self._proposed(
@@ -300,7 +300,9 @@ class TestRoleAndFormality:
         r = flow.propose(c, ContactChange("role", "Schwester"))
         flow.confirm(r.pending_data)
         nc.run(lambda: client.sync(store, USER))
-        assert "[Rolle: Schwester]" in vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value
+        card = vobject.readOne(nc.cards[f"{BASE}l.vcf"])
+        assert card.contents["x-elderberry-role"][0].value == "Schwester"
+        assert not hasattr(card, "note")  # unsichtbar, kein Marker in NOTE
 
     @pytest.mark.parametrize(("word", "stored"), [("du", "locker"), ("Sie", "förmlich")])
     def test_formality_synonyms(self, store, word, stored):
@@ -465,9 +467,9 @@ class TestCodexReview456Round5:
         local = store.get_by_id(c.id)
         assert (local.role, local.notes) == ("Schwester", "mag Hunde")
         nc.run(lambda: client.sync(store, USER))
-        assert vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value == (
-            "[Rolle: Schwester]\nmag Hunde"
-        )
+        card = vobject.readOne(nc.cards[f"{BASE}l.vcf"])
+        assert card.note.value == "mag Hunde"
+        assert card.contents["x-elderberry-role"][0].value == "Schwester"
 
     def test_duplicate_uid_is_not_editable(self, client, store):
         nc = FakeNC({"a.vcf": _vc("dup", "Lisa"), "b.vcf": _vc("dup", "Fremd")})
@@ -534,3 +536,55 @@ def test_literal_role_prefix_in_note_is_stored_and_not_reverted(client, store):
     assert store.get_by_id(c.id).notes == "Rolle: Ansprechpartner"
     nc.run(lambda: client.sync(store, USER))
     assert "Rolle: Ansprechpartner" in vobject.readOne(nc.cards[f"{BASE}l.vcf"]).note.value
+
+
+class TestF19SmallFixes:
+    """F19 E7 (elder-berry#1936)."""
+
+    @pytest.mark.parametrize(
+        "value", ['"Tee" und "Kaffee"', "'Tee' und 'Kaffee'", "„Tee“ und „Kaffee“", "WLAN=Gast!", '"']
+    )
+    def test_quotes_survive_list_pick(self, client, store, value):
+        from elder_berry.comms.commands.contact_commands import ContactCommandHandler
+        from elder_berry.comms.commands.contact_update_parser import ContactUpdateParser
+
+        store.add(USER, "Anna Meier")
+        store.add(USER, "Anna Schulz")
+        handler = ContactCommandHandler(store, USER, client)
+        listed = handler.execute("contact_update", f'kontakt Anna: notiz="{value}"')
+        assert listed.list_type == "contact_pick"
+        for item in listed.list_items:
+            picked = ContactUpdateParser.parse_formal(item["command"])
+            assert picked.change == ContactChange("note", value)
+
+    def test_label_names_type_after_choice(self, client, store):
+        from elder_berry.comms.commands.contact_commands import ContactCommandHandler
+
+        text = LISA_NC.replace("PHOTO", "ADR;TYPE=WORK:;;Firmenweg 5;Halle;;06108;\r\nPHOTO")
+        nc, c, _ = _setup(client, store, nc_text=text)
+        handler = ContactCommandHandler(store, USER, client)
+        listed = nc.run(
+            lambda: handler.execute("contact_update", "ändere Lisas Adresse auf Neu 1, 04109 Leipzig")
+        )
+        asked = nc.run(
+            lambda: handler.execute("contact_update", listed.list_items[0]["command"])
+        )
+        assert "Lisa – Privatadresse: Alte Str. 1" in asked.text
+        done = nc.run(lambda: handler.execute_update_confirmed(asked.pending_data))
+        assert done.text.startswith("📇 Gespeichert: Lisa – Privatadresse:")
+
+    def test_label_names_type_for_local_contact(self, store):
+        c = store.add(
+            USER,
+            "Max",
+            phones='[{"type": "mobile", "number": "1111"}, {"type": "home", "number": "2222"}]',
+        )
+        flow = ContactUpdateFlow(store, USER, None)
+        assert "Handynummer" in flow.propose(c, ContactChange("phone", "3333", target=0)).text
+        assert "Festnetznummer" in flow.propose(c, ContactChange("phone", "3333", target=1)).text
+
+    def test_conflict_message_has_icon(self, client, store):
+        nc, c, flow = _setup(client, store)
+        data = nc.run(lambda: flow.propose(c, ADDRESS)).pending_data
+        nc.edit_on_phone("l.vcf", LISA_NC)
+        assert nc.run(lambda: flow.confirm(data)).text.startswith("📇 Lisa wurde inzwischen")

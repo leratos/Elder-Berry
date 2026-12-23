@@ -491,7 +491,9 @@ class ContactCommandHandler(CommandHandler):
             list(hits.values()),
             f"📇 Welchen Kontakt meinst du ({change.label})?",
             command_for=lambda c: (
-                f"kontakt #{c.id} {change.as_command_key()}={change.value}"
+                # Immer in ein Paar Anführungszeichen: Der Parser entfernt
+                # genau eins, eigene am Rand bleiben so erhalten (F19 E7).
+                f'kontakt #{c.id} {change.as_command_key()}="{change.value}"'
             ),
         )
 
@@ -951,7 +953,7 @@ class ContactCommandHandler(CommandHandler):
                 text=f"Sync fehlgeschlagen: {exc}",
             )
 
-        text = f"{prefix}📇 Kontakte-Sync abgeschlossen: {result}"
+        text = f"{prefix}📇 Kontakte-Sync: {result}."
         text += self._sync_details(result)
         if result.pending_deletions:
             return self._prune_question(text, result)
@@ -1048,7 +1050,7 @@ class ContactCommandHandler(CommandHandler):
             text = "📇 Nichts entfernt: Die Kontakte fehlen inzwischen nicht mehr in Nextcloud."
             text += self._sync_details(result)
         else:
-            text = f"📇 Abgleich abgeschlossen: {result}" + self._sync_details(result)
+            text = f"📇 Kontakte-Sync: {result}." + self._sync_details(result)
         return CommandResult(command="contact_sync", success=True, text=text)
 
     def execute_reset_confirmed(self, data: dict[str, Any]) -> CommandResult:
@@ -1065,7 +1067,7 @@ class ContactCommandHandler(CommandHandler):
         except CardDAVSyncError as exc:
             logger.warning("Kontakt-Reset abgebrochen: %s", exc)
             return CommandResult(command="contact_sync", success=False, text=f"⚠️ {exc}")
-        text = f"📇 Reset abgeschlossen: {result}"
+        text = f"📇 Kontakte-Sync: {result}."
         if result.errors:
             text += "\n⚠️ Fehler:\n" + "\n".join(f"  - {e}" for e in result.errors)
         return CommandResult(command="contact_sync", success=True, text=text)

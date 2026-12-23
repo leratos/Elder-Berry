@@ -110,12 +110,14 @@ def test_href_filename_strips_only_trailing_extension(href, expected) -> None:
 def test_reimported_contact_under_new_address_stays(client, store) -> None:
     """Gleiche UID, neue Adresse ohne Endung: bleibt lokal, Rolle/Notiz/Anrede
     erhalten, 0 gelöscht (vorher: lokal entfernt)."""
-    nc = FakeCardDAV({"anna.vcf": vc("uuid-a", "Anna"), "probe.vcf": vc("uuid-p", "Probe")})
+    # Die Notiz gehört seit F19 Nextcloud und steht deshalb in der Karte.
+    card = vc("uuid-p", "Probe", "NOTE:nur ein Test")
+    nc = FakeCardDAV({"anna.vcf": vc("uuid-a", "Anna"), "probe.vcf": card})
     _sync(nc, client, store)
     probe = store.find_by_name(USER, "Probe")
-    store.update(probe.id, role="Testerin", notes="nur ein Test", formality="locker")
+    store.update(probe.id, role="Testerin", formality="locker")
     nc.remove("probe.vcf")
-    nc.add(UUID, vc("uuid-p", "Probe"))
+    nc.add(UUID, card)
     result = _sync(nc, client, store)
     assert result.deleted == 0
     kept = store.find_by_name(USER, "Probe")

@@ -15,6 +15,12 @@
 > Spezifikation: Bramble-Journal elder-berry #1906 (Freigabe #1909). Die
 > Abschnitte unten zu `kontakt löschen #<ID>` beschreiben den historischen
 > Stand.
+>
+> **Stand F19 (2026-12):** Rolle und Anrede liegen in Nextcloud unsichtbar als
+> `X-ELDERBERRY-ROLE` und `X-ELDERBERRY-FORMALITY` (`EbVCardFields`), der
+> frühere Marker `[Rolle: …]` in NOTE wird beim nächsten Sync entfernt. Die
+> Notiz gehört Nextcloud. Spezifikation: Bramble-Journal elder-berry #1936
+> (Freigabe #1937).
 
 ## Übersicht
 

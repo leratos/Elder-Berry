@@ -40,14 +40,14 @@ def mock_secret_store() -> MagicMock:
 class TestSyncResult:
     def test_str_empty(self) -> None:
         r = SyncResult()
-        assert str(r) == "keine Änderungen"
+        assert str(r) == "alles aktuell (0 Kontakte)"
 
     def test_str_full(self) -> None:
         r = SyncResult(pushed=2, pulled=3, updated=1, deleted=5, conflicts=1)
         text = str(r)
-        assert "2 gepusht" in text
-        assert "3 gepullt" in text
-        assert "1 aktualisiert" in text
+        assert "2 in Nextcloud ergänzt" in text
+        assert "3 neu aus Nextcloud" in text
+        assert "1 aus Nextcloud aktualisiert" in text
         assert "5 gelöscht" in text
 
     def test_str_with_errors(self) -> None:
@@ -229,7 +229,8 @@ class TestVcardToDict:
         )
         data = client._vcard_to_dict(vcard, USER)
         assert data["role"] == "Schwester"
-        assert data["notes"] == "hat Hund"
+        # Altes Format bleibt Teil der Notiz (F19 E1)
+        assert data["notes"] == "Rolle: Schwester\nhat Hund"
         assert data["formality"] == "locker"
 
     def test_empty_fn_returns_none(self, mock_secret_store: MagicMock) -> None:
@@ -269,7 +270,8 @@ class TestContactToVcard:
         assert "FN:Lisa" in vcard_str
         assert "lisa@x.de" in vcard_str
         assert "+49 170 111" in vcard_str
-        assert "[Rolle: Freundin]" in vcard_str
+        assert "X-ELDERBERRY-ROLE:Freundin" in vcard_str
+        assert "NOTE:mag Katzen" in vcard_str
         assert "CATEGORIES:" in vcard_str
 
     def test_roundtrip(self, mock_secret_store: MagicMock) -> None:
@@ -294,7 +296,7 @@ class TestContactToVcard:
         assert data["name"] == "Max Mustermann"
         assert data["organization"] == "Acme Corp"
         assert data["role"] == "Chef"
-        assert data["notes"] == "Guter Typ"
+        assert data["notes"] == "Rolle: Chef\nGuter Typ"
 
 
 class TestResetAndPull:
@@ -394,8 +396,9 @@ class TestInjectEBFields:
             "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Lisa\r\nUID:test-123\r\nEND:VCARD\r\n"
         )
         result = client._inject_local_fields(original_vcard, contact)
-        assert "[Rolle: Schwester]" in result
-        assert "mag Katzen" in result
+        assert "X-ELDERBERRY-ROLE:Schwester" in result
+        # F19 E2: Die lokale Notiz wird nicht in eine verknüpfte Karte geschrieben.
+        assert "NOTE" not in result
         assert "X-ELDERBERRY-FORMALITY" in result.upper()
         assert "locker" in result
         # Originale FN muss erhalten bleiben

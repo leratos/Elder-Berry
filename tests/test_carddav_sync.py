@@ -132,7 +132,8 @@ class TestContactToVCard:
         assert "UID:elderberry-contact-1" in vcard
         assert "mueller@example.com" in vcard
         assert "BDAY:1970-05-15" in vcard
-        assert "[Rolle: Vermieter]" in vcard
+        assert "X-ELDERBERRY-ROLE:Vermieter" in vcard
+        assert "[Rolle:" not in vcard
         assert "Hat Hund namens Rex" in vcard
         assert "X-ELDERBERRY-FORMALITY" in vcard.upper()
         assert "förmlich" in vcard
@@ -156,11 +157,11 @@ class TestContactToVCard:
         vcard = client._contact_to_vcard(contact)
         assert "BDAY:--12-25" in vcard
 
-    def test_with_role_in_note(self, client):
+    def test_role_is_property_not_in_note(self, client):
         contact = _make_contact(role="Schwester", notes="Mag Katzen")
         vcard = client._contact_to_vcard(contact)
-        assert "[Rolle: Schwester]" in vcard
-        assert "Mag Katzen" in vcard
+        assert "X-ELDERBERRY-ROLE:Schwester" in vcard
+        assert "NOTE:Mag Katzen" in vcard
 
     def test_formality_extension(self, client):
         contact = _make_contact(formality="locker")
@@ -221,7 +222,7 @@ class TestVCardToDict:
         emails = json.loads(data["emails"])
         assert emails[0]["email"] == "mueller@example.com"
         assert data["role"] == "Vermieter"
-        assert data["notes"] == "Hat Hund namens Rex"
+        assert data["notes"] == "Rolle: Vermieter\nHat Hund namens Rex"
         assert data["formality"] == "förmlich"
         assert data["birthday"] == "1970-05-15"
         assert data["vcard_uid"] == "elderberry-contact-1"
@@ -251,7 +252,7 @@ class TestVCardToDict:
         data = client._vcard_to_dict(vcard, "@user:matrix.org")
         assert data is not None
         assert data["role"] == "Zahnarzt"
-        assert data["notes"] == "Termin Dienstag"
+        assert data["notes"] == "Rolle: Zahnarzt\nTermin Dienstag"
 
     def test_formality_from_extension(self, client):
         vcard = self._make_vcard(formality="locker")
@@ -299,7 +300,7 @@ class TestPush:
         with patch("elder_berry.tools.carddav_sync.httpx.put", return_value=mock_resp):
             # Neuanlage nur mit Store (UID wird lokal eingetragen, #1807 V1)
             result = client.push_contacts(contacts, contact_store=MagicMock())
-        assert result.pushed == 2
+        assert (result.created, result.pushed) == (2, 0)
         assert result.errors == []
 
     def test_push_server_error(self, client):
@@ -649,7 +650,7 @@ class TestSync:
         store = ContactStore(db_path=tmp_path / "c.db")
         store.add("@user:matrix.org", "Lisa", vcard_uid="uid-lisa", role="Schwester")
 
-        def fake_pull(user_id, uid_href_map=None, failed_hrefs=None):
+        def fake_pull(user_id, uid_href_map=None, failed_hrefs=None, eb_fields=None):
             """Simuliert Pull und befüllt die Map."""
             if uid_href_map is not None:
                 uid_href_map["uid-lisa"] = "/dav/contacts/ABCD.vcf"
@@ -1016,13 +1017,13 @@ class TestParseAddressToVcard:
 
 class TestSyncResult:
     def test_str_no_changes(self):
-        assert str(SyncResult()) == "keine Änderungen"
+        assert str(SyncResult()) == "alles aktuell (0 Kontakte)"
 
     def test_str_with_changes(self):
         r = SyncResult(pushed=3, pulled=2, conflicts=1, errors=["err"])
         s = str(r)
-        assert "3 gepusht" in s
-        assert "2 gepullt" in s
+        assert "3 in Nextcloud ergänzt" in s
+        assert "2 neu aus Nextcloud" in s
         assert "1 Konflikte" in s
         assert "1 Fehler" in s
 
@@ -1350,7 +1351,7 @@ class TestNoRecreate:
 
         result = _run(nc, lambda: client.sync(cstore, USER_ID))
 
-        assert result.pushed == 1
+        assert (result.created, result.pushed) == (1, 0)
         assert nc.files() == [f"elderberry-contact-{c.id}.vcf"]
         assert nc.puts[0][1]["If-None-Match"] == "*"
         assert cstore.get_by_id(c.id).vcard_uid == f"elderberry-contact-{c.id}"
@@ -1441,9 +1442,8 @@ class TestStableMapping:
             _run(nc, lambda: client.sync(cstore, USER_ID))
         assert nc.files() == ["ohne-uid.vcf"]
         assert cstore.find_by_name(USER_ID, "Ohne Uid").vcard_uid == "href:ohne-uid"
-        # Einmal X-ELDERBERRY-FORMALITY in DIESELBE Datei, danach unverändert.
-        assert [h for h, _ in nc.puts] == [f"{_BASE}ohne-uid.vcf"]
-        assert "If-None-Match" not in nc.puts[0][1]
+        # F19 B5: "förmlich" wird nicht mehr ergänzt -> gar kein PUT.
+        assert nc.puts == []
 
     def test_filename_identity_never_merges_with_real_uid(self, client, cstore):
         """Codex PR #455 P2: a.vcf ohne UID (Alice) vs. b.vcf mit UID:a (Bob)."""
@@ -1458,14 +1458,14 @@ class TestStableMapping:
         bob = cstore.find_by_name(USER_ID, "Bob")
         assert (alice.vcard_uid, bob.vcard_uid) == ("href:a", "a")
         assert alice.id != bob.id
-        cstore.update(alice.id, notes="nur Alice")
+        cstore.update(alice.id, role="nur Alice")
 
         _run(nc, lambda: client.sync(cstore, USER_ID))
 
         assert "nur Alice" in nc.card("a.vcf")
         assert "nur Alice" not in nc.card("b.vcf")
         assert "Bobweg" in cstore.find_by_name(USER_ID, "Bob").address
-        assert cstore.find_by_name(USER_ID, "Alice").notes == "nur Alice"
+        assert cstore.find_by_name(USER_ID, "Alice").role == "nur Alice"
 
     def test_find_href_for_filename_identity_uses_filename_only(self, client):
         nc = _FakeNC({"a.vcf": _vc("", "Alice"), "x.vcf": _vc("href:a", "Fake")})
@@ -1490,7 +1490,7 @@ class TestStableMapping:
 
 
 class TestNoteKept:
-    """V4: NOTE in NC wird nie entfernt und ohne lokale notes nicht ersetzt."""
+    """V4 (seit F19 E2 ohne Ausnahme): Fremder Notiztext wird nie überschrieben."""
 
     def _setup(self, cstore, nc_note: str | None, **local):
         extra = ["ADR:;;Weg 1;Leipzig;;04109;"]
@@ -1514,20 +1514,25 @@ class TestNoteKept:
         _run(nc, lambda: client.sync(cstore, USER_ID))
         assert "NOTE:Allergie Penicillin" in nc.card("m.vcf")
 
-    def test_role_only_updates_own_role_marker(self, client, cstore):
+    def test_only_own_role_marker_removes_note(self, client, cstore):
         nc = self._setup(cstore, "[Rolle: Alt]", role="Neu")
         _run(nc, lambda: client.sync(cstore, USER_ID))
-        assert "NOTE:[Rolle: Neu]" in nc.card("m.vcf")
+        assert "NOTE" not in nc.card("m.vcf")
+        assert "X-ELDERBERRY-ROLE:Neu" in nc.card("m.vcf")
 
-    def test_role_only_adds_note_when_none(self, client, cstore):
+    def test_role_only_adds_no_note(self, client, cstore):
         nc = self._setup(cstore, None, role="Neu")
         _run(nc, lambda: client.sync(cstore, USER_ID))
-        assert "NOTE:[Rolle: Neu]" in nc.card("m.vcf")
+        assert "NOTE" not in nc.card("m.vcf")
+        assert "X-ELDERBERRY-ROLE:Neu" in nc.card("m.vcf")
 
-    def test_local_notes_are_written(self, client, cstore):
-        nc = self._setup(cstore, "alt", notes="lokal geführt")
+    def test_nc_note_wins_over_local_notes(self, client, cstore):
+        """F19 W-1: früher überschrieb die lokale Notiz die aus NC (B1)."""
+        nc = self._setup(cstore, "aus NC", notes="lokal alt")
         _run(nc, lambda: client.sync(cstore, USER_ID))
-        assert "lokal geführt" in nc.card("m.vcf")
+        assert "NOTE:aus NC" in nc.card("m.vcf")
+        assert nc.puts == []
+        assert cstore.find_by_name(USER_ID, "Max").notes == "aus NC"
 
 
 class TestNoEmptyPut:
@@ -1552,6 +1557,7 @@ class TestNoEmptyPut:
             role="Freundin",
             notes="mag Katzen",
             formality="persönlich",
+            phones='[{"type": "cell", "number": "0170 1"}]',
             address="Alte Str. 1, 04109 Leipzig",
         )
         return nc
@@ -1561,7 +1567,8 @@ class TestNoEmptyPut:
             cstore,
             (
                 "ADR:;;Alte Str. 1;Leipzig;;04109;",
-                "NOTE:[Rolle: Freundin]\\nmag Katzen",
+                "NOTE:mag Katzen",
+                "X-ELDERBERRY-ROLE:Freundin",
                 "X-ELDERBERRY-FORMALITY:persönlich",
             ),
         )
@@ -1570,8 +1577,8 @@ class TestNoEmptyPut:
         assert nc.puts == []
         assert result.pushed == 0
         assert result.unchanged == 1
-        assert "Push Lisa: unverändert" in caplog.text
         assert "Kontakt-Sync fertig in" in caplog.text
+        assert "1 unverändert" in caplog.text
 
     def test_changed_contact_is_put_once_then_unchanged(self, client, cstore):
         nc = self._lisa(cstore, ())  # NC kennt Rolle/Adresse/Anrede noch nicht
@@ -1711,7 +1718,7 @@ class TestCopilotReview455:
         assert nc.files() == ["z.vcf"]
         assert result.skipped == 1
 
-    def test_role_marker_replaced_rest_of_note_kept(self, client, cstore):
+    def test_role_marker_removed_rest_of_note_kept(self, client, cstore):
         nc = _FakeNC(
             {
                 "m.vcf": _vc(
@@ -1727,7 +1734,8 @@ class TestCopilotReview455:
         import vobject as _vo
 
         note = _vo.readOne(nc.card("m.vcf")).note.value
-        assert note == "[Rolle: Neu]\nAllergie Penicillin"
+        assert note == "Allergie Penicillin"
+        assert "X-ELDERBERRY-ROLE:Neu" in nc.card("m.vcf")
 
     def test_failed_reads_reported_by_pull_into(self, client, cstore):
         nc = _FakeNC({"a.vcf": _vc("a", "A"), "b.vcf": _vc("b", "B")})

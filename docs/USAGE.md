@@ -76,19 +76,24 @@ Wenn ein Kontakt zum Absender existiert (Phase 29), wird dessen Kontext
 | `wer ist <Name>?` | Kontakt abrufen (kein Treffer → LLM beantwortet) |
 | `kontakte` | Alle Kontakte anzeigen |
 | `kontakte suche <Begriff>` | Volltextsuche |
-| `ändere <Name>s <Feld> auf <Wert>` | Kontakt ändern, mit Vorher/Nachher-Rückfrage (Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, Notiz, Rolle, Anrede; Rolle/Anrede werden lokal geführt und per Sync übertragen) |
+| `ändere <Name>s <Feld> auf <Wert>` | Kontakt ändern, mit Vorher/Nachher-Rückfrage (Felder: Adresse, Handynummer/Festnetz/Telefon, E-Mail, Geburtstag, Notiz, Rolle, Anrede; Rolle/Anrede werden lokal geführt und per Sync übertragen, in Nextcloud sind sie unsichtbar) |
 | `neue Handynummer für <Name>: <Nummer>` | Nummer ersetzen (mit Rückfrage); `zusätzliche E-Mail für <Name>: …` fügt hinzu |
 | `<Name>s Geburtstag ist jetzt <Datum>` / `<Name> ist umgezogen nach <Adresse>` | weitere natürliche Formen |
 | `kontakt <Name>: feld=wert` | formale Form, ebenfalls mit Rückfrage |
 | `kontakt löschen <Name>` | Kontakt löschen, in Nextcloud und lokal – nur nach Rückfrage (ja/nein); vorher wird eine Sicherungskopie (.vcf) angelegt |
-| `kontakte sync` | Nextcloud CardDAV Sync (bidirektional); in Nextcloud gelöschte Kontakte werden auch lokal entfernt, bei mehr als 5 auf einmal erst nach Rückfrage |
+| `kontakte sync` | Nextcloud CardDAV Sync (bidirektional); die Meldung nennt nur, was sich geändert hat, sonst „alles aktuell“; in Nextcloud gelöschte Kontakte werden auch lokal entfernt, bei mehr als 5 auf einmal erst nach Rückfrage |
 | `kontakte sync pull` | Nur Nextcloud → lokal (gleicher Lösch-Abgleich) |
-| `kontakte sync reset` | Alles lokal löschen + frischer Pull – nur nach Rückfrage |
+| `kontakte sync reset` | Alles lokal löschen + frischer Pull, Rolle und Anrede bleiben erhalten – nur nach Rückfrage |
 | `wann hat <Name> Geburtstag?` | Geburtstag abfragen |
 | `was ist die Adresse von <Name>?` | Adresse abfragen |
 | `wie ist die Nummer von <Name>?` | Telefonnummer abfragen |
 | `wo arbeitet <Name>?` | Arbeitgeber abfragen |
 | `kontakte gruppe <Name>` | Kontakte einer Gruppe anzeigen |
+
+Notizen gehören Nextcloud: Sie sind dort frei bearbeitbar, und der Sync
+übernimmt den Stand von dort, auch wenn die Notiz geleert wurde. Rolle und
+Anrede stehen in Nextcloud unsichtbar in eigenen Feldern
+(`X-ELDERBERRY-ROLE`, `X-ELDERBERRY-FORMALITY`), nicht in der Notiz.
 
 Beispiel: `kontakt: Herr Müller, Vermieter, info@mueller.de, förmlich`
 
