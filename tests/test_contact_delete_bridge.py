@@ -161,7 +161,7 @@ def test_reset_over_bridge_nein_then_ja(env, tmp_path) -> None:
     assert store.find_by_name(USER, "Nur Lokal") is not None
     _say(nc, bridge, "kontakte sync reset")
     _say(nc, bridge, "ja")
-    assert "Reset abgeschlossen" in ch.sent[-1]
+    assert "Kontakte-Sync: 2 neu aus Nextcloud" in ch.sent[-1]
     assert store.find_by_name(USER, "Nur Lokal") is None
     assert len(list((tmp_path / "deleted_contacts").glob("*.vcf"))) == 1
 

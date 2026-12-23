@@ -1,11 +1,13 @@
 """CardDAVSyncClient – CardDAV-Sync für Nextcloud Contacts.
 
 Synchronisiert Kontakte zwischen dem lokalen ContactStore (SQLite) und
-Nextcloud CardDAV. Nextcloud ist die Datenquelle für alle vCard-Felder,
-Elder-Berry ist die Quelle für eigene Metadaten (role, formality, notes).
+Nextcloud CardDAV. Nextcloud ist die Datenquelle für alle vCard-Felder samt
+Notiz (F19, elder-berry#1936), Elder-Berry ist die Quelle für Rolle und Anrede.
+Beide liegen in Nextcloud unsichtbar als X-ELDERBERRY-ROLE/-FORMALITY
+(:class:`EbVCardFields`); in NOTE schreibt der Sync keinen Rollen-Marker mehr.
 
 Sync-Richtungen:
-    kontakte sync       → Pull (NC→lokal) + Push (lokal→NC, nur EB-Felder)
+    kontakte sync       → Pull (NC→lokal) + Push (lokal→NC, nur Rolle/Anrede/Adresse)
     kontakte sync pull  → Nur NC→lokal
 
     Eine eigene Push-Richtung gibt es nicht mehr (#1808 V2): "sync push"
@@ -30,9 +32,9 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
@@ -51,6 +53,12 @@ from elder_berry.tools.contact_deletion_reconciler import (
 from elder_berry.tools.deleted_contact_archive import (
     DeletedContactArchive,
     DeletedContactArchiveError,
+)
+from elder_berry.tools.eb_vcard_fields import (
+    DEFAULT_FORMALITY,
+    FORMALITY_PROPERTY,
+    ROLE_PROPERTY,
+    EbVCardFields,
 )
 from elder_berry.tools.fetched_vcard import FILENAME_UID_PREFIX, FetchedVCard
 from elder_berry.tools.safe_xml import safe_fromstring
@@ -90,11 +98,9 @@ _PROPFIND_BODY = (
     "</d:propfind>"
 )
 
-# Elder-Berry-eigene Felder (werden aktiv nach NC gepusht)
-_EB_FIELDS = {"role", "formality", "notes"}
-
-#: Von Saleria geschriebener Rollen-Marker am Anfang einer NOTE.
-_ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
+#: Elder-Berry-eigene Felder: lokal führend, werden aktiv nach NC gepusht.
+#: ``notes`` gehört seit F19 (#1936, W-1) Nextcloud.
+_EB_FIELDS = {"role", "formality"}
 
 #: Präfix der Ersatz-UID für vCards ohne UID (Dateiname). Eigener Namensraum,
 #: damit sie nie mit einer echten UID gleichen Wortlauts verschmilzt.
@@ -166,15 +172,21 @@ class SyncResult:
     """Ergebnis einer Sync-Operation."""
 
     pushed: int = 0
+    """Bestehende Karten in Nextcloud ergänzt (ohne Neuanlagen)."""
+    created: int = 0
+    """Rein lokale Kontakte neu in Nextcloud angelegt."""
     pulled: int = 0
+    """Neu aus Nextcloud."""
     updated: int = 0
+    """Lokal inhaltlich geändert (Stand aus Nextcloud)."""
     deleted: int = 0
     conflicts: int = 0
     skipped: int = 0
     """Ausgelassene Kontakte (Push: Lookup-Fehler / in NC nicht mehr
     vorhanden; Pull: gleichnamige zweite vCard nicht übernommen)."""
     unchanged: int = 0
-    """Push: vCard inhaltlich unverändert, kein PUT (N3). Nur im Log."""
+    """Verknüpfte Kontakte, für die keiner der anderen Zähler gilt (F19 E5).
+    Im Ergebnis von :meth:`CardDAVSyncClient.push_contacts`: kein PUT nötig."""
     errors: list[str] = field(default_factory=list)
     deleted_names: list[str] = field(default_factory=list)
     """F17 E4: Namen der beim Abgleich lokal entfernten Kontakte."""
@@ -184,23 +196,42 @@ class SyncResult:
     empty_listing: bool = False
     """F17 E4: Nextcloud lieferte ein leeres Adressbuch, nichts entfernt."""
 
+    touched_ids: set[int] = field(default_factory=set, repr=False)
+    """Lokale ids, die schon in einem anderen Zähler stecken (nicht
+    zusätzlich "unverändert")."""
+
     def __str__(self) -> str:
-        parts = []
-        if self.pushed:
-            parts.append(f"{self.pushed} gepusht")
-        if self.pulled:
-            parts.append(f"{self.pulled} gepullt")
-        if self.updated:
-            parts.append(f"{self.updated} aktualisiert")
-        if self.deleted:
-            parts.append(f"{self.deleted} gelöscht")
-        if self.conflicts:
-            parts.append(f"{self.conflicts} Konflikte")
-        if self.skipped:
-            parts.append(f"{self.skipped} übersprungen")
-        if self.errors:
-            parts.append(f"{len(self.errors)} Fehler")
+        """Meldungstext (F19 E5): nur, was größer als null ist."""
+        counted = (
+            (self.pulled, "neu aus Nextcloud"),
+            (self.updated, "aus Nextcloud aktualisiert"),
+            (self.pushed, "in Nextcloud ergänzt"),
+            (self.created, "neu in Nextcloud angelegt"),
+            (self.deleted, "gelöscht"),
+            (self.conflicts, "Konflikte"),
+            (self.skipped, "übersprungen"),
+            (len(self.errors), "Fehler"),
+        )
+        parts = [f"{n} {what}" for n, what in counted if n]
+        if not parts and not self.pending_deletions and not self.empty_listing:
+            noun = "Kontakt" if self.unchanged == 1 else "Kontakte"
+            return f"alles aktuell ({self.unchanged} {noun})"
+        if self.unchanged:
+            parts.append(f"{self.unchanged} unverändert")
         return ", ".join(parts) if parts else "keine Änderungen"
+
+
+@dataclass
+class _PullOutcome:
+    """Was der Pull für den anschließenden Push wissen muss."""
+
+    dup_uids: set[str] = field(default_factory=set)
+    fill_notes: dict[int, str] = field(default_factory=dict)
+    """Kontakt-id → vcard_uid: Erstverknüpfung mit leerer NOTE. Die lokale
+    Notiz ist noch zu übertragen, erst dann wird verknüpft (F19 E2)."""
+    failed_ids: set[int] = field(default_factory=set)
+    """Kontakte, deren Übernahme scheiterte: in diesem Lauf weder einer
+    weiteren Karte zuordnen noch pushen (sonst Duplikat, Codex PR #462)."""
 
 
 # ── Client ─────────────────────────────────────────────────────────────
@@ -268,11 +299,12 @@ class CardDAVSyncClient:
         uid_href_map: dict[str, str] | None = None,
         contact_store: ContactStore | None = None,
         listing_complete: bool = False,
+        fill_note_ids: Collection[int] = (),
     ) -> SyncResult:
         """Lokale Kontakte → Nextcloud.
 
-        Für Kontakte MIT vcard_uid: bestehende vCard laden, EB-Felder
-        einfügen, zurückschreiben (kein Duplikat!).
+        Für Kontakte MIT vcard_uid: bestehende vCard laden, Rolle/Anrede/
+        Adresse einfügen, zurückschreiben (kein Duplikat!).
         Für Kontakte OHNE vcard_uid: neue vCard mit elderberry-UID anlegen
         und vcard_uid lokal nachtragen.
 
@@ -285,6 +317,10 @@ class CardDAVSyncClient:
             listing_complete: ``uid_href_map`` stammt aus einem vollständig
                 gelesenen Listing. Dann heißt "UID nicht in der Map" sicher
                 "in NC nicht vorhanden" -- kein teurer Such-Scan je Kontakt.
+            fill_note_ids: ids, deren lokale Notiz einmalig in die leere NOTE
+                geschrieben wird (Erstverknüpfung, F19 E2). Erst danach wird
+                die vcard_uid lokal eingetragen: Sonst würde nach einem
+                gescheiterten PUT der nächste Pull die Notiz leeren.
         """
         result = SyncResult()
         if not contacts:
@@ -301,7 +337,14 @@ class CardDAVSyncClient:
                         contact,
                         uid_href_map=uid_href_map,
                         listing_complete=listing_complete,
+                        fill_note=contact.id in fill_note_ids,
                     )
+                    if (
+                        contact.id in fill_note_ids
+                        and outcome == _OUTCOME_WRITTEN
+                        and contact_store is not None
+                    ):
+                        contact_store.update(contact.id, vcard_uid=contact.vcard_uid)
                 else:
                     outcome = self._create_new_vcard(
                         contact,
@@ -316,8 +359,13 @@ class CardDAVSyncClient:
                 outcome = f"Fehler: {exc}"
                 error_recorded = True
             logger.info("Push %s: %s", contact.name, outcome)
+            if outcome != _OUTCOME_UNCHANGED:
+                result.touched_ids.add(contact.id)
             if outcome == _OUTCOME_WRITTEN:
-                result.pushed += 1
+                if contact.vcard_uid:
+                    result.pushed += 1
+                else:
+                    result.created += 1
             elif outcome == _OUTCOME_UNCHANGED:
                 result.unchanged += 1
             elif outcome.startswith(_OUTCOME_SKIPPED):
@@ -376,6 +424,7 @@ class CardDAVSyncClient:
         contact: Contact,
         uid_href_map: dict[str, str] | None = None,
         listing_complete: bool = False,
+        fill_note: bool = False,
     ) -> str:
         """Lädt bestehende vCard, fügt EB-Felder ein, schreibt nur bei Änderung.
 
@@ -419,7 +468,11 @@ class CardDAVSyncClient:
 
         # Lokal gesetzte Felder in bestehende vCard einfügen
         etag = self._etag_of(resp)
-        updated_vcard = self._inject_local_fields(resp.text, contact)
+        if fill_note and EbVCardFields.of_text(resp.text).note.strip():
+            # Zwischen Pull und Push in Nextcloud gefüllt: Notiz gehört NC.
+            # Unverknüpft lassen, der nächste Sync sichert und übernimmt.
+            return f"{_OUTCOME_SKIPPED} (Notiz inzwischen in Nextcloud ergänzt)"
+        updated_vcard = self._inject_local_fields(resp.text, contact, fill_note)
         if self.same_content(resp.text, updated_vcard):
             return _OUTCOME_UNCHANGED
 
@@ -485,12 +538,16 @@ class CardDAVSyncClient:
         except Exception:
             return False
 
-    def _inject_local_fields(self, vcard_str: str, contact: Contact) -> str:
+    def _inject_local_fields(
+        self, vcard_str: str, contact: Contact, fill_note: bool = False
+    ) -> str:
         """Fügt lokal gesetzte Felder in bestehende NC-vCard ein.
 
         Schreibt:
-        - NOTE (Rolle + Notizen), siehe V4 unten -- wird NIE entfernt
-        - X-ELDERBERRY-FORMALITY
+        - X-ELDERBERRY-ROLE und X-ELDERBERRY-FORMALITY (EbVCardFields)
+        - NOTE nur in zwei Fällen: den eigenen alten Rollen-Marker entfernen
+          (Migration) und mit ``fill_note`` eine LEERE Notiz einmalig füllen.
+          Fremder Notiztext wird nie geändert (V4, #1807; F19 E2).
         - ADR (nur wenn lokal gesetzt UND abweichend von der ersten NC-ADR;
           dann nur diese ersetzen, siehe ``_apply_local_address``)
         """
@@ -501,35 +558,12 @@ class CardDAVSyncClient:
         except Exception:
             return vcard_str
 
-        # NOTE (#1806 S-D, #1807 V4): Der Pull übernimmt NOTE bei bestehenden
-        # Kontakten nicht (EB-Feld). Eine in NC nachgetragene Notiz ist lokal
-        # also unbekannt -> nie entfernen und nur mit lokalen notes
-        # überschreiben. Nur die Rolle allein legt NOTE an, wenn keine da ist.
-        note_parts = []
-        if contact.role:
-            note_parts.append(f"[Rolle: {contact.role}]")
-        if contact.notes:
-            note_parts.append(contact.notes)
-        if contact.notes:
+        EbVCardFields.write(card, contact.role, contact.formality)
+        if fill_note and contact.notes and not EbVCardFields.of(card).note.strip():
             if hasattr(card, "note"):
-                card.note.value = "\n".join(note_parts)
+                card.note.value = contact.notes
             else:
-                card.add("note").value = "\n".join(note_parts)
-        elif note_parts and not hasattr(card, "note"):
-            card.add("note").value = "\n".join(note_parts)
-        elif note_parts and _ROLE_MARKER.match(str(card.note.value)):
-            # Nur unseren eigenen Rollen-Marker ersetzen, den übrigen Text der
-            # NOTE (z.B. eine Notiz aus NC) unverändert lassen (Copilot #455).
-            card.note.value = _ROLE_MARKER.sub(
-                lambda _m: note_parts[0], str(card.note.value), count=1
-            )
-
-        # X-ELDERBERRY-FORMALITY
-        for child in list(card.getChildren()):
-            if child.name.upper() == "X-ELDERBERRY-FORMALITY":
-                card.remove(child)
-        if contact.formality:
-            card.add("x-elderberry-formality").value = contact.formality
+                card.add("note").value = contact.notes
 
         if contact.address:
             self._apply_local_address(card, contact.address)
@@ -568,6 +602,7 @@ class CardDAVSyncClient:
         user_id: str,
         uid_href_map: dict[str, str] | None = None,
         failed_hrefs: list[str] | None = None,
+        eb_fields: dict[str, EbVCardFields] | None = None,
     ) -> list[dict[str, Any]]:
         """Nextcloud → lokale Contact-Daten (PROPFIND + GET + Parse).
 
@@ -585,6 +620,9 @@ class CardDAVSyncClient:
                 GET scheiterte, dazu Listing-Einträge, die weder Sammlung
                 noch erkennbare vCard sind (#1930). Leer = Listing vollständig
                 gelesen.
+            eb_fields: Optionales Dict, wird mit vcard_uid→EbVCardFields
+                befüllt (was wirklich in der Karte steht, für die
+                Push-Auswahl F19 E3).
 
         Returns:
             Liste von Dicts mit allen Contact-Feldern (kein Contact-Objekt,
@@ -622,6 +660,8 @@ class CardDAVSyncClient:
                     # UID→href Zuordnung merken für Push-Phase
                     if uid_href_map is not None:
                         uid_href_map[data["vcard_uid"]] = href
+                    if eb_fields is not None:
+                        eb_fields[data["vcard_uid"]] = EbVCardFields.of_text(resp.text)
                     contacts.append(data)
             except Exception as exc:
                 logger.warning("CardDAV GET %s fehlgeschlagen: %s", href, exc)
@@ -877,39 +917,20 @@ class CardDAVSyncClient:
         user_id: str,
         href: str,
         text: str,
-        notes: str | None = None,
     ) -> SyncResult:
         """Lokalen Kontakt aus genau dieser vCard nachziehen (#1822 E4).
 
         Gleiche Zuordnungsregeln wie der Pull (:meth:`_apply_pulled`), kein
-        eigener Zuordnungscode. ``notes`` (nur nach einer Notiz-Änderung)
-        setzt die lokalen Notizen auf genau den bestätigten Text -- nicht auf
-        das, was der Parser aus NOTE herausliest: Ein Text wie "Rolle: X"
-        würde sonst als alter Rollen-Marker gedeutet (Codex PR #456). Rolle
-        und Anrede nie aus NC: beide sind lokal führend, und ohne
-        X-ELDERBERRY-FORMALITY liefert der Parser "förmlich".
+        eigener Zuordnungscode. Die Notiz kommt wie beim Pull aus NOTE. Rolle
+        und Anrede sind lokal führend: Eine zwischenzeitlich bestätigte Rolle
+        wird nicht zurückgedreht (Codex PR #456).
         """
         result = SyncResult()
         data = self._dict_from_vcard(href, text, user_id)
         if data is None:
             result.errors.append("Gespeicherte vCard nicht lesbar")
             return result
-        if notes is not None:
-            # Anrede und Rolle sind lokal führend: Eine zwischenzeitlich
-            # bestätigte Rolle darf der (ältere) Marker in der NOTE nicht
-            # zurückdrehen (Codex PR #456). Der nächste Sync schreibt den
-            # aktuellen Marker nach NC.
-            data.pop("formality", None)
-            data.pop("role", None)
-            data["notes"] = notes
-        self._apply_pulled(
-            contact_store,
-            user_id,
-            [data],
-            False,
-            result,
-            take_eb_fields=notes is not None,
-        )
+        self._apply_pulled(contact_store, user_id, [data], False, result)
         return result
 
     @staticmethod
@@ -970,6 +991,7 @@ class CardDAVSyncClient:
                 "nichts gelöscht"
             )
         self._archive_lost_on_reset(contact_store, user_id, remote_data)
+        self._keep_local_eb_fields(contact_store, user_id, remote_data)
 
         deleted = contact_store.delete_all(user_id)
         result.deleted = deleted
@@ -977,6 +999,30 @@ class CardDAVSyncClient:
 
         self._apply_pulled(contact_store, user_id, remote_data, True, result)
         return result
+
+    @staticmethod
+    def _keep_local_eb_fields(
+        contact_store: ContactStore, user_id: str, remote_data: list[dict[str, Any]]
+    ) -> None:
+        """F19 E6: lokale Rolle und Anrede über den Reset retten.
+
+        Trägt sie VOR dem Löschen je vcard_uid in die gepullten Daten ein --
+        so entsteht kein Moment, in dem sie weder lokal noch dort stehen. Was
+        NC nicht oder anders hat, überträgt der nächste Sync.
+        """
+        local = {
+            c.vcard_uid: c
+            for c in contact_store.list_all(user_id, limit=None)
+            if c.vcard_uid
+        }
+        for data in remote_data:
+            contact = local.get(data.get("vcard_uid", ""))
+            if contact is None:
+                continue
+            if contact.role:
+                data["role"] = contact.role
+            if contact.formality:
+                data["formality"] = contact.formality
 
     @staticmethod
     def _archive_lost_on_reset(
@@ -1048,8 +1094,11 @@ class CardDAVSyncClient:
             remote_data = self.pull_contacts(user_id, failed_hrefs=failed_hrefs)
             snapshot = RemoteSnapshot.of(remote_data, failed_hrefs)
             self._report_failed_reads(failed_hrefs, result)
-            self._apply_pulled(contact_store, user_id, remote_data, snapshot.complete, result)
+            pulled = self._apply_pulled(
+                contact_store, user_id, remote_data, snapshot.complete, result
+            )
             self._reconcile(contact_store, user_id, snapshot, result, confirmed_uids)
+            self._count_unchanged(contact_store, user_id, snapshot, pulled.dup_uids, result)
             logger.info("Lösch-Abgleich (bestätigt): %s", result)
             return result
 
@@ -1057,8 +1106,9 @@ class CardDAVSyncClient:
         """Nur NC → lokal ("kontakte sync pull"), unter der Sync-Sperre (N4).
 
         Gleiche Zuordnungsregeln wie der Pull in :meth:`sync` (V3). Anders
-        als im Sync übernimmt der reine Pull auch nichtleere Rolle, Notizen
-        und Anrede aus NC (bisheriges Verhalten von "sync pull").
+        als im Sync übernimmt der reine Pull auch nichtleere Rolle und Anrede
+        aus NC (bisheriges Verhalten von "sync pull"). Fehlt die Anrede in
+        der Karte, bleibt die lokale.
 
         Raises:
             CardDAVSyncBusy: wenn bereits ein Sync läuft.
@@ -1066,10 +1116,17 @@ class CardDAVSyncClient:
         with exclusive_sync("pull"):
             result = SyncResult()
             failed_hrefs: list[str] = []
-            remote_data = self.pull_contacts(user_id, failed_hrefs=failed_hrefs)
+            eb_fields: dict[str, EbVCardFields] = {}
+            remote_data = self.pull_contacts(
+                user_id, failed_hrefs=failed_hrefs, eb_fields=eb_fields
+            )
+            for data in remote_data:
+                fields = eb_fields.get(data.get("vcard_uid", ""))
+                if fields is not None and not fields.formality_property:
+                    data.pop("formality", None)  # Voreinstellung, kein NC-Wert
             snapshot = RemoteSnapshot.of(remote_data, failed_hrefs)  # vor B7
             self._report_failed_reads(failed_hrefs, result)
-            self._apply_pulled(
+            pulled = self._apply_pulled(
                 contact_store,
                 user_id,
                 remote_data,
@@ -1078,19 +1135,21 @@ class CardDAVSyncClient:
                 take_eb_fields=True,
             )
             self._reconcile(contact_store, user_id, snapshot, result)
+            self._count_unchanged(contact_store, user_id, snapshot, pulled.dup_uids, result)
             return result
 
     # ── Sync (bidirektional) ───────────────────────────────────────────
 
     def sync(self, contact_store: ContactStore, user_id: str) -> SyncResult:
-        """Bidirektionaler Sync: Pull NC→lokal, Push EB-Felder→NC.
+        """Bidirektionaler Sync: Pull NC→lokal, Push Rolle/Anrede→NC.
 
         Sync-Strategie:
         - NC ist Quelle der Wahrheit für vCard-Felder
-        - EB ist Quelle der Wahrheit für role, formality, notes
-        - Pull: alle NC-Felder überschreiben lokale NC-Felder
-        - Push: nur EB-Felder werden in bestehende NC-vCards eingefügt,
-          und nur bei inhaltlicher Änderung (N3)
+          einschließlich Notiz, auch wenn sie dort geleert wurde (F19 E2)
+        - EB ist Quelle der Wahrheit für role und formality. Nur wenn lokal
+          keine Rolle gesetzt ist, wird die aus NC übernommen.
+        - Pull: schreibt lokal nur bei echter Abweichung (F19 E4)
+        - Push: nur Karten, deren gelesener Stand abweicht (F19 E3)
 
         Läuft unter der prozessweiten Sync-Sperre (N4).
 
@@ -1101,17 +1160,19 @@ class CardDAVSyncClient:
             started = time.monotonic()
             result = self._sync(contact_store, user_id)
             logger.info(
-                "Kontakt-Sync fertig in %.1f s: %d gepusht, %d unverändert, "
-                "%d übersprungen, %d gepullt, %d aktualisiert, %d gelöscht, "
-                "%d Fehler",
+                "Kontakt-Sync fertig in %.1f s: %d neu aus Nextcloud, "
+                "%d aus Nextcloud aktualisiert, %d in Nextcloud ergänzt, "
+                "%d neu in Nextcloud angelegt, %d gelöscht, %d übersprungen, "
+                "%d Fehler, %d unverändert",
                 time.monotonic() - started,
-                result.pushed,
-                result.unchanged,
-                result.skipped,
                 result.pulled,
                 result.updated,
+                result.pushed,
+                result.created,
                 result.deleted,
+                result.skipped,
                 len(result.errors),
+                result.unchanged,
             )
             return result
 
@@ -1124,33 +1185,50 @@ class CardDAVSyncClient:
 
         # Phase 1: Pull (NC → lokal)
         failed_hrefs: list[str] = []
+        eb_fields: dict[str, EbVCardFields] = {}
         remote_data = self.pull_contacts(
-            user_id, uid_href_map=uid_href_map, failed_hrefs=failed_hrefs
+            user_id,
+            uid_href_map=uid_href_map,
+            failed_hrefs=failed_hrefs,
+            eb_fields=eb_fields,
         )
         listing_complete = not failed_hrefs
         # F17 E4 (B7): NC-UIDs VOR _apply_pulled erfassen -- es entfernt
         # vcard_uid aus remote_data.
         snapshot = RemoteSnapshot.of(remote_data, failed_hrefs)
+        remote_addresses = {
+            d["vcard_uid"]: str(d.get("address", ""))
+            for d in remote_data
+            if d.get("vcard_uid")
+        }
         self._report_failed_reads(failed_hrefs, result)
-        dup_uids = self._apply_pulled(
+        pulled = self._apply_pulled(
             contact_store, user_id, remote_data, listing_complete, result
         )
+        dup_uids = pulled.dup_uids
         for uid in dup_uids:
             uid_href_map.pop(uid, None)
+            eb_fields.pop(uid, None)
 
         # Phase 1b: Lösch-Abgleich (F17 E4), vor dem Push.
         self._reconcile(contact_store, user_id, snapshot, result)
 
         # Phase 2: Push lokal gesetzte Felder (lokal → NC)
-        local_contacts = contact_store.list_all(user_id, limit=1000)
-        to_push = [
-            c
-            for c in local_contacts
-            if c.vcard_uid
-            and (c.role or c.notes or c.formality != "förmlich" or c.address)
-            # Rein lokale Kontakte (ohne vcard_uid) → neu auf NC anlegen
-            or (not c.vcard_uid and c.name)
-        ]
+        to_push = []
+        for c in contact_store.list_all(user_id, limit=None):
+            if c.id in pulled.failed_ids:
+                continue  # steht schon als Fehler im Ergebnis
+            if c.id in pulled.fill_notes:
+                # Erstverknüpfung: die UID steht lokal erst nach dem PUT.
+                to_push.append(replace(c, vcard_uid=pulled.fill_notes[c.id]))
+            elif not c.vcard_uid:
+                # Rein lokale Kontakte → neu auf NC anlegen
+                if c.name:
+                    to_push.append(c)
+            elif self._needs_push(
+                c, eb_fields.get(c.vcard_uid), remote_addresses.get(c.vcard_uid, "")
+            ):
+                to_push.append(c)
         held_back = [
             c
             for c in to_push
@@ -1170,6 +1248,7 @@ class CardDAVSyncClient:
                 else "Listing unvollständig, keine Neuanlage",
             )
         result.skipped += len(held_back)
+        result.touched_ids.update(c.id for c in held_back)
         to_push = [c for c in to_push if c not in held_back]
         if to_push:
             push_result = self.push_contacts(
@@ -1177,13 +1256,55 @@ class CardDAVSyncClient:
                 uid_href_map=uid_href_map,
                 contact_store=contact_store,
                 listing_complete=listing_complete,
+                fill_note_ids=set(pulled.fill_notes),
             )
             result.pushed = push_result.pushed
-            result.unchanged = push_result.unchanged
+            result.created = push_result.created
+            result.touched_ids |= push_result.touched_ids
             result.skipped += push_result.skipped
             result.errors.extend(push_result.errors)
 
+        self._count_unchanged(contact_store, user_id, snapshot, dup_uids, result)
         return result
+
+    @staticmethod
+    def _needs_push(
+        contact: Contact, remote: EbVCardFields | None, remote_address: str
+    ) -> bool:
+        """Weicht der beim Pull gelesene Stand der Karte ab? (F19 E3)
+
+        Ohne gelesenen Stand (Karte nicht lesbar, doppelt oder in NC weg)
+        gilt die frühere Auswahl; der Push lädt die Karte dann selbst und
+        meldet sie bei Bedarf als übersprungen.
+        """
+        if remote is None:
+            return bool(
+                contact.role
+                or contact.notes
+                or contact.formality != DEFAULT_FORMALITY
+                or contact.address
+            )
+        address = contact.address.strip()
+        return remote.needs_update(contact.role, contact.formality) or bool(
+            address and address != remote_address
+        )
+
+    @staticmethod
+    def _count_unchanged(
+        contact_store: ContactStore,
+        user_id: str,
+        snapshot: RemoteSnapshot,
+        dup_uids: set[str],
+        result: SyncResult,
+    ) -> None:
+        """Verknüpfte, gelesene Kontakte zählen, die nirgends sonst zählen (E5)."""
+        result.unchanged = sum(
+            1
+            for c in contact_store.list_all(user_id, limit=None)
+            if c.vcard_uid in snapshot.uids
+            and c.vcard_uid not in dup_uids
+            and c.id not in result.touched_ids
+        )
 
     def _apply_pulled(
         self,
@@ -1193,7 +1314,7 @@ class CardDAVSyncClient:
         listing_complete: bool,
         result: SyncResult,
         take_eb_fields: bool = False,
-    ) -> set[str]:
+    ) -> _PullOutcome:
         """Gepullte vCards lokal zuordnen und schreiben (Sync, Pull, Reset).
 
         Zuordnung zuerst per UID, dann per Name -- der Namenstreffer hängt
@@ -1204,13 +1325,15 @@ class CardDAVSyncClient:
         Args:
             listing_complete: Alle vCards des Listings wurden gelesen. Nur
                 dann gilt eine dort fehlende alte UID als "in NC weg".
-            take_eb_fields: Nichtleere role/notes/formality aus NC auch bei
-                bestehenden Kontakten übernehmen (nur "sync pull").
+            take_eb_fields: Nichtleere role/formality aus NC auch bei
+                bestehenden Kontakten übernehmen (nur "sync pull"). Sonst nur
+                die Rolle, und nur wenn lokal keine gesetzt ist.
 
         Returns:
-            Die mehrfach vorkommenden UIDs.
+            Mehrfach vorkommende UIDs und offene Notiz-Übertragungen.
         """
         dup_uids = self._duplicate_uids(remote_data)
+        outcome = _PullOutcome(dup_uids=dup_uids)
         remote_uids = {d["vcard_uid"] for d in remote_data if d.get("vcard_uid")}
         for data in remote_data:
             vcard_uid = data.pop("vcard_uid", "")
@@ -1222,10 +1345,10 @@ class CardDAVSyncClient:
                 )
                 result.skipped += 1
                 continue
+            existing = None
             try:
                 name = data.get("name", "")
                 # Prüfe ob lokal vorhanden (per UID oder Name)
-                existing = None
                 if vcard_uid:
                     existing = contact_store.find_by_vcard_uid(
                         user_id,
@@ -1233,38 +1356,120 @@ class CardDAVSyncClient:
                     )
                 if not existing and name:
                     existing = contact_store.find_by_name(user_id, name)
+                    if existing and (
+                        existing.id in outcome.fill_notes
+                        or existing.id in outcome.failed_ids
+                    ):
+                        # Schon einer früheren Karte zugeordnet, lokal steht
+                        # deren UID nur noch nicht (Codex PR #462).
+                        logger.warning(
+                            "Pull %s: vCard %s nicht übernommen (zweite vCard "
+                            "gleichen Namens, Verknüpfung noch offen)",
+                            existing.name,
+                            vcard_uid,
+                        )
+                        result.skipped += 1
+                        continue
                     if existing and not self._may_relink(
                         existing, vcard_uid, remote_uids, listing_complete
                     ):
                         result.skipped += 1
+                        if existing.vcard_uid not in remote_uids:
+                            result.touched_ids.add(existing.id)
                         continue
 
                 if existing:
-                    # NC-Felder aktualisieren, EB-Felder behalten
-                    # Leere NC-Werte nicht über lokale Werte schreiben
-                    # (z.B. Adresse lokal gesetzt, NC hat keine)
-                    update_data = {}
-                    for k, v in data.items():
-                        if k in _EB_FIELDS and not (take_eb_fields and v):
-                            continue
-                        if not v and getattr(existing, k, None):
-                            continue
-                        update_data[k] = v
-                    update_data["vcard_uid"] = vcard_uid
-                    contact_store.update(existing.id, **update_data)
-                    result.updated += 1
+                    if self._update_from_remote(
+                        contact_store, existing, vcard_uid, data, take_eb_fields, outcome
+                    ):
+                        result.updated += 1
+                        result.touched_ids.add(existing.id)
                 else:
-                    contact_store.add_or_update_by_vcard_uid(
+                    added = contact_store.add_or_update_by_vcard_uid(
                         user_id,
                         vcard_uid=vcard_uid,
                         **data,
                     )
                     result.pulled += 1
+                    result.touched_ids.add(added.id)
             except Exception as exc:
                 result.errors.append(
                     f"Pull {data.get('name', '?')}: {exc}",
                 )
-        return dup_uids
+                if existing is not None:
+                    result.touched_ids.add(existing.id)
+                    outcome.failed_ids.add(existing.id)
+        return outcome
+
+    def _update_from_remote(
+        self,
+        contact_store: ContactStore,
+        existing: Contact,
+        vcard_uid: str,
+        data: dict[str, Any],
+        take_eb_fields: bool,
+        outcome: _PullOutcome,
+    ) -> bool:
+        """Bestehenden Kontakt aus der Karte nachziehen, nur bei Abweichung (E4).
+
+        Leere NC-Werte überschreiben lokale nicht (z.B. Adresse nur lokal
+        gesetzt). Ausnahme ist die Notiz: Sie gehört Nextcloud, auch leer (E2).
+
+        Returns:
+            True, wenn sich lokal inhaltlich etwas geändert hat (eine reine
+            Verknüpfung über die vcard_uid zählt nicht).
+
+        Raises:
+            DeletedContactArchiveError: Abweichende lokale Notiz nicht
+                sicherbar -- dann bleibt der Kontakt unverändert.
+        """
+        updates: dict[str, str] = {}
+        for key, value in data.items():
+            if key == "notes" or not value:
+                continue
+            if key in _EB_FIELDS and not take_eb_fields:
+                if key != "role" or existing.role:
+                    continue
+            if value != getattr(existing, key, None):
+                updates[key] = value
+
+        clear_notes = False
+        link = existing.vcard_uid != vcard_uid
+        remote_note = str(data.get("notes", existing.notes))
+        if remote_note.strip() != existing.notes.strip():
+            if existing.vcard_uid or not existing.notes.strip():
+                clear_notes = not remote_note
+            elif not remote_note:
+                # Erstverknüpfung, NOTE leer: Notiz erst nach NC schreiben,
+                # verknüpft wird nach dem PUT (push_contacts).
+                outcome.fill_notes[existing.id] = vcard_uid
+                link = False
+            else:
+                self._archive_replaced_note(contact_store, existing)
+            if remote_note:
+                updates["notes"] = remote_note
+
+        changed = bool(updates) or clear_notes
+        if link:
+            updates["vcard_uid"] = vcard_uid
+        if updates or clear_notes:
+            contact_store.update(existing.id, clear_notes=clear_notes, **updates)
+        return changed
+
+    def _archive_replaced_note(
+        self, contact_store: ContactStore, contact: Contact
+    ) -> None:
+        """Erstverknüpfung, beide Notizen verschieden: lokalen Stand sichern."""
+        archive = DeletedContactArchive.for_store(contact_store, self.contact_to_vcard)
+        if archive is None:
+            raise DeletedContactArchiveError("keine Sicherungskopie möglich")
+        path = archive.save_contact(contact)
+        logger.warning(
+            "Pull %s: Notiz lokal und in Nextcloud verschieden -- Nextcloud gilt, "
+            "lokaler Stand gesichert (%s)",
+            contact.name,
+            path.name,
+        )
 
     @staticmethod
     def _duplicate_uids(remote_data: list[dict[str, Any]]) -> set[str]:
@@ -1384,17 +1589,14 @@ class CardDAVSyncClient:
         if contact.url:
             card.add("url").value = contact.url
 
-        # EB-spezifische Felder
-        if contact.notes or contact.role:
-            note_parts = []
-            if contact.role:
-                note_parts.append(f"[Rolle: {contact.role}]")
-            if contact.notes:
-                note_parts.append(contact.notes)
-            card.add("note").value = "\n".join(note_parts)
+        if contact.notes:
+            card.add("note").value = contact.notes
 
+        # EB-spezifische Felder, in Nextcloud unsichtbar (F19 E1)
+        if role := EbVCardFields.normalize(contact.role):
+            EbVCardFields.set_property(card, ROLE_PROPERTY, role)
         if contact.formality:
-            card.add("x-elderberry-formality").value = contact.formality
+            EbVCardFields.set_property(card, FORMALITY_PROPERTY, contact.formality)
 
         return cast(str, card.serialize())
 
@@ -1578,48 +1780,16 @@ class CardDAVSyncClient:
         if hasattr(card, "url"):
             url = str(card.url.value)
 
-        # NOTE → role + notes (EB-Felder)
-        # Format neu: "[Rolle: Freundin]\nNotizen..."
-        # Format alt: "Rolle: Freundin\nNotizen..."
-        # NC kann Zeilenumbrüche verschlucken → beide robust parsen
-        role = ""
-        notes = ""
-        if hasattr(card, "note"):
-            note_text = str(card.note.value)
-            # Neues Format: [Rolle: X] extrahieren
-            bracket_match = re.search(r"\[Rolle:\s*(.+?)\]", note_text)
-            if bracket_match:
-                role = bracket_match.group(1).strip()
-                notes = (
-                    note_text[: bracket_match.start()]
-                    + note_text[bracket_match.end() :]
-                )
-                notes = notes.strip().strip("\n").strip()
-            else:
-                # Altes Format: "Rolle: X" am Zeilenanfang
-                lines = note_text.split("\n")
-                remaining = []
-                for line in lines:
-                    if line.startswith("Rolle: ") and not role:
-                        role = line[7:]
-                    else:
-                        remaining.append(line)
-                notes = "\n".join(remaining).strip()
-
-        # Formality (EB-Feld)
-        formality = "förmlich"
-        for child in card.getChildren():
-            if child.name.upper() == "X-ELDERBERRY-FORMALITY":
-                formality = str(child.value)
-                break
+        # Rolle, Anrede und Notiz (Lesereihenfolge: EbVCardFields)
+        eb = EbVCardFields.of(card)
 
         return {
             "name": fn,
             "emails": json.dumps(emails) if emails else "[]",
             "phones": json.dumps(phones) if phones else "[]",
-            "role": role,
-            "formality": formality,
-            "notes": notes,
+            "role": eb.role,
+            "formality": eb.formality_property or DEFAULT_FORMALITY,
+            "notes": eb.note.strip(),
             "birthday": birthday,
             "address": address,
             "organization": organization,

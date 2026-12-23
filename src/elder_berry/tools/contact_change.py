@@ -16,7 +16,7 @@ FieldName = Literal[
 ]
 
 #: Elder-Berry-eigene Felder: nur lokal geändert, der Sync überträgt sie
-#: (Rollen-Marker in NOTE bzw. X-ELDERBERRY-FORMALITY).
+#: (unsichtbar als X-ELDERBERRY-ROLE bzw. X-ELDERBERRY-FORMALITY, F19).
 LOCAL_FIELDS: frozenset[str] = frozenset({"role", "formality"})
 
 #: Anrede-Synonyme -> gespeicherter Wert (auch von contact_add genutzt).

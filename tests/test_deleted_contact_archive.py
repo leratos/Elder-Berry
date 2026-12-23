@@ -71,8 +71,8 @@ def test_local_contact_roundtrip_keeps_role_notes_formality(store, tmp_path) -> 
     card = vobject.readOne(path.read_text(encoding="utf-8"))
     assert card.fn.value == "Lisa Weber"
     assert card.uid.value == "uuid-l"
-    assert "[Rolle: Freundin]" in card.note.value
-    assert "mag Tulpen" in card.note.value
+    assert card.contents["x-elderberry-role"][0].value == "Freundin"
+    assert card.note.value == "mag Tulpen"
     assert card.contents["x-elderberry-formality"][0].value == "locker"
     assert card.tel.value == "0170 1"
 

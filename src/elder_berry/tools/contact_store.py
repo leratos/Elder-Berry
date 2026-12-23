@@ -631,8 +631,15 @@ class ContactStore:
         self._conn.commit()
         return self._get_by_rowid(existing.id)
 
-    def update(self, contact_id: int, **kwargs: str) -> Contact | None:
-        """Kontakt per ID aktualisieren. Nur non-empty Felder überschreiben."""
+    def update(
+        self, contact_id: int, *, clear_notes: bool = False, **kwargs: str
+    ) -> Contact | None:
+        """Kontakt per ID aktualisieren. Nur non-empty Felder überschreiben.
+
+        Args:
+            clear_notes: Notiz ausdrücklich leeren (F19 E2: in Nextcloud
+                geleert). Leere Werte in ``kwargs`` werden weiter ignoriert.
+        """
         existing = self.get_by_id(contact_id)
         if not existing:
             return None
@@ -642,6 +649,8 @@ class ContactStore:
             new_val = kwargs.get(field, "")
             if new_val:
                 updates[field] = new_val
+        if clear_notes:
+            updates["notes"] = ""
 
         if not updates:
             return existing

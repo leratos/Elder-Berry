@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from elder_berry.comms.commands.base import CommandResult
 from elder_berry.tools.contact_change import (
+    FIELD_KINDS,
     FORMALITY_FOERMLICH,
     FORMALITY_LOCKER,
     LOCAL_FIELDS,
@@ -105,8 +107,6 @@ class ContactUpdateFlow:
         hofft: früher landete "privat" beim LLM und schaltete den
         Privatmodus ein (#1836).
         """
-        from dataclasses import replace
-
         lines = [f"📇 {contact.name} – {choice}"]
         items: list[dict[str, Any]] = []
         words: list[str] = []
@@ -117,7 +117,7 @@ class ContactUpdateFlow:
                 {
                     "id": contact.id,
                     "name": shown,
-                    "command": f"kontakt #{contact.id} {command_key}={change.value}",
+                    "command": f'kontakt #{contact.id} {command_key}="{change.value}"',
                     "pick_words": list(pick_words),
                 }
             )
@@ -167,8 +167,6 @@ class ContactUpdateFlow:
                 "href": fetched.href,
                 "etag": fetched.etag,
                 "new_vcard": plan.new_vcard,
-                # Bestätigter Notiztext wörtlich (nicht aus NOTE rückgelesen).
-                "notes": change.value.strip() if change.field == "note" else None,
             },
         )
 
@@ -280,7 +278,7 @@ class ContactUpdateFlow:
                 command=COMMAND,
                 success=False,
                 text=(
-                    f"{name} wurde inzwischen in Nextcloud geändert. Ich habe "
+                    f"📇 {name} wurde inzwischen in Nextcloud geändert. Ich habe "
                     "nichts gespeichert, bitte noch einmal."
                 ),
                 kind="needs_input",
@@ -306,7 +304,6 @@ class ContactUpdateFlow:
             self._user_id,
             str(data["href"]),
             str(data["new_vcard"]),
-            notes=data.get("notes"),
         )
         logger.info("Kontakt ändern %s: %s gespeichert", name, data.get("label"))
         text = f"📇 Gespeichert: {name} – {data.get('label')}: {data.get('after')}"
@@ -434,7 +431,7 @@ class ContactUpdateFlow:
         cls, contact: Contact, change: ContactChange
     ) -> tuple[PatchPlan, dict[str, str]]:
         """Vorher/Nachher und SQLite-Updates für einen Kontakt ohne vcard_uid."""
-        label = change.label
+        label = cls._with_local_kind(contact, change).label
         if change.field == "address":
             street, code, city = VCardPatcher.normalize_address(change.value)
             after = f"{street}, {code} {city}"
@@ -476,6 +473,22 @@ class ContactUpdateFlow:
             PatchPlan(label, before, value if not change.add else f"{before} + {value}"),
             {"emails": json.dumps(new_items)},
         )
+
+    @staticmethod
+    def _with_local_kind(contact: Contact, change: ContactChange) -> ContactChange:
+        """Typ des gewählten Eintrags fürs Label (wie VCardPatcher, F19 E7)."""
+        if change.field not in ("phone", "email") or change.kind or change.target < 0:
+            return change
+        items = (
+            contact.get_phones_list()
+            if change.field == "phone"
+            else contact.get_emails_list()
+        )
+        if change.target >= len(items):
+            return change  # _local_multi meldet den fehlenden Eintrag
+        kind = items[change.target].get("type", "")
+        kind = "cell" if kind == "mobile" else kind
+        return replace(change, kind=kind) if kind in FIELD_KINDS[change.field] else change
 
     @staticmethod
     def normalize_formality(value: str) -> str:

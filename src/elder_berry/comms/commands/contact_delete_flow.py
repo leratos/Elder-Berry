@@ -248,7 +248,7 @@ class ContactDeleteFlow:
         if status == 412:
             logger.warning("Kontakt löschen %s: 412, inzwischen in NC geändert", name)
             return self._needs_input(
-                f"{name} wurde inzwischen in Nextcloud geändert. {_NOTHING} "
+                f"🗑️ {name} wurde inzwischen in Nextcloud geändert. {_NOTHING} "
                 "Bitte noch einmal."
             )
         logger.warning("Kontakt löschen %s: DELETE abgelehnt, HTTP %d", name, status)

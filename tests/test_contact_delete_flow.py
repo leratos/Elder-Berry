@@ -173,6 +173,7 @@ def test_412_changed_meanwhile_deletes_nothing(nc, store, client, lisa) -> None:
     r = _ask(nc, store, client, lisa)
     nc.add("lisa.vcf", LISA.replace("0170 1", "0170 2"))  # neues ETag
     done = _confirm(nc, store, client, r.pending_data)
+    assert done.text.startswith("🗑️ ")
     assert "inzwischen in Nextcloud geändert" in done.text and done.kind == "needs_input"
     assert "lisa.vcf" in nc.files() and store.find_by_name(USER, "Lisa") is not None
 

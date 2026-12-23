@@ -368,8 +368,7 @@ class TestContactSyncCommand:
         )
         r = h.execute("contact_sync", "kontakte sync")
         assert r.success
-        assert "2 gepusht" in r.text
-        assert "1 gepullt" in r.text
+        assert r.text == "📇 Kontakte-Sync: 1 neu aus Nextcloud, 2 in Nextcloud ergänzt."
 
     def test_sync_reset(self, store: ContactStore) -> None:
         """F17 E5: Reset erst nach Rückfrage, dann Ergebnis wie bisher."""
@@ -392,7 +391,7 @@ class TestContactSyncCommand:
         done = h.execute_reset_confirmed(r.pending_data)
         assert done.success
         assert "5 gelöscht" in done.text
-        assert "10 gepullt" in done.text
+        assert "10 neu aus Nextcloud" in done.text
 
 
 # ── Pattern-Priorität ──
@@ -1116,7 +1115,7 @@ class TestSyncPushRemovedAndBusy:
     def test_sync_pull_uses_pull_into(self, store: ContactStore) -> None:
         sync, h = self._handler(store)
         r = h.execute("contact_sync", "kontakte sync pull")
-        assert "2 gepullt" in r.text
+        assert "2 neu aus Nextcloud" in r.text
         sync.pull_into.assert_called_once()
         sync.pull_contacts.assert_not_called()
 
@@ -1323,8 +1322,8 @@ class TestUpdateNeedsConfirmation:
         assert "#" not in r.text
         commands = {i["id"]: i["command"] for i in r.list_items}
         assert commands == {
-            a.id: f"kontakt #{a.id} phone:cell=0170 9",
-            b.id: f"kontakt #{b.id} phone:cell=0170 9",
+            a.id: f'kontakt #{a.id} phone:cell="0170 9"',
+            b.id: f'kontakt #{b.id} phone:cell="0170 9"',
         }
         # Der Pick-Befehl führt wieder zur Bestätigung, nicht zum Schreiben.
         picked = handler.execute("contact_update", commands[b.id])
