@@ -5,6 +5,16 @@
 > vCard-Eigenschaft in Nextcloud (If-Match). Spezifikation: Bramble-Journal
 > elder-berry #1790 mit Nachtrag #1822. Die Abschnitte unten zu
 > `kontakt ändern #ID` beschreiben den historischen Stand.
+>
+> **Stand F17 (2026-12):** Kontakte löschen läuft über `ContactDeleteFlow`:
+> immer erst eine Rückfrage, dann Sicherungskopie (.vcf in
+> `deleted_contacts/` neben der `contacts.db`, 30 Tage), DELETE in Nextcloud
+> mit If-Match, erst danach lokal. Beim Sync entfernt der Lösch-Abgleich
+> (`ContactDeletionReconciler`) Kontakte, die in Nextcloud fehlen – bei mehr
+> als 5 erst nach Rückfrage. `kontakte sync reset` fragt ebenfalls nach.
+> Spezifikation: Bramble-Journal elder-berry #1906 (Freigabe #1909). Die
+> Abschnitte unten zu `kontakt löschen #<ID>` beschreiben den historischen
+> Stand.
 
 ## Übersicht
 

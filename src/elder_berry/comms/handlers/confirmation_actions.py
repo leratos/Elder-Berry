@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: F17 E5: Reset/Abgleich nach "ja" darf so lange laufen wie contact_sync
+#: (message_handlers._LONG_RUNNING_COMMANDS: 300 s).
+CONTACT_SYNC_TIMEOUT = 300.0
+
 
 class ConfirmationActionsMixin(ConfirmationMixinBase):
     """Führt bestätigtes Nextcloud-Setup und Bulk-Löschungen aus."""
@@ -212,7 +216,73 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
         msg: IncomingMessage,
         action: PendingAction,
     ) -> None:
-        """F16 (#1790 E5): bestätigte Kontaktänderung schreiben.
+        """F16 (#1790 E5): bestätigte Kontaktänderung schreiben."""
+        await self._execute_contact_action(
+            msg,
+            action,
+            method="execute_update_confirmed",
+            failure="Kontakt ändern fehlgeschlagen",
+            outcome_hint="Ob gespeichert wurde, zeigt der nächste Sync.",
+        )
+
+    async def _execute_contact_delete(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """F17 E2: bestätigte Kontaktlöschung (Nextcloud und lokal)."""
+        await self._execute_contact_action(
+            msg,
+            action,
+            method="execute_delete_confirmed",
+            failure="Kontakt löschen fehlgeschlagen",
+            outcome_hint="Ob gelöscht wurde, zeigt der nächste Sync.",
+        )
+
+    async def _execute_contact_sync_prune(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """F17 E4: Bremse bestätigt -- neuer Abgleich mit frischem Listing."""
+        await self._execute_contact_action(
+            msg,
+            action,
+            method="execute_prune_confirmed",
+            failure="Kontakt-Abgleich fehlgeschlagen",
+            outcome_hint="Was entfernt wurde, zeigt der nächste Sync.",
+            timeout=CONTACT_SYNC_TIMEOUT,
+            long_running=True,
+        )
+
+    async def _execute_contact_sync_reset(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+    ) -> None:
+        """F17 E5: Reset bestätigt -- reset_and_pull (kann lange dauern)."""
+        await self._execute_contact_action(
+            msg,
+            action,
+            method="execute_reset_confirmed",
+            failure="Kontakt-Reset fehlgeschlagen",
+            outcome_hint="Das Ergebnis zeigt der nächste Sync.",
+            timeout=CONTACT_SYNC_TIMEOUT,
+            long_running=True,
+        )
+
+    async def _execute_contact_action(
+        self,
+        msg: IncomingMessage,
+        action: PendingAction,
+        *,
+        method: str,
+        failure: str,
+        outcome_hint: str,
+        timeout: float = 60.0,
+        long_running: bool = False,
+    ) -> None:
+        """Gemeinsamer Ablauf bestätigter Kontaktaktionen (F16/F17).
 
         Ist der Kontakt-Sync gerade belegt (#1822), bleibt die Bestätigung
         offen -- der Handler liefert dann erneut ``pending_confirmation``.
@@ -220,7 +290,7 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
         rc = self._p._remote_commands
         # Öffentliche Schnittstelle des Orchestrators (Codex PR #456 P1).
         handler = rc.get_handler("contact") if rc else None
-        confirm = getattr(handler, "execute_update_confirmed", None)
+        confirm = getattr(handler, method, None)
         if confirm is None:
             self._p._pending.clear(msg.sender)
             await self._p._channel.send_text(msg.room_id, "❌ Kontaktbuch nicht verfügbar.")
@@ -230,15 +300,31 @@ class ConfirmationActionsMixin(ConfirmationMixinBase):
             loop = asyncio.get_running_loop()
             result = await asyncio.wait_for(
                 loop.run_in_executor(None, confirm, dict(action.data)),
-                timeout=60.0,
+                timeout=timeout,
             )
-        except Exception as e:
+        except asyncio.TimeoutError:
+            if not long_running:
+                self._p._pending.clear(msg.sender)
+                logger.error("%s: Timeout nach %.0fs", failure, timeout)
+                await self._p._channel.send_text(
+                    msg.room_id, f"❌ {failure}: TimeoutError. {outcome_hint}"
+                )
+                return
+            # wait_for bricht nur das WARTEN ab; der Thread läuft weiter (N5).
             self._p._pending.clear(msg.sender)
-            logger.error("Kontakt ändern fehlgeschlagen: %s", e)
+            logger.warning("%s: nach %.0fs noch nicht fertig", failure, timeout)
             await self._p._channel.send_text(
                 msg.room_id,
-                f"❌ Kontakt ändern fehlgeschlagen: {type(e).__name__}. "
-                "Ob gespeichert wurde, zeigt der nächste Sync.",
+                "Der Kontakt-Sync läuft noch im Hintergrund weiter. "
+                f"Ein neuer Sync ist erst danach möglich. {outcome_hint}",
+            )
+            return
+        except Exception as e:
+            self._p._pending.clear(msg.sender)
+            logger.error("%s: %s", failure, e)
+            await self._p._channel.send_text(
+                msg.room_id,
+                f"❌ {failure}: {type(e).__name__}. {outcome_hint}",
             )
             return
         if not result.pending_confirmation:

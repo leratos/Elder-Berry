@@ -80,10 +80,10 @@ Wenn ein Kontakt zum Absender existiert (Phase 29), wird dessen Kontext
 | `neue Handynummer für <Name>: <Nummer>` | Nummer ersetzen (mit Rückfrage); `zusätzliche E-Mail für <Name>: …` fügt hinzu |
 | `<Name>s Geburtstag ist jetzt <Datum>` / `<Name> ist umgezogen nach <Adresse>` | weitere natürliche Formen |
 | `kontakt <Name>: feld=wert` | formale Form, ebenfalls mit Rückfrage |
-| `kontakt löschen #<ID>` | Kontakt löschen |
-| `kontakte sync` | Nextcloud CardDAV Sync (bidirektional) |
-| `kontakte sync pull` | Nur Nextcloud → lokal |
-| `kontakte sync reset` | Alles löschen + frischer Pull |
+| `kontakt löschen <Name>` | Kontakt löschen, in Nextcloud und lokal – nur nach Rückfrage (ja/nein); vorher wird eine Sicherungskopie (.vcf) angelegt |
+| `kontakte sync` | Nextcloud CardDAV Sync (bidirektional); in Nextcloud gelöschte Kontakte werden auch lokal entfernt, bei mehr als 5 auf einmal erst nach Rückfrage |
+| `kontakte sync pull` | Nur Nextcloud → lokal (gleicher Lösch-Abgleich) |
+| `kontakte sync reset` | Alles lokal löschen + frischer Pull – nur nach Rückfrage |
 | `wann hat <Name> Geburtstag?` | Geburtstag abfragen |
 | `was ist die Adresse von <Name>?` | Adresse abfragen |
 | `wie ist die Nummer von <Name>?` | Telefonnummer abfragen |

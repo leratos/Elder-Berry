@@ -183,9 +183,10 @@ Briefing:
   wer ist <Name>? – Kontakt abrufen
   kontakte – Alle Kontakte anzeigen
   kontakte suche <Begriff> – Kontakt suchen
-  kontakt löschen #<ID> – Kontakt löschen
+  kontakt löschen <Name> – Kontakt löschen (mit Rückfrage, auch in Nextcloud)
   kontakte sync – Kontakte mit Nextcloud synchronisieren
-  kontakte sync pull – Nur Nextcloud → lokal""",
+  kontakte sync pull – Nur Nextcloud → lokal
+  kontakte sync reset – Alles neu aus Nextcloud laden (mit Rückfrage)""",
     "todos": """✅ Aufgaben (To-Do):
   todo: <text> – Aufgabe anlegen (optional: , hoch/mittel, Kategorie)
   todos / aufgaben – Offene Aufgaben anzeigen

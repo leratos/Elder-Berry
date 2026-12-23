@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: F17 (B6): Kommandos, die ein contact_pick-Eintrag fortsetzen darf.
+_CONTACT_PICK_COMMANDS = frozenset({"contact_update", "contact_delete"})
+
 LIST_INDEX_PATTERN = re.compile(
     r"^\s*(?:(?:treffer|nummer|nr\.?)\s*)?(\d{1,3})\s*$",
     re.IGNORECASE,
@@ -450,6 +453,10 @@ class PickDispatchMixin(BridgeHandlerBase):
         Vorher/Nachher-Bestätigung -- es wird nichts direkt geschrieben.
         Sonst zeigt der Pick das Kontaktdetail. Der Draft steckt im
         Listeneintrag, es gibt keinen zweiten Draft-Speicher.
+
+        F17 (B6): Der Eintrag nennt sein Kommando (``command_name``). Erlaubt
+        sind nur contact_update und contact_delete, ohne Angabe
+        contact_update. Beide enden in einer Rückfrage.
         """
         from elder_berry.comms.message_channel import IncomingMessage as IM
 
@@ -462,8 +469,16 @@ class PickDispatchMixin(BridgeHandlerBase):
             await self._channel.send_text(msg.room_id, "Diesen Eintrag finde ich nicht mehr.")
             return
         command_text = str(item.get("command") or "")
-        command = "contact_update" if command_text else "contact_lookup"
-        if not command_text:
+        command = "contact_lookup"
+        if command_text:
+            command = str(item.get("command_name") or "contact_update")
+            if command not in _CONTACT_PICK_COMMANDS:
+                logger.warning("contact_pick mit unzulässigem Kommando: %r", item)
+                await self._channel.send_text(
+                    msg.room_id, "Diesen Eintrag kann ich nicht ausführen."
+                )
+                return
+        else:
             command_text = f"kontakt #{contact_id}"
         cmd_msg = IM(
             sender=msg.sender,

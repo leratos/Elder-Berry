@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
+    from elder_berry.comms.commands.base import CommandResult
     from elder_berry.comms.remote_commands import RemoteCommandHandler
     from elder_berry.llm.base import LLMClient
 
@@ -27,6 +28,13 @@ logger = logging.getLogger(__name__)
 # Max Zeichen pro Command-Ergebnis im Kontext (verhindert Kontext-Flooding)
 DEFAULT_MAX_RESULT_CHARS = 2000
 DEFAULT_MAX_STEPS = 5
+
+#: F17 N3 (elder-berry#1920): Ergebnis eines Schritts, der eine Rückfrage
+#: stellt. Die Kette kann keine Rückfrage registrieren.
+CONFIRMATION_NOT_EXECUTED = (
+    "Schritt verlangt eine Bestätigung und wurde NICHT ausgeführt. "
+    "Bitte einzeln schicken."
+)
 
 CHAIN_SYSTEM_PROMPT = """\
 Du führst eine mehrstufige Aufgabe aus. Du bekommst die ursprüngliche Anfrage \
@@ -224,6 +232,11 @@ class TaskChainRunner:
             if result.action_deferred is True:
                 # #1689 E8: in der Kette keine Rueckfrage, sofort ausfuehren
                 result = self._remote_commands.complete_deferred(parsed_cmd, result)
+            if result.pending_confirmation:
+                # F17 N3 (elder-berry#1920): In der Kette wird keine
+                # Rückfrage registriert -- ein "ja" liefe ins Leere. Also nie
+                # als Erfolg werten, sonst meldet das LLM z.B. "gelöscht".
+                return self._confirmation_step(step_num, command, result, llm_response)
             result_text = result.history_text or result.text or ""
 
             # Ergebnis kürzen wenn nötig
@@ -246,6 +259,27 @@ class TaskChainRunner:
                 success=False,
                 llm_response=llm_response,
             )
+
+    @staticmethod
+    def _confirmation_step(
+        step_num: int, command: str, result: CommandResult, llm_response: str
+    ) -> StepResult:
+        """Schritt mit Rückfrage: nicht ausgeführt, außer der Befehl selbst lief."""
+        if result.without_confirmation_text:
+            return StepResult(
+                step_number=step_num,
+                command=command,
+                result_text=result.without_confirmation_text,
+                success=True,
+                llm_response=llm_response,
+            )
+        return StepResult(
+            step_number=step_num,
+            command=command,
+            result_text=CONFIRMATION_NOT_EXECUTED,
+            success=False,
+            llm_response=llm_response,
+        )
 
     def _build_system_prompt(self) -> str:
         """Baut den System-Prompt für die Chain."""

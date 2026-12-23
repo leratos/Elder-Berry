@@ -11,7 +11,12 @@ Sync-Richtungen:
     Eine eigene Push-Richtung gibt es nicht mehr (#1808 V2): "sync push"
     schrieb ALLE vCards neu und erweckte in NC gelöschte Kontakte als Kopie
     wieder (#1806). Für Kontakte mit vcard_uid wird nie neu angelegt.
-    kontakte sync reset → Alle lokal löschen + frischer Pull
+    kontakte sync reset → Alle lokal löschen + frischer Pull (nur nach
+                          Rückfrage, F17 E5)
+
+Lösch-Abgleich (F17 E4, elder-berry#1906): In Nextcloud gelöschte Kontakte
+werden bei Sync und Pull auch lokal entfernt -- gebremst und mit
+Sicherungskopie (:class:`ContactDeletionReconciler`).
 
 Credentials aus SecretStore (identisch mit Files + CalDAV):
     nextcloud_url, nextcloud_user, nextcloud_app_password
@@ -39,7 +44,15 @@ import httpx
 from defusedxml.common import DefusedXmlException
 
 from elder_berry.core.http_defaults import with_user_agent
-from elder_berry.tools.fetched_vcard import FetchedVCard
+from elder_berry.tools.contact_deletion_reconciler import (
+    ContactDeletionReconciler,
+    RemoteSnapshot,
+)
+from elder_berry.tools.deleted_contact_archive import (
+    DeletedContactArchive,
+    DeletedContactArchiveError,
+)
+from elder_berry.tools.fetched_vcard import FILENAME_UID_PREFIX, FetchedVCard
 from elder_berry.tools.safe_xml import safe_fromstring
 
 if TYPE_CHECKING:
@@ -85,7 +98,7 @@ _ROLE_MARKER = re.compile(r"^\[Rolle: [^\]\n]*\]")
 
 #: Präfix der Ersatz-UID für vCards ohne UID (Dateiname). Eigener Namensraum,
 #: damit sie nie mit einer echten UID gleichen Wortlauts verschmilzt.
-_FILENAME_UID_PREFIX = "href:"
+_FILENAME_UID_PREFIX = FILENAME_UID_PREFIX
 
 #: Ergebnis-Texte je Kontakt im Push-Log (N6) bzw. für die Zählung.
 _OUTCOME_WRITTEN = "geschrieben"
@@ -163,6 +176,13 @@ class SyncResult:
     unchanged: int = 0
     """Push: vCard inhaltlich unverändert, kein PUT (N3). Nur im Log."""
     errors: list[str] = field(default_factory=list)
+    deleted_names: list[str] = field(default_factory=list)
+    """F17 E4: Namen der beim Abgleich lokal entfernten Kontakte."""
+    pending_deletions: list[tuple[str, str]] = field(default_factory=list)
+    """F17 E4: Bremse gegriffen -- (vcard_uid, Name) der fehlenden Kontakte,
+    lokal NICHT entfernt, Rückfrage nötig."""
+    empty_listing: bool = False
+    """F17 E4: Nextcloud lieferte ein leeres Adressbuch, nichts entfernt."""
 
     def __str__(self) -> str:
         parts = []
@@ -818,6 +838,32 @@ class CardDAVSyncClient:
             ) from exc
         return int(resp.status_code)
 
+    def delete_vcard_if_match(self, href: str, etag: str) -> int:
+        """Löscht die vCard unter ``href`` NUR, wenn das ETag noch passt.
+
+        F17 E2. Ein DELETE auf das Adressbuch ist live noch nie gelaufen
+        (WAF könnte mit 403 antworten, dann ist nichts gelöscht).
+
+        Returns:
+            HTTP-Status (2xx gelöscht, 404/410 schon weg, 412 geändert).
+
+        Raises:
+            CardDAVSyncError: Verbindung kam nicht zustande (nicht gelöscht).
+            CardDAVWriteUncertain: Antwort fehlt -- Ergebnis unklar.
+        """
+        try:
+            resp = httpx.delete(
+                self._href_to_url(href),
+                auth=self._auth,
+                headers=with_user_agent({"If-Match": etag}),
+                timeout=15.0,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol) as exc:
+            raise CardDAVSyncError(f"vCard löschen fehlgeschlagen: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise CardDAVWriteUncertain(f"Antwort auf das Löschen fehlt: {exc}") from exc
+        return int(resp.status_code)
+
     def refresh_local(
         self,
         contact_store: ContactStore,
@@ -872,7 +918,9 @@ class CardDAVSyncClient:
         """Löscht alle lokalen Kontakte und zieht frischen Stand von NC.
 
         Für Clean-Slate-Migration nach Schema-Änderung. Läuft unter der
-        prozessweiten Sync-Sperre (N4).
+        prozessweiten Sync-Sperre (N4). Nur nach Rückfrage aufrufen (F17
+        E5). Kontakte, die der Pull nicht zurückbringt (rein lokal oder in
+        NC nicht mehr vorhanden), werden vorher gesichert (E3).
 
         Raises:
             CardDAVSyncBusy: wenn bereits ein Sync läuft.
@@ -907,6 +955,14 @@ class CardDAVSyncClient:
                 f"Reset abgebrochen: {len(dup_uids)} UIDs mehrfach in "
                 "Nextcloud, lokal nichts gelöscht"
             )
+        if not remote_data:
+            # F17 E5 (B3): ein leeres, aber valides Listing ist kein Grund,
+            # alles zu löschen.
+            raise CardDAVSyncError(
+                "Reset abgebrochen: Nextcloud liefert keine Kontakte, lokal "
+                "nichts gelöscht"
+            )
+        self._archive_lost_on_reset(contact_store, user_id, remote_data)
 
         deleted = contact_store.delete_all(user_id)
         result.deleted = deleted
@@ -914,6 +970,81 @@ class CardDAVSyncClient:
 
         self._apply_pulled(contact_store, user_id, remote_data, True, result)
         return result
+
+    @staticmethod
+    def _archive_lost_on_reset(
+        contact_store: ContactStore, user_id: str, remote_data: list[dict[str, Any]]
+    ) -> None:
+        """F17 E3/E5: sichern, was der Reset-Pull nicht zurückbringt.
+
+        Raises:
+            CardDAVSyncError: Sicherung unmöglich -> Reset abbrechen.
+        """
+        remote_uids = {d["vcard_uid"] for d in remote_data if d.get("vcard_uid")}
+        lost = [
+            c
+            for c in contact_store.list_all(user_id, limit=None)
+            if not c.vcard_uid or c.vcard_uid not in remote_uids
+        ]
+        if not lost:
+            return
+        archive = DeletedContactArchive.for_store(
+            contact_store, CardDAVSyncClient.contact_to_vcard
+        )
+        if archive is None:
+            raise CardDAVSyncError(
+                "Reset abgebrochen: keine Sicherungskopie möglich, lokal nichts gelöscht"
+            )
+        try:
+            for contact in lost:
+                archive.save_contact(contact)
+        except DeletedContactArchiveError as exc:
+            raise CardDAVSyncError(
+                f"Reset abgebrochen: {exc}, lokal nichts gelöscht"
+            ) from exc
+        logger.info("Reset: %d Kontakte vorher gesichert", len(lost))
+
+    def _reconcile(
+        self,
+        contact_store: ContactStore,
+        user_id: str,
+        snapshot: RemoteSnapshot,
+        result: SyncResult,
+        confirmed_uids: set[str] | None = None,
+    ) -> None:
+        """F17 E4: Lösch-Abgleich, Sicherungskopien vorher aufräumen."""
+        if not self._has_credentials:
+            # pull_contacts liefert ohne Zugangsdaten [] -- das ist kein
+            # leeres Adressbuch.
+            return
+        archive = DeletedContactArchive.for_store(contact_store, self.contact_to_vcard)
+        if archive is not None:
+            archive.cleanup()
+        ContactDeletionReconciler(contact_store, user_id, archive).apply(
+            snapshot, result, confirmed_uids=confirmed_uids
+        )
+
+    def prune_confirmed(
+        self, contact_store: ContactStore, user_id: str, confirmed_uids: set[str]
+    ) -> SyncResult:
+        """Nach "ja" zur Bremse: NEUER Abgleich mit frischem Listing (E4).
+
+        Entfernt nur Kandidaten, die in ``confirmed_uids`` stehen. Wer
+        inzwischen wieder in Nextcloud ist, bleibt.
+
+        Raises:
+            CardDAVSyncBusy: wenn bereits ein Sync läuft.
+        """
+        with exclusive_sync("lösch-abgleich"):
+            result = SyncResult()
+            failed_hrefs: list[str] = []
+            remote_data = self.pull_contacts(user_id, failed_hrefs=failed_hrefs)
+            snapshot = RemoteSnapshot.of(remote_data, failed_hrefs)
+            self._report_failed_reads(failed_hrefs, result)
+            self._apply_pulled(contact_store, user_id, remote_data, snapshot.complete, result)
+            self._reconcile(contact_store, user_id, snapshot, result, confirmed_uids)
+            logger.info("Lösch-Abgleich (bestätigt): %s", result)
+            return result
 
     def pull_into(self, contact_store: ContactStore, user_id: str) -> SyncResult:
         """Nur NC → lokal ("kontakte sync pull"), unter der Sync-Sperre (N4).
@@ -929,6 +1060,7 @@ class CardDAVSyncClient:
             result = SyncResult()
             failed_hrefs: list[str] = []
             remote_data = self.pull_contacts(user_id, failed_hrefs=failed_hrefs)
+            snapshot = RemoteSnapshot.of(remote_data, failed_hrefs)  # vor B7
             self._report_failed_reads(failed_hrefs, result)
             self._apply_pulled(
                 contact_store,
@@ -938,6 +1070,7 @@ class CardDAVSyncClient:
                 result,
                 take_eb_fields=True,
             )
+            self._reconcile(contact_store, user_id, snapshot, result)
             return result
 
     # ── Sync (bidirektional) ───────────────────────────────────────────
@@ -962,13 +1095,15 @@ class CardDAVSyncClient:
             result = self._sync(contact_store, user_id)
             logger.info(
                 "Kontakt-Sync fertig in %.1f s: %d gepusht, %d unverändert, "
-                "%d übersprungen, %d gepullt, %d aktualisiert, %d Fehler",
+                "%d übersprungen, %d gepullt, %d aktualisiert, %d gelöscht, "
+                "%d Fehler",
                 time.monotonic() - started,
                 result.pushed,
                 result.unchanged,
                 result.skipped,
                 result.pulled,
                 result.updated,
+                result.deleted,
                 len(result.errors),
             )
             return result
@@ -986,12 +1121,18 @@ class CardDAVSyncClient:
             user_id, uid_href_map=uid_href_map, failed_hrefs=failed_hrefs
         )
         listing_complete = not failed_hrefs
+        # F17 E4 (B7): NC-UIDs VOR _apply_pulled erfassen -- es entfernt
+        # vcard_uid aus remote_data.
+        snapshot = RemoteSnapshot.of(remote_data, failed_hrefs)
         self._report_failed_reads(failed_hrefs, result)
         dup_uids = self._apply_pulled(
             contact_store, user_id, remote_data, listing_complete, result
         )
         for uid in dup_uids:
             uid_href_map.pop(uid, None)
+
+        # Phase 1b: Lösch-Abgleich (F17 E4), vor dem Push.
+        self._reconcile(contact_store, user_id, snapshot, result)
 
         # Phase 2: Push lokal gesetzte Felder (lokal → NC)
         local_contacts = contact_store.list_all(user_id, limit=1000)
@@ -1176,6 +1317,11 @@ class CardDAVSyncClient:
         return False
 
     # ── vCard-Konvertierung ────────────────────────────────────────────
+
+    @staticmethod
+    def contact_to_vcard(contact: Contact, uid: str = "") -> str:
+        """Öffentliche Sicht auf :meth:`_contact_to_vcard` (F17 E3-Archiv)."""
+        return CardDAVSyncClient._contact_to_vcard(contact, uid=uid)
 
     @staticmethod
     def _contact_to_vcard(contact: Contact, uid: str = "") -> str:

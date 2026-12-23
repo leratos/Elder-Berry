@@ -271,6 +271,11 @@ class ContactStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._create_tables()
 
+    @property
+    def db_path(self) -> Path:
+        """Pfad der SQLite-Datei (F17: Sicherungskopien liegen daneben)."""
+        return self._db_path
+
     def _create_tables(self) -> None:
         # Schritt 1: Tabelle erstellen (nur für neue DBs)
         self._conn.executescript("""
@@ -731,12 +736,16 @@ class ContactStore:
             rows = []
         return [self._row_to_contact(r) for r in rows]
 
-    def list_all(self, user_id: str, limit: int = 20) -> list[Contact]:
-        """Alle Kontakte eines Users (alphabetisch nach Name)."""
+    def list_all(self, user_id: str, limit: int | None = 20) -> list[Contact]:
+        """Alle Kontakte eines Users (alphabetisch nach Name).
+
+        ``limit=None`` liest ohne Grenze (F17 E4: der Lösch-Abgleich darf
+        keinen Kontakt übersehen).
+        """
         rows = self._conn.execute(
             "SELECT * FROM contacts WHERE user_id=? "
             "ORDER BY name COLLATE NOCASE LIMIT ?",
-            (user_id, limit),
+            (user_id, -1 if limit is None else limit),
         ).fetchall()
         return [self._row_to_contact(r) for r in rows]
 
@@ -745,6 +754,14 @@ class ContactStore:
         row = self._conn.execute(
             "SELECT * FROM contacts WHERE id=?",
             (contact_id,),
+        ).fetchone()
+        return self._row_to_contact(row) if row else None
+
+    def get_for_user(self, user_id: str, contact_id: int) -> Contact | None:
+        """Kontakt per ID, nur wenn er ``user_id`` gehört (F17, B9)."""
+        row = self._conn.execute(
+            "SELECT * FROM contacts WHERE id=? AND user_id=?",
+            (contact_id, user_id),
         ).fetchone()
         return self._row_to_contact(row) if row else None
 
@@ -844,6 +861,34 @@ class ContactStore:
         cursor = self._conn.execute(
             "DELETE FROM contacts WHERE user_id=? AND name=? COLLATE NOCASE",
             (user_id, name.strip()),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def delete_by_vcard_uid(self, user_id: str, vcard_uid: str) -> bool:
+        """Kontakt über user_id UND vcard_uid löschen (F17 E2/E4).
+
+        Nie allein über die id: Zwischen Rückfrage und Löschen kann der
+        Datensatz neu zugeordnet worden sein.
+        """
+        if not vcard_uid:
+            return False
+        cursor = self._conn.execute(
+            "DELETE FROM contacts WHERE user_id=? AND vcard_uid=?",
+            (user_id, vcard_uid),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def delete_local_only(self, user_id: str, contact_id: int) -> bool:
+        """Rein lokalen Kontakt (ohne vcard_uid) löschen (F17 E2).
+
+        Hat er inzwischen eine vcard_uid bekommen, wird nichts gelöscht.
+        """
+        cursor = self._conn.execute(
+            "DELETE FROM contacts WHERE id=? AND user_id=? "
+            "AND (vcard_uid IS NULL OR vcard_uid='')",
+            (contact_id, user_id),
         )
         self._conn.commit()
         return cursor.rowcount > 0

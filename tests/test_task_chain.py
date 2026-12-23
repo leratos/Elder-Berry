@@ -310,3 +310,73 @@ class TestTaskChainRunnerContext:
         call_args = mock_llm.generate.call_args
         prompt = call_args[0][0]  # erstes positional arg
         assert "Hallo" in prompt
+
+
+# ---------------------------------------------------------------------------
+# F17 N3 (elder-berry#1920): Rückfragen in der Kette sind KEIN Erfolg
+# ---------------------------------------------------------------------------
+
+
+class TestChainConfirmationStep:
+    """Echter Router + Kontakt-Handler: die Kette kann keine Rückfrage
+    registrieren, also darf ein Fragetext nie als Erfolg gelten."""
+
+    @pytest.fixture
+    def env(self, tmp_path):
+        pytest.importorskip("vobject", reason="vobject nicht installiert")
+        from elder_berry.comms.commands.base import HandlerContext
+        from elder_berry.comms.remote_commands import RemoteCommandHandler
+        from tests.fake_carddav import USER, FakeCardDAV, make_client, make_store, vc
+
+        store = make_store(tmp_path)
+        client = make_client()
+        rc = RemoteCommandHandler(
+            ctx=HandlerContext(contact_store=store, default_user_id=USER, carddav_sync=client)
+        )
+        runner = TaskChainRunner(llm=MagicMock(spec=LLMClient), remote_commands=rc)
+        nc = FakeCardDAV({"anna.vcf": vc("uuid-a", "Anna")})
+        yield store, nc, runner, USER
+        store.close()
+
+    def test_contact_delete_is_not_success(self, env):
+        from elder_berry.core.task_chain import CONFIRMATION_NOT_EXECUTED
+
+        store, nc, runner, user = env
+        store.add(user, "Lisa")
+        step = nc.run(lambda: runner._execute_step(1, "kontakt löschen Lisa", ""))
+        assert step.success is False
+        assert step.result_text == CONFIRMATION_NOT_EXECUTED
+        assert "(ja/nein)" not in step.result_text
+        assert store.find_by_name(user, "Lisa") is not None
+
+    def test_contact_update_is_not_success(self, env):
+        store, nc, runner, user = env
+        store.add(user, "Zuhause", address="Alt 1, 11111 A")
+        step = nc.run(
+            lambda: runner._execute_step(
+                1, "ändere die Adresse von Zuhause auf Neu 2, 22222 B", ""
+            )
+        )
+        assert step.success is False and "NICHT ausgeführt" in step.result_text
+        assert store.find_by_name(user, "Zuhause").address == "Alt 1, 11111 A"
+
+    def test_reset_is_not_success(self, env):
+        store, nc, runner, user = env
+        step = nc.run(lambda: runner._execute_step(1, "kontakte sync reset", ""))
+        assert step.success is False and "NICHT ausgeführt" in step.result_text
+
+    def test_brake_reports_sync_ran_but_removal_not(self, env):
+        from tests.fake_carddav import vc
+
+        store, nc, runner, user = env
+        for i in range(6):
+            nc.add(f"p{i}.vcf", vc(f"uuid-p{i}", f"Person {i}"))
+        nc.run(lambda: runner._execute_step(1, "kontakte sync", ""))
+        for i in range(6):
+            nc.remove(f"p{i}.vcf")
+        step = nc.run(lambda: runner._execute_step(2, "kontakte sync", ""))
+        assert step.success is True
+        assert "Kontakte-Sync abgeschlossen" in step.result_text
+        assert "wurde NICHT ausgeführt" in step.result_text
+        assert "(ja/nein)" not in step.result_text
+        assert len(store.list_all(user)) == 7

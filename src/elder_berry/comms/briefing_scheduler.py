@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Callable
 from elder_berry.tools.birthdays import days_until_birthday, format_birthday_entry
 
 if TYPE_CHECKING:
-    from elder_berry.tools.carddav_sync import CardDAVSyncClient
+    from elder_berry.tools.carddav_sync import CardDAVSyncClient, SyncResult
     from elder_berry.tools.contact_store import ContactStore
     from elder_berry.tools.email_client import IMAPEmailClient
     from elder_berry.tools.google_calendar import GoogleCalendarClient
@@ -140,7 +140,7 @@ class BriefingScheduler:
         is_weekend = now.weekday() >= 5  # 5=Sa, 6=So
 
         # Auto-Sync: Kontakte von Nextcloud ziehen vor dem Briefing
-        self._auto_sync_contacts()
+        contact_notice = self._auto_sync_contacts()
 
         sections: list[str] = []
 
@@ -154,6 +154,7 @@ class BriefingScheduler:
             sections.extend(self._build_todo_section())
 
         sections.extend(self._build_email_section())
+        sections.extend(contact_notice)
         # Phase 91-A: Flashback-Section ("Vor einem Jahr") entfernt --
         # Nextcloud Notes API hat keinen created_at-Timestamp, nur
         # modified. Feature wird nicht ersetzt (Lera-Freigabe 2026-05-14).
@@ -316,24 +317,49 @@ class BriefingScheduler:
             logger.debug("Briefing: Jahrestage fehlgeschlagen: %s", e)
             return []
 
-    def _auto_sync_contacts(self) -> None:
-        """Zieht Kontakte von Nextcloud vor dem Briefing (silent)."""
+    def _auto_sync_contacts(self) -> list[str]:
+        """Zieht Kontakte von Nextcloud vor dem Briefing.
+
+        Sonst still. F17 V-4 (elder-berry#1909): genau eine Zeile, wenn der
+        Lösch-Abgleich Kontakte entfernt oder die Bremse gegriffen hat.
+
+        Returns:
+            0 oder 1 Briefing-Abschnitt.
+        """
         if not self._carddav_sync or not self._contact_store:
-            return
+            return []
         if not self._default_user_id:
-            return
+            return []
         try:
             result = self._carddav_sync.sync(
                 self._contact_store,
                 self._default_user_id,
             )
-            if result.pulled or result.updated:
+            if result.pulled or result.updated or result.deleted:
                 logger.info(
                     "Auto-Sync vor Briefing: %s",
                     result,
                 )
         except Exception as e:
             logger.debug("Auto-Sync vor Briefing fehlgeschlagen: %s", e)
+            return []
+        return self._contact_deletion_notice(result)
+
+    @staticmethod
+    def _contact_deletion_notice(result: SyncResult) -> list[str]:
+        """V-4: Zeile zum Lösch-Abgleich, sonst nichts."""
+        removed = list(getattr(result, "deleted_names", None) or [])
+        pending = list(getattr(result, "pending_deletions", None) or [])
+        if removed:
+            return [
+                "📇 In Nextcloud gelöscht, auch hier entfernt: " + ", ".join(removed)
+            ]
+        if pending:
+            return [
+                f"📇 In Nextcloud fehlen {len(pending)} Kontakte – ich habe nichts "
+                "entfernt. Mit 'kontakte sync' kannst du es bestätigen."
+            ]
+        return []
 
     @staticmethod
     def _days_until_date(date_str: str, today: date) -> int:
