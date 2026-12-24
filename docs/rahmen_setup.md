@@ -97,17 +97,22 @@ Der Rahmen läuft auf einem **festen Commit**, nicht auf „dem neuesten
 Stand“. Jeder Commit auf `main` ab `30843cc` enthält E5/E6 (Portrait-Modus,
 Unit, Skripte); ältere Stände haben keinen Portrait-Modus.
 
-**Stand notieren** (nach jeder Installation oder Aktualisierung, und als
-letzter Schritt der Abnahme):
+**Zwei Dateien, zwei Bedeutungen:**
+- `~/.elder-berry/rahmen_commit.txt` = der **abgenommene** Stand. Sie wird
+  **ausschließlich** im letzten Schritt der Abnahme geschrieben
+  (`docs/rahmen_abnahme.md`, Endaufbau Schritt 11), nie beim Aktualisieren.
+- `~/.elder-berry/rahmen_commit_vorher.txt` = der Stand **vor** der letzten
+  Aktualisierung. Sie wird beim Aktualisieren geschrieben, damit ein
+  fehlerhaftes Update zurückgenommen werden kann (§8a).
+
+**Stand ansehen** (jederzeit):
 
 ```bash
 cd /home/pi/elder-berry
 git status --short            # muss leer sein (keine lokalen Aenderungen)
-git rev-parse HEAD | tee ~/.elder-berry/rahmen_commit.txt
+git rev-parse --short HEAD
+cat ~/.elder-berry/rahmen_commit.txt 2>/dev/null || echo "noch kein abgenommener Stand"
 ```
-
-Den Wert trägst du in `docs/rahmen_abnahme.md` (Abschnitt „Endaufbau“,
-letzter Schritt) ein.
 
 **Aktualisieren** (nur vor der Abnahme, oder wenn ein Fehler am Rahmen einen
 Fix von `main` braucht):
@@ -115,24 +120,25 @@ Fix von `main` braucht):
 ```bash
 sudo systemctl stop elder-berry-frame
 cd /home/pi/elder-berry
-ALT=$(git rev-parse HEAD)
+git rev-parse HEAD | tee ~/.elder-berry/rahmen_commit_vorher.txt   # Stand VOR dem Update sichern
 git fetch origin
 git checkout main
 git pull --ff-only
-git diff --stat "$ALT" HEAD -- pyproject.toml     # Ausgabe leer: pip-Schritt entfaellt
+git diff --stat "$(cat ~/.elder-berry/rahmen_commit_vorher.txt)" HEAD -- pyproject.toml   # Ausgabe leer: pip-Schritt entfaellt
 .venv/bin/pip install -e ".[frame]"              # nur, wenn pyproject.toml geaendert wurde
 sudo systemctl start elder-berry-frame
-git rev-parse HEAD | tee ~/.elder-berry/rahmen_commit.txt
 ```
 
-Scheitert `git pull --ff-only` („Not possible to fast-forward“), gibt es
-lokale Commits oder Änderungen. Nichts erzwingen: `git status`, `git log
---oneline -3` ansehen und klären. Nach jeder Aktualisierung nach bestandener
-Abnahme mindestens Kaltstart und eine Demo-Auslösung wiederholen
-(`docs/rahmen_abnahme.md`, Endaufbau Schritte 5 und 9).
+`rahmen_commit.txt` bleibt dabei unverändert. Scheitert `git pull --ff-only`
+(„Not possible to fast-forward“), gibt es lokale Commits oder Änderungen.
+Nichts erzwingen: `git status`, `git log --oneline -3` ansehen und klären.
+Nach jeder Aktualisierung nach bestandener Abnahme mindestens Kaltstart und
+eine Demo-Auslösung wiederholen (`docs/rahmen_abnahme.md`, Endaufbau
+Schritte 5 und 9) und erst dann Schritt 11 erneut ausführen.
 
-**Festschreiben:** Nach bestandener Abnahme bleibt der Rahmen bis nach der
-Party auf genau dem notierten Commit. Kein `git pull`, kein `pip install`.
+**Festschreiben:** Nach bestandener Abnahme (Schritt 11) bleibt der Rahmen
+bis nach der Party auf genau dem Commit aus `rahmen_commit.txt`. Kein
+`git pull`, kein `pip install`.
 
 ## 4. Kalibrierung (User-Override)
 
@@ -147,6 +153,8 @@ Datei stimmt). Die Messwerte stammen aus den Diagnoseansichten (siehe
 display:
   rotation: 90            # aus M3 (Testbild): 0/90/180/270
 proximity:
+  fault_after_s: 240      # elder-berry#1997 R1: Default 60 s ist zu kurz, ein wartender Gast
+  fault_clear_s: 3        # steht laenger; direkt unter proximity, NICHT unter thresholds
   thresholds:             # aus M5 (Grundwert und Gesicht bei 40 cm), eingebaut gemessen
     baseline: 128
     focused_on: 30        # relativ zum Grundwert
@@ -163,6 +171,22 @@ portrait:
 Der Paket-Default für `portrait.provider` bleibt `openrouter`
 (`src/elder_berry/room_display/frame_config.yaml`). Der Rahmen bekommt
 `openai` deshalb über den User-Override, nicht im Repo.
+
+Schreibweise: **Blockform** wie oben, je Sektion genau **ein** Block. Ein
+zweiter `portrait:`-Block (z. B. unten angehängt) überschreibt den ersten
+ohne Meldung, und die Kurzform `portrait: {provider: demo}` in einer Zeile
+wird vom Umschalt-Befehl in §5.1 nicht gefunden. Für Testläufe änderst du
+deshalb den vorhandenen `portrait:`-Block und legst keinen zweiten an.
+
+`proximity.fault_after_s`/`fault_clear_s` (elder-berry#1997 R1): Der
+Paket-Default meldet nach 60 s ununterbrochen FOCUSED einen Sensorfehler.
+Wer auf sein Porträt wartet und es dann ansieht, steht länger. Mit dem
+Default verschwindet das Gemälde nach 60 s, und der nächste Gast löst nicht
+aus, solange jemand steht. 240 s liegt über dem längsten Zyklus (90 s
+Zeitlimit + 90 s Anzeige), 3 s Rückkehr reicht, weil Wiederscharf ohnehin
+AWAY ≥ 3 s braucht. Die Schlüssel gehören **direkt unter `proximity:`**;
+unter `thresholds:` werden sie ohne Meldung ignoriert. Der Paket-Default
+wird erst nach Silvester entschieden.
 
 ## 5. Schlüssel (A12)
 
@@ -210,6 +234,18 @@ sed -i 's/^\( *provider: *\).*/\1openrouter/' ~/.elder-berry/frame_config.yaml &
 sudo systemctl restart elder-berry-frame
 ```
 
+Erwartete Ausgabe von Schritt 1: **genau eine** Zeile, und sie endet auf
+`provider: openrouter`, z. B. `14:  provider: openrouter`. Alles andere
+heißt, das Umschalten hat **nicht** gegriffen:
+- Zwei Zeilen: zwei `portrait:`-Blöcke in der Datei; der letzte gewinnt
+  ohne Meldung.
+- Eine Zeile mit `portrait: {provider: ...}`: Kurzform, das `sed` trifft sie
+  nicht (geprüft).
+- Keine Zeile: Tippfehler.
+Dann die Datei mit `nano ~/.elder-berry/frame_config.yaml` auf einen Block in
+Blockform bringen (§4) und Schritt 1 wiederholen; sonst bleibt Schritt 2
+wirkungslos.
+
 Kontrolle, etwa 10 s nach dem Neustart:
 
 ```bash
@@ -235,9 +271,9 @@ Wenn stattdessen erscheint:
 - Gar keine `Bildanbieter`-Zeile: Der Dienst läuft im Diagnosemodus
   (`Modus=diagnostic`), also ohne `--frame-mode portrait`; Unit prüfen (§7).
 
-Das `sed` ersetzt jede Zeile, die mit `provider:` beginnt. Im User-Override
-gibt es diesen Schlüssel nur unter `portrait:`; die Modell-Einstellungen in
-`scenes.yaml` sind davon nicht betroffen.
+Das `sed` ersetzt jede Zeile, die mit `provider:` beginnt (Blockform). Im
+User-Override gibt es diesen Schlüssel nur unter `portrait:`; die
+Modell-Einstellungen in `scenes.yaml` sind davon nicht betroffen.
 
 ## 6. Netzwerk (#1467 Punkt 3)
 
@@ -295,21 +331,41 @@ sonst belegt sind. Danach startest du von Hand, z. B.
 
 ## 8. Rückrollpfad
 
+### 8a. Nur Code zurück (Override, Unit, Schlüssel und Gemälde bleiben)
+
+Für den Partytag: Ein Update hat etwas verschlechtert, Kalibrierung und
+Autostart sollen bleiben.
+
+```bash
+sudo systemctl stop elder-berry-frame
+cd /home/pi/elder-berry
+git status --short                                   # leer, sonst klaeren
+git checkout --detach "$(cat ~/.elder-berry/rahmen_commit.txt)"           # abgenommener Stand (Schritt 11)
+# ohne abgenommenen Stand: zurueck auf den Stand vor dem letzten Update
+#   git checkout --detach "$(cat ~/.elder-berry/rahmen_commit_vorher.txt)"
+# ohne beides: erster main-Stand mit E5/E6
+#   git checkout --detach 30843cc
+git diff --stat HEAD@{1} HEAD -- pyproject.toml      # Ausgabe leer: pip-Schritt entfaellt
+.venv/bin/pip install -e ".[frame]"                  # nur, wenn pyproject.toml abweicht
+sudo systemctl start elder-berry-frame
+```
+
+Danach Kaltstart und eine Demo-Auslösung (`docs/rahmen_abnahme.md`, Endaufbau
+Schritte 5 und 9). Zurück auf `main` später mit `git checkout main`. Ein
+Stand **vor** E5/E6 (z. B. `1c1a29b`, PR #413) hat weder Unit noch
+Portrait-Modus, nur die Diagnoseansichten; er ist kein Rückrollziel für die
+Party.
+
+### 8b. Rahmen ganz außer Betrieb nehmen
+
+Nicht für den Partytag. Kostet die Kalibrierung, deshalb zuerst sichern.
+
 1. Dienst stoppen und Autostart aus: `sudo systemctl disable --now elder-berry-frame`.
-2. Konfiguration zurück: `mv ~/.elder-berry/frame_config.yaml ~/.elder-berry/frame_config.yaml.bak`.
+2. Konfiguration sichern und wegnehmen:
+   `mv ~/.elder-berry/frame_config.yaml ~/.elder-berry/frame_config.yaml.bak`.
    Der Default-Modus ist `diagnostic`, ein Handstart löst also nichts aus.
-3. Code zurück auf einen **festen Commit**, nicht auf einen Branch:
-   - Zuerst auf den zuletzt abgenommenen Stand aus `~/.elder-berry/rahmen_commit.txt`:
-     `git checkout --detach "$(cat ~/.elder-berry/rahmen_commit.txt)"`.
-   - Gibt es keinen abgenommenen Stand, auf den ersten `main`-Stand mit
-     E5/E6: `git checkout --detach 30843cc`.
-   - Danach `.venv/bin/pip install -e ".[frame]"` nur, wenn sich
-     `pyproject.toml` zwischen den Ständen unterscheidet
-     (`git diff --stat <alt> <neu> -- pyproject.toml`).
-   - Zurück auf `main`: `git checkout main`.
-   Ein Stand **vor** E5/E6 (z. B. `1c1a29b`, PR #413) hat weder Unit noch
-   Portrait-Modus, nur die Diagnoseansichten; er ist kein Rückrollziel für
-   die Party.
+   Zurück: `mv` in die andere Richtung.
+3. Code wie in §8a oder auf `main` lassen.
 4. Unit entfernen: `sudo rm /etc/systemd/system/elder-berry-frame.service && sudo systemctl daemon-reload`.
 5. Gemälde bleiben unter `~/.elder-berry/portrait/paintings/`, Schlüssel im
    SecretStore. Beides löschst du nur bewusst (§9).
@@ -326,7 +382,7 @@ Vorher (eine Woche vorher und am Partytag):
 - [ ] OpenAI direkt: Probelauf mit Testfoto bestanden (`docs/rahmen_abnahme.md`, Endaufbau Schritt 7).
 - [ ] Szenen getestet, Rückfallbilder vorhanden (Paket-Assets), Stromversorgung ohne Unterspannung (M9), Netzteil außerhalb des Styropor-Pfostens (#1938).
 - [ ] `sudo systemctl is-enabled elder-berry-frame` → `enabled`; Kaltstart im Hotspot bis zum Gemälde (A1).
-- [ ] Commit notiert und festgeschrieben (§3.1), `git status --short` leer.
+- [ ] Abnahme bestanden, Commit in `rahmen_commit.txt` festgeschrieben (Endaufbau Schritt 11, §3.1), `git status --short` leer.
 
 Nachher:
 - [ ] **Beide** Schlüssel beim Anbieter **widerrufen**, dann lokal löschen: `scripts/set_frame_api_key.py --provider openai --delete` und `--provider openrouter --delete`.

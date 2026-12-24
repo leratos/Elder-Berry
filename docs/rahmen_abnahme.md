@@ -16,7 +16,9 @@ Für die Live-Abnahme im fertigen Rahmen gilt die Reihenfolge im Abschnitt
 die ausführlichen Prüftabellen, auf die der Endaufbau verweist.
 
 **Konfig-Wechsel für Testläufe:** In `~/.elder-berry/frame_config.yaml`
-unter `portrait:` die genannten Schlüssel setzen, dann
+im **vorhandenen** `portrait:`-Block die genannten Schlüssel setzen (Blockform,
+keinen zweiten `portrait:`-Block anlegen und keine Kurzform
+`portrait: {…}`, `docs/rahmen_setup.md` §4), dann
 `sudo systemctl restart elder-berry-frame`. Nach dem Test wieder entfernen.
 `--frame-config <datei>` ersetzt den User-Override vollständig (die
 Kalibrierung ginge verloren). Für Testläufe deshalb den User-Override
@@ -79,15 +81,19 @@ Pfeil und Kreis, oder M3 am offenen Display vor dem Einbau machen.
 ### Schritt 3 – M5 Näherung, eingebaut hinter dem Schild
 
 Ansicht `naeherung`, in Montagehöhe. Logzeile alle Sekunde:
-`PDATA Xs: min A, mittel B, max C (n=N) | Zustand ...`.
+`PDATA Xs: min A, mittel B, max C (n=N) | Zustand ...`. Reihenfolge ohne
+Rücksprung: erst messen (a–c), dann Werte übernehmen (d), Ansicht neu starten
+(e), dann erst das Vorbeigehen (f), weil der Zustand FOCUSED sonst noch mit
+dem Platzhalter-Grundwert 128 bewertet wird.
 
 | # | Prüfung | Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
 |---|---|---|---|---|---|---|
 | M5-a | Grundwert | 2 min niemand vor dem Rahmen | min/max schwanken höchstens ±15 um den Mittelwert; kein 255 | Grundwert hoch oder gesättigt (255): Übersprechen durch das Resin (#1938 Punkt 3). Kanal und Umgebung innen schwarz lackieren oder opakes Material; danach `proximity.offset_ur`/`offset_dl` (#1440) im Override, wiederholen | | offen |
-| M5-b | Gesicht 40 cm | Gesicht 30/40/50 cm vor der Displaymitte | bei 40 cm ≥ Grundwert + 40 | Öffnung im Schild vergrößern; sonst Auslöseabstand kürzer wählen (Schwellen höher) und mit M6 abgleichen | | offen |
-| M5-c | Dunkler Stoff 40 cm | dunkle Jacke/Stoff statt Gesicht | ≥ Grundwert + 30 (FOCUSED ein) | Auslöseabstand verkürzen (Schwelle senken, aber über M5-d bleiben) | | offen |
-| M5-d | Vorbeigehen 1 m | 10× in 1 m Abstand vorbeigehen | Zustand erreicht nie FOCUSED | `focused_on` anheben, wiederholen; bleibt es, Montagehöhe/Ausrichtung des Schilds prüfen | | offen |
-| M5-e | Übernahme | Override: `proximity.thresholds.baseline` = Grundwert, `focused_on` ≈ 30, `focused_off` ≈ 15 (relativ) | Start ohne `Konfiguration ungueltig` | Tippfehler im Override beheben | | offen |
+| M5-b | Gesicht 40 cm | Gesicht 30/40/50 cm vor der Displaymitte, PDATA notieren | bei 40 cm ≥ Grundwert + 40 | Öffnung im Schild vergrößern; sonst Auslöseabstand kürzer wählen (`focused_on` höher) und mit M6 abgleichen | | offen |
+| M5-c | Dunkler Stoff 40 cm | dunkle Jacke/Stoff statt Gesicht, PDATA notieren | ≥ Grundwert + 30 (FOCUSED ein) | `focused_on` senken, bis der Stoffwert darüber liegt; dabei über den Vorbeigeh-Werten aus M5-f bleiben (niedrigere Schwelle = größerer Auslöseabstand) | | offen |
+| M5-d | Übernahme | Override, direkt unter `proximity:`: `fault_after_s: 240`, `fault_clear_s: 3` (#1997 R1); unter `proximity.thresholds:`: `baseline` = Grundwert, `focused_on` ≈ 30, `focused_off` ≈ 15 (relativ) | Datei wie `docs/rahmen_setup.md` §4 | Tippfehler: der nächste Start meldet `Konfiguration ungueltig` | | offen |
+| M5-e | Ansicht neu starten | Strg+C, Ansicht `naeherung` erneut starten; Logzeile `Naeherungsansicht: Grundwert G, AWAY < .., PRESENT >= .., FOCUSED ein >= .. / aus < ..` | Grundwert G = gemessener Wert, Schwellen absolut passend | Werte stimmen nicht: Override prüfen (Schlüssel unter `thresholds`, Einrückung), wiederholen | | offen |
+| M5-f | Vorbeigehen 1 m | 10× in 1 m Abstand vorbeigehen, PDATA-Maximum notieren | Zustand erreicht nie FOCUSED | `focused_on` anheben (über das Vorbeigeh-Maximum), M5-d/e wiederholen; bleibt es, Montagehöhe/Ausrichtung des Schilds prüfen | | offen |
 
 ### Schritt 4 – M6 Kamera, AF, D2 und Belichtung, eingebaut hinter der Rosette
 
@@ -107,14 +113,22 @@ Bildmitte.
 
 ### Schritt 5 – Demo-Lauf im Portrait-Modus (ohne Kosten)
 
-Override: `portrait: {provider: demo, demo_delay_s: 13}`, Dienst starten.
-Startmarke setzen: `touch /tmp/startmarke; date`. `LOG` wie oben.
+Override, im vorhandenen `portrait:`-Block (Blockform, kein zweiter Block):
+
+```yaml
+portrait:
+  provider: demo
+  demo_delay_s: 13
+```
+
+Dienst starten. Startmarke setzen: `touch ~/.elder-berry/startmarke; date`
+(nicht unter `/tmp`, das wird beim Neustart geleert). `LOG` wie oben.
 
 | # | Prüfung | Befehl / Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
 |---|---|---|---|---|---|---|
 | Blitz | Aufnahme im hellen Blitz | eine Auslösung; `LOG \| grep "nach Blitz"` | `Aufnahme X ms nach Blitz, Burst Y ms, Gesicht ja (1), Pruefung haar`; heller Blitz dauert 120 ms | X + Y deutlich über 120 ms: Entscheidung Lera, so lassen oder `portrait.flash_capture_delay_s` (0–2 s) anpassen; kein Fehler | | offen |
 | FPS | Wartefolge bei Rotation 90 | `LOG \| grep "FPS (Ueberblendung)"` | mittel ≥ 24 FPS | 10–24: `display.transition_s: 0.5` im Override, wiederholen, Wert melden; < 10: Journal-Eintrag an cc (keine Umbauten vor Silvester) | | offen |
-| A2 | Auslösung | 1 Person nähert sich und bleibt 60 s; geht ≥ 3 s weg, kommt wieder; danach 10× Vorbeigehen in 1 m. `LOG \| grep -c "Ausloesung"` | genau 1 Aufnahme je Annäherung (hier 2), kein Doppelauslösen beim Stehen, Vorbeigehen 0 | Doppelauslösung: `focused_off`/`rearm_away_s` prüfen (Zustand fällt zwischendurch auf AWAY?), M5 wiederholen. Vorbeigehen löst aus: `focused_on` anheben | | offen |
+| A2 | Auslösung, zwei Durchgänge | Durchgang 1: 1 Person nähert sich, bleibt **60 s**, geht ≥ 5 s weg, kommt wieder. Durchgang 2: dieselbe Person bleibt **120 s** (Gemälde muss die ganze Zeit stehen), geht ≥ 5 s weg, kommt wieder. Danach 10× Vorbeigehen in 1 m. `LOG \| grep -c "Ausloesung"`; `LOG \| grep -c "Sensorfehler angenommen"` | je Annäherung genau 1 Auslösung (gesamt 4), kein Doppelauslösen beim Stehen, Gemälde verschwindet nicht vor Ablauf der Haltezeit, Vorbeigehen 0, Zähler `Sensorfehler angenommen` = 0 | `Sensorfehler angenommen` > 0 oder zweite Annäherung ohne Auslösung: `proximity.fault_after_s: 240`/`fault_clear_s: 3` fehlen oder stehen unter `thresholds` (M5-d, #1997 R1). Doppelauslösung: `focused_off`/`rearm_away_s` prüfen (Zustand fällt zwischendurch auf AWAY?), M5 wiederholen. Vorbeigehen löst aus: `focused_on` anheben | | offen |
 | A-W1 | kein Text | Sichtprüfung über alle Zustände | zu keinem Zeitpunkt Text sichtbar | Journal-Eintrag mit Foto an cc | | offen |
 | A-W2/W3/W4 | 13 s und 45 s mit zwei Personen | `demo_delay_s: 13` bzw. `45`, je ein Lauf; Hinweis an die Personen nur „Das Bild macht Fotos.“ | beide bleiben bis zur Enthüllung; niemand sagt „hängt/kaputt“ (45 s); Gestalt kommt bei 13 s etwa zur Enthüllung an der Tür an | Sicht-Befund ins Journal; keine Code-Änderung vor Silvester | | offen |
 | A4b | 90-s-Timeout | Override `provider: demo, demo_outcome: timeout, demo_delay_s: 120`; eine Auslösung; `LOG \| .venv/bin/python scripts/frame_log_summary.py` | Log `Portrait: Zeitlimit 90 s erreicht -- Rueckfall.`; Schockbild nach 90 s; Auswertung `rueckfall:timeout` ≈ 90,6 s | Schockbild deutlich früher/später oder gar nicht: Log sichern, Journal-Eintrag an cc | | offen |
@@ -155,15 +169,19 @@ Schlüssel wird verdeckt abgefragt und nicht gespeichert.
 
 Tower aus, nur Handy-Hotspot, `provider: openai`. Der Pi sitzt zwischen
 Display-Rückseite und Querleisten; Metall dort kann den Empfang dämpfen
-(#1938 Punkt 7). Startmarke: `touch /tmp/startmarke; date`.
+(#1938 Punkt 7). Startmarke: `touch ~/.elder-berry/startmarke; date`
+(nicht unter `/tmp`). Journald kann auf dem Pi flüchtig sein; deshalb A3,
+A5 und A6 **vor** dem Neustart aus A6 auswerten und das Log vorher in eine
+Datei sichern (Zeile „Log sichern“).
 
 | # | Prüfung | Befehl / Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
 |---|---|---|---|---|---|---|
 | A1 | autark, Start bis Gemälde | Strom aus/an, Zeit stoppen; `ss -tlnp \| grep 8000`; `LOG \| grep -iE "tower\|matrix\|tunnel\|8000"` | Landhaus ≤ 90 s nach Einschalten ohne Eingriff; kein Port 8000; keine Treffer | Treffer oder Port: Unit prüfen (`ExecStart` mit `--profile frame`), Journal-Eintrag an cc. Kein Bild: Schritt 1 E-1e | | offen |
-| A3/M7 | 10 Auslösungen, 1–2 Personen | zwischen den Auslösungen ≥ 3 s weg und 20 s warten; danach `LOG \| .venv/bin/python scripts/frame_log_summary.py` | `BESTANDEN` (Exit 0): alle Zyklen `portraet` oder `rueckfall:*`, `Haenger 0`, `Watchdog 0`, `Maximum bis Anzeige ≤ 95 s`; Spalte Szene ohne Wiederholung, bis alle 6 dran waren | `NICHT BESTANDEN` wegen Maximum: Hotspot-Signal (Handy näher, Pi-Position), einzelne Dauern mit P1 vergleichen. `HAENGER` oder `Watchdog > 0`: Stopp, `journalctl -u elder-berry-frame -b -o cat > ~/m7.log` sichern, Journal-Eintrag an cc | | offen |
+| Log sichern | vor jeder Auswertung | `journalctl -u elder-berry-frame -o cat --since "$(date -r ~/.elder-berry/startmarke '+%F %T')" > ~/.elder-berry/m7.log; wc -l ~/.elder-berry/m7.log` | Datei vorhanden, Zeilenzahl > 0; `LOG` kann ab hier durch `cat ~/.elder-berry/m7.log` ersetzt werden | 0 Zeilen: Startmarke fehlt oder Zeit falsch; `journalctl -u elder-berry-frame -b -o cat > ~/.elder-berry/m7.log` als Ersatz | | offen |
+| A3/M7 | 10 Auslösungen, 1–2 Personen | zwischen den Auslösungen ≥ 5 s weg und 20 s warten; danach Log sichern und `cat ~/.elder-berry/m7.log \| .venv/bin/python scripts/frame_log_summary.py` | `BESTANDEN` (Exit 0): alle Zyklen `portraet` oder `rueckfall:*`, `Haenger 0`, `Watchdog 0`, `Maximum bis Anzeige ≤ 95 s`; Spalte Szene ohne Wiederholung, bis alle 6 dran waren | `NICHT BESTANDEN` wegen Maximum: Hotspot-Signal (Handy näher, Pi-Position), einzelne Dauern mit P1 vergleichen. `HAENGER` oder `Watchdog > 0`: Stopp, `journalctl -u elder-berry-frame -b -o cat > ~/m7.log` sichern, Journal-Eintrag an cc | | offen |
 | A4a | Netz weg | Hotspot aus, eine Auslösung | Schockbild ≤ 10 s; Log `Zyklus N: Rueckfall (error).` oder `(timeout)`, danach Landhaus | Schockbild erst nach 90 s: nur `timeout`, akzeptabel aber notieren. Kein Rückfall: Stopp, Journal-Eintrag an cc | | offen |
-| A5 | keine Gästefotos/Schlüssel auf Platte/Log | `sudo find / -xdev -newer /tmp/startmarke \( -iname '*.jpg' -o -iname '*.png' \) 2>/dev/null \| grep -v portrait/paintings`; `LOG \| grep -ciE "sk-or\|sk-proj\|base64,\|data:image"` | keine Treffer; Zähler 0 | Treffer: Stopp, Pfad notieren, **nicht** löschen, Journal-Eintrag an cc (Datenschutz) | | offen |
-| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc _demo_` vor und nach `sudo reboot`; mit `Gemaelde gespeichert N` aus der Auswertung vergleichen | Zahl gleich vor/nach Neustart = erfolgreiche Generierungen | Ungleich: `df -h ~`, WARNING `Gemaelde nicht gespeichert` im Log; Journal-Eintrag an cc | | offen |
+| A5 | keine Gästefotos/Schlüssel auf Platte/Log | **vor** dem Neustart in A6: `test -f ~/.elder-berry/startmarke && echo MARKE OK`; dann `sudo find / -xdev -newer ~/.elder-berry/startmarke \( -iname '*.jpg' -o -iname '*.png' \) 2>/dev/null \| grep -v portrait/paintings`; `cat ~/.elder-berry/m7.log \| grep -ciE "sk-or\|sk-proj\|base64,\|data:image"` | `MARKE OK` erscheint (sonst ist das find-Ergebnis wertlos); keine Treffer; Zähler 0 | Keine Marke: Marke neu setzen, A1–A3 wiederholen. Treffer: Stopp, Pfad notieren, **nicht** löschen, Journal-Eintrag an cc (Datenschutz) | | offen |
+| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc _demo_` notieren und mit `Gemaelde gespeichert N` aus der A3-Auswertung vergleichen; erst dann `sudo reboot`; danach den `ls`-Befehl erneut | Zahl = N und gleich vor/nach Neustart | Ungleich: `df -h ~`, WARNING `Gemaelde nicht gespeichert` in `~/.elder-berry/m7.log`; Journal-Eintrag an cc | | offen |
 | A7 | Ausrichtung | Sichtprüfung am Display | Gemälde quer, unverzerrt; Person aufrecht | `camera.rotation` (Schritt 4) bzw. `display.rotation` (Schritt 2) prüfen | | offen |
 
 ### Schritt 9 – Kaltstart im Endzustand
@@ -193,7 +211,7 @@ Per SSH über den Hotspot, `docs/rahmen_setup.md` §5.1.
 | # | Prüfung | Befehl | Erwartet | Bei „nicht bestanden“ | Messwert | Status |
 |---|---|---|---|---|---|---|
 | F-1 | Stand sauber | `cd /home/pi/elder-berry && git status --short` | leer | Lokale Änderungen klären, nicht verwerfen ohne Blick | | offen |
-| F-2 | Commit notieren | `git rev-parse HEAD \| tee ~/.elder-berry/rahmen_commit.txt` | Commit hier eintragen: `________________` | – | | offen |
+| F-2 | Abgenommenen Commit festschreiben (einzige Stelle, die diese Datei schreibt) | `git rev-parse HEAD \| tee ~/.elder-berry/rahmen_commit.txt` | Commit hier eintragen: `________________` | Alle Schritte 1–10 bestanden? Sonst nicht schreiben | | offen |
 | F-3 | Override sichern | `cp ~/.elder-berry/frame_config.yaml ~/.elder-berry/frame_config.yaml.abnahme` | Kopie vorhanden | – | | offen |
 | F-4 | Festschreiben | kein `git pull`, kein `pip install`, keine Override-Änderung bis nach der Party (außer §5.1) | – | Nach jeder Änderung Schritt 9 wiederholen | | offen |
 
@@ -255,8 +273,8 @@ API-Aufrufe.
 
 ### B2 Blitz-Zeitpunkt und Wartefolge am Rahmen (ohne Kosten)
 
-Override: `portrait: {provider: demo, demo_delay_s: 13}`. Dann Dienst
-neu starten und eine Person auslösen lassen.
+Override im vorhandenen `portrait:`-Block (Blockform): `provider: demo`,
+`demo_delay_s: 13`. Dann Dienst neu starten und eine Person auslösen lassen.
 
 | # | Prüfung | Kommando / Vorgehen | Erwartet / Grenzwert | Messwert | Status |
 |---|---|---|---|---|---|
@@ -288,19 +306,21 @@ nicht gespeichert. Die Ergebnisbilder landen im ausgegebenen Temp-Verzeichnis.
 ### B4 Ende-zu-Ende im Hotspot (M7, A1–A7, A12)
 
 Tower aus, nur Handy-Hotspot, gewählter echter Anbieter. Startmarke setzen:
-`touch /tmp/startmarke; date`.
+`touch ~/.elder-berry/startmarke; date` (nicht unter `/tmp`, das wird beim
+Neustart geleert). A3, A5 und A6 vor dem Neustart auswerten, Log vorher
+sichern (Endaufbau Schritt 8, Zeile „Log sichern“).
 
 | # | Prüfung | Kommando / Vorgehen | Erwartet / Grenzwert | Messwert | Status |
 |---|---|---|---|---|---|
 | A1 | autark, Start bis Gemälde | Strom aus/an, Zeit stoppen; `ss -tlnp \| grep 8000`; `LOG \| grep -iE "tower\|matrix\|tunnel\|8000"` | Gemälde ≤ 90 s nach Einschalten ohne Eingriff; kein Port 8000; keine Treffer | | offen |
-| A2 | Auslösung | 1 Person nähert sich und bleibt 60 s; geht ≥ 3 s weg und kommt wieder; 10× Vorbeigehen in 1 m (mit `provider: demo`) | genau 1 Aufnahme pro Annäherung; kein Doppelauslösen beim Stehenbleiben; Vorbeigehen 0 Auslösungen (`LOG \| grep -c Ausloesung`) | | offen |
+| A2 | Auslösung | zwei Durchgänge (mit `provider: demo`): 1 Person bleibt 60 s bzw. 120 s, geht ≥ 5 s weg und kommt wieder; 10× Vorbeigehen in 1 m | genau 1 Aufnahme pro Annäherung; kein Doppelauslösen beim Stehenbleiben; Gemälde bleibt die Haltezeit stehen; Vorbeigehen 0 Auslösungen (`LOG \| grep -c Ausloesung`); `LOG \| grep -c "Sensorfehler angenommen"` = 0 (braucht `proximity.fault_after_s: 240`, #1997 R1) | | offen |
 | A3/M7 | 10 Auslösungen, 1–2 Personen | danach `LOG \| .venv/bin/python scripts/frame_log_summary.py` | alle enden in Porträt oder Rückfall, kein Hänger, Maximum ≤ 95 s (Exit 0, „BESTANDEN“); keine Szene doppelt, bis alle dran waren | | offen |
 | A4a | Netz weg | Hotspot aus, auslösen | Schockbild ≤ 10 s, dann zurück zum Landhaus | | offen |
 | A4b | 90-s-Timeout | Override `provider: demo, demo_outcome: timeout, demo_delay_s: 120` | Schockbild nach 90 s; Auswertung zeigt `rueckfall:timeout` ≈ 90,6 s | | offen |
 | A4c | kein Gesicht | Gesicht abwenden bzw. Kamera abdecken (nur mit `face.detector: haar`) | `LOG \| grep -E "Gesicht nein\|Rueckfall \(no_face\)"` trifft; **kein** `Portrait: capture -> generating` und **keine** Zeile „Image API“ für diesen Zyklus (OpenAI loggt jede Anfrage als `OpenAI Image API: status=...`; OpenRouter loggt nur Fehler, dort zählt die fehlende `capture -> generating`-Zeile) | | offen |
 | A4d | 402/Kredit | Override `provider: demo, demo_outcome: 402`; zweimal auslösen | 1. Zyklus Rückfall, 2. „Rueckfall ohne Aufnahme (credit_locked)“, kein Aufnahme-Log | | offen |
-| A5 | keine Gästefotos/Schlüssel auf Platte/Log | `sudo find / -xdev -newer /tmp/startmarke \( -iname '*.jpg' -o -iname '*.png' \) 2>/dev/null \| grep -v portrait/paintings`; `LOG \| grep -ciE "sk-or\|sk-proj\|base64,\|data:image"` | keine Treffer; Zähler 0 | | offen |
-| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc _demo_` vor/nach `sudo reboot`; mit „Gemaelde gespeichert“ aus der Auswertung vergleichen | Zahl gleich vor/nach Neustart = erfolgreiche Generierungen | | offen |
+| A5 | keine Gästefotos/Schlüssel auf Platte/Log | vor dem Neustart: `test -f ~/.elder-berry/startmarke && echo MARKE OK`; `sudo find / -xdev -newer ~/.elder-berry/startmarke \( -iname '*.jpg' -o -iname '*.png' \) 2>/dev/null \| grep -v portrait/paintings`; `LOG \| grep -ciE "sk-or\|sk-proj\|base64,\|data:image"` | `MARKE OK`; keine Treffer; Zähler 0 | | offen |
+| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc _demo_` vor dem `sudo reboot` notieren und mit „Gemaelde gespeichert“ aus der (vorher gezogenen) Auswertung vergleichen, danach erneut zählen | Zahl gleich vor/nach Neustart = erfolgreiche Generierungen | | offen |
 | A7 | Ausrichtung | Sichtprüfung | Gemälde quer, unverzerrt; Person im Porträt aufrecht | | offen |
 | A12b | Limit, Widerruf | Anbieter-Konto | Kreditlimit gesetzt; Widerruf in Checkliste (`rahmen_setup.md` §9) | | offen |
 | Autostart | getrennt vom Stamm | `systemctl is-enabled elder-berry-frame`; auf dem **Stamm-Pi** `systemctl list-unit-files \| grep elder-berry` | Rahmen: enabled; Stamm-Pi: keine frame-Unit | | offen |
