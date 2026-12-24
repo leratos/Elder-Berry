@@ -1,4 +1,4 @@
-# Rahmen-Pi: Abnahme Phase 111 E5/E6 (Auftrag elder-berry#1767)
+# Rahmen-Pi: Abnahme Phase 111 E5/E6 (Auftrag elder-berry#1767, Endaufbau elder-berry#1992)
 
 Protokollvorlage für Lera. Jeder Prüfpunkt nennt das Kommando, das
 erwartete Ergebnis bzw. den Grenzwert und Felder für Messwert und Status.
@@ -11,12 +11,191 @@ Setup und Befehlsgrundlagen: `docs/rahmen_setup.md`. Alle Befehle laufen auf
 dem Rahmen-Pi in `/home/pi/elder-berry`. `LOG` steht kurz für
 `journalctl -u elder-berry-frame -o cat --since "<Startzeit>"`.
 
+Für die Live-Abnahme im fertigen Rahmen gilt die Reihenfolge im Abschnitt
+**Endaufbau** (unten, elder-berry#1992). Teil A ist der CI-/Lokalstand, Teil B
+die ausführlichen Prüftabellen, auf die der Endaufbau verweist.
+
 **Konfig-Wechsel für Testläufe:** In `~/.elder-berry/frame_config.yaml`
 unter `portrait:` die genannten Schlüssel setzen, dann
 `sudo systemctl restart elder-berry-frame`. Nach dem Test wieder entfernen.
 `--frame-config <datei>` ersetzt den User-Override vollständig (die
 Kalibrierung ginge verloren). Für Testläufe deshalb den User-Override
 bearbeiten.
+
+---
+
+## Endaufbau – Reihenfolge für die Live-Abnahme (elder-berry#1992)
+
+Eine Reihenfolge ohne Rücksprünge für den fertigen Rahmen (Resin-Rahmen im
+Styropor-Pfosten, elder-berry#1938). Jeder Schritt nennt Befehl, Grenzwert
+und was bei „nicht bestanden“ zu tun ist. Die ausführlichen Tabellen in Teil
+B gelten weiter; dieser Abschnitt legt nur die Reihenfolge fest und ergänzt
+die Folgen aus dem Einbau. Messwerte und Status trägst du hier ein.
+
+Befehle gelten auf dem Rahmen-Pi in `/home/pi/elder-berry`. Vor jeder
+Diagnoseansicht (Schritte 2–4) den Dienst stoppen:
+`sudo systemctl stop elder-berry-frame`. Diagnoseansichten startest du mit
+`.venv/bin/python scripts/start_rpi5.py --profile frame --frame-view <ansicht>`
+und beendest sie mit Strg+C. Konfigurationswerte setzt du im User-Override
+`~/.elder-berry/frame_config.yaml` (`docs/rahmen_setup.md` §4), danach
+`sudo systemctl restart elder-berry-frame`.
+
+Regel aus #1938: M5, M6 und M8 zählen nur **eingebaut** (Sensor hinter dem
+Schild, Kamera hinter der Rosette, Rahmen im Pfosten). Steckbrett-Werte sind
+kein Nachweis.
+
+### Schritt 0 – Einbau prüfen (ohne Software)
+
+| # | Prüfung | Erwartet | Bei „nicht bestanden“ | Status |
+|---|---|---|---|---|
+| E-0a | Montagehöhe | Displaymitte etwa auf Augenhöhe (150–160 cm); M5 und M6 werden in dieser Höhe gemessen | Höhe vor Schritt 3 festlegen, sonst sind M5/M6 zu wiederholen | offen |
+| E-0b | Netzteil und Steckverbindungen | **außerhalb** des Styropors bzw. belüftet; schwer entflammbares EPS; keine Kerzen oder Wunderkerzen am Pfosten | Umbauen, bevor M8 läuft | offen |
+| E-0c | Lüftung des Pfostens | Luftweg vorhanden (Öffnungen unten und oben, Kamineffekt, oder Luftweg hinter dem Rahmen) | Öffnungen nachrüsten; M8 (Schritt 6) entscheidet | offen |
+| E-0d | APDS-Öffnung im Schild | LED und Fotodiode frei, kein tiefer Kanal; Resin dunkel/opak oder Kanal innen schwarz | Lackieren oder Material wechseln; M5 (Schritt 3) entscheidet | offen |
+| E-0e | Kamera-Bohrung in der Rosette | Objektiv frei, keine Abschattung am Rand; Kamera optional ca. 10° zur Displaymitte geneigt | Bohrung aufweiten oder Kamera neigen; M6 (Schritt 4) entscheidet | offen |
+
+### Schritt 1 – Installation auf `main`
+
+`docs/rahmen_setup.md` §1–§7 vollständig, dann:
+
+| # | Prüfung | Befehl | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| E-1a | Stand notiert | `git status --short; git rev-parse --short HEAD` | Ausgabe leer, dann der Commit (ein Stand ab `30843cc` auf `main`) | Lokale Änderungen nicht überschreiben, zuerst klären | | offen |
+| E-1b | Pakete (M-E0-1, A11) | wie Teil B0 | Pillow/numpy/cv2 aus `/usr/lib/python3/dist-packages`, cv2 4.x; `pip show pygame` not found, pygame-ce vorhanden | venv ohne `--system-site-packages` neu anlegen (§3) bzw. pip-OpenCV/pygame entfernen | | offen |
+| E-1c | AF und Haar (M-E0-3) | wie Teil B0 | `True`, `True` | `python3-picamera2`/`python3-opencv`/`opencv-data` per apt nachinstallieren | | offen |
+| E-1d | Beide Schlüssel (A12a) | `.venv/bin/python scripts/set_frame_api_key.py --provider openai --check; .venv/bin/python scripts/set_frame_api_key.py --provider openrouter --check; git grep -nE "sk-(or\|proj)-" -- . ':!tests'` | zweimal `gesetzt.`; git grep ohne Treffer | Schlüssel setzen (§5); bei Exit 3 nichts überschreiben, klären (Ae6) | | offen |
+| E-1e | Unit | `systemctl is-enabled elder-berry-frame; systemctl status elder-berry-frame --no-pager \| head -5` | `enabled`; `active (running)` oder nach Stopp `inactive` | `activating (auto-restart)`: `journalctl -u elder-berry-frame -b -o cat \| tail -30` lesen; Exit 2 = Override-Tippfehler, Exit 1 = Display (Desktop aktiv? `systemctl get-default` muss `multi-user.target` sein) | | offen |
+
+### Schritt 2 – M3 Testbild (Ausrichtung)
+
+Ansicht `testbild`. Der Rahmen deckt außen ca. 15–20 px je Rand ab (#1938
+Punkt 6); die Marke „OBEN LINKS“ kann darunter verschwinden. Auswerten nur
+Pfeil und Kreis, oder M3 am offenen Display vor dem Einbau machen.
+
+| # | Prüfung | Befehl | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| M3 | Querformat | `--frame-view testbild`; Logzeile `Diagnosemodus 'testbild': physisch ... Rotation ... logisch 1280x720` | Pfeil zeigt nach oben, Kreis rund; `display.rotation` in den Override | Bild steht auf dem Kopf oder seitlich: `display.rotation` 90 ↔ 270 (bzw. 0 ↔ 180) im Override tauschen, wiederholen. Kreis oval: Stopp, Log sichern, Journal-Eintrag (Modus/Seitenverhältnis), nicht weiter | | offen |
+
+### Schritt 3 – M5 Näherung, eingebaut hinter dem Schild
+
+Ansicht `naeherung`, in Montagehöhe. Logzeile alle Sekunde:
+`PDATA Xs: min A, mittel B, max C (n=N) | Zustand ...`.
+
+| # | Prüfung | Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| M5-a | Grundwert | 2 min niemand vor dem Rahmen | min/max schwanken höchstens ±15 um den Mittelwert; kein 255 | Grundwert hoch oder gesättigt (255): Übersprechen durch das Resin (#1938 Punkt 3). Kanal und Umgebung innen schwarz lackieren oder opakes Material; danach `proximity.offset_ur`/`offset_dl` (#1440) im Override, wiederholen | | offen |
+| M5-b | Gesicht 40 cm | Gesicht 30/40/50 cm vor der Displaymitte | bei 40 cm ≥ Grundwert + 40 | Öffnung im Schild vergrößern; sonst Auslöseabstand kürzer wählen (Schwellen höher) und mit M6 abgleichen | | offen |
+| M5-c | Dunkler Stoff 40 cm | dunkle Jacke/Stoff statt Gesicht | ≥ Grundwert + 30 (FOCUSED ein) | Auslöseabstand verkürzen (Schwelle senken, aber über M5-d bleiben) | | offen |
+| M5-d | Vorbeigehen 1 m | 10× in 1 m Abstand vorbeigehen | Zustand erreicht nie FOCUSED | `focused_on` anheben, wiederholen; bleibt es, Montagehöhe/Ausrichtung des Schilds prüfen | | offen |
+| M5-e | Übernahme | Override: `proximity.thresholds.baseline` = Grundwert, `focused_on` ≈ 30, `focused_off` ≈ 15 (relativ) | Start ohne `Konfiguration ungueltig` | Tippfehler im Override beheben | | offen |
+
+### Schritt 4 – M6 Kamera, AF, D2 und Belichtung, eingebaut hinter der Rosette
+
+Ansicht `kamera`, in Montagehöhe, Abstand wie bei M5-b. Logzeile je Burst:
+`Kamera-Burst N: Gesichter: k, groesstes WxH px, gewaehlt #i/3, Aufnahme mittel .. ms, max .. ms, Pruefung [haar] mittel .. ms, max .. ms, AF ja (scharf)`.
+Die Kamera sitzt ca. 10 cm seitlich und ca. 6 cm über der Displaymitte
+(#1938 Punkt 4); eine Person vor der Displaymitte steht deshalb nicht in der
+Bildmitte.
+
+| # | Prüfung | Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| M6-a | Ausschnitt 1 und 2 Personen | je 3 Bursts | Gesichter vollständig, nicht am Rand, aufrecht; keine dunklen Ecken (Vignettierung) | Angeschnitten: Kamera ca. 10° zur Displaymitte neigen oder Höhe ändern, wiederholen. Person liegt: `camera.rotation` 90/180/270 bzw. `hflip`/`vflip` im Override. Dunkle Ecken: Bohrung in der Rosette aufweiten | | offen |
+| D2 | Dauer Gesichtsprüfung | aus der Logzeile `Pruefung [haar] mittel .. ms` | mittel < 300 ms → `face.detector: haar`, sonst `none` | `none` setzen; die Kein-Gesicht-Prüfung (A4c) entfällt dann | | offen |
+| AF | ein AF-Zyklus pro Burst | Logzeile `AF ja (scharf)` bzw. `ja (scharf), Fokus wiederverwendet` | im Burst „Fokus wiederverwendet“ | `ja (NICHT scharf/Timeout)` bei jedem Burst: Objektiv/Abstand prüfen; `nein (Kamera ohne AfMode)`: falsches Modul oder picamera2 veraltet | | offen |
+| AF-Timeout | kein Hänger (#1772, B1) | Objektiv abdecken bzw. sehr nah verdecken, 3 Bursts | WARNING `Autofokus-Zyklus abgebrochen (Zeitlimit 2.0 s, Job abgeraeumt) -- Aufnahme trotzdem.`; nächster Burst läuft nach 2 s. Scheitert eine Aufnahme: `AUFNAHME FEHLGESCHLAGEN` auf dem Display, Log `Kamera-Burst fehlgeschlagen (...)`, neuer Versuch nach 2 s | Kein weiterer Burst binnen 10 s = Hänger: Stopp (Strg+C), `journalctl`-Ausschnitt sichern, Journal-Eintrag an cc. Der Watchdog (Exit 3) bleibt nur Notbremse | | offen |
+| Belichtung | Partylicht | Raum so beleuchten wie an Silvester (gedimmt, Blitz nicht nötig), 3 Bursts | Gesicht weder ab- noch überbelichtet (Sichtprüfung auf dem Display) | `camera.exposure_value` setzen (z. B. 0.5, Bereich −8..8), Dienst-Neustart, wiederholen | | offen |
+
+### Schritt 5 – Demo-Lauf im Portrait-Modus (ohne Kosten)
+
+Override: `portrait: {provider: demo, demo_delay_s: 13}`, Dienst starten.
+Startmarke setzen: `touch /tmp/startmarke; date`. `LOG` wie oben.
+
+| # | Prüfung | Befehl / Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| Blitz | Aufnahme im hellen Blitz | eine Auslösung; `LOG \| grep "nach Blitz"` | `Aufnahme X ms nach Blitz, Burst Y ms, Gesicht ja (1), Pruefung haar`; heller Blitz dauert 120 ms | X + Y deutlich über 120 ms: Entscheidung Lera, so lassen oder `portrait.flash_capture_delay_s` (0–2 s) anpassen; kein Fehler | | offen |
+| FPS | Wartefolge bei Rotation 90 | `LOG \| grep "FPS (Ueberblendung)"` | mittel ≥ 24 FPS | 10–24: `display.transition_s: 0.5` im Override, wiederholen, Wert melden; < 10: Journal-Eintrag an cc (keine Umbauten vor Silvester) | | offen |
+| A2 | Auslösung | 1 Person nähert sich und bleibt 60 s; geht ≥ 3 s weg, kommt wieder; danach 10× Vorbeigehen in 1 m. `LOG \| grep -c "Ausloesung"` | genau 1 Aufnahme je Annäherung (hier 2), kein Doppelauslösen beim Stehen, Vorbeigehen 0 | Doppelauslösung: `focused_off`/`rearm_away_s` prüfen (Zustand fällt zwischendurch auf AWAY?), M5 wiederholen. Vorbeigehen löst aus: `focused_on` anheben | | offen |
+| A-W1 | kein Text | Sichtprüfung über alle Zustände | zu keinem Zeitpunkt Text sichtbar | Journal-Eintrag mit Foto an cc | | offen |
+| A-W2/W3/W4 | 13 s und 45 s mit zwei Personen | `demo_delay_s: 13` bzw. `45`, je ein Lauf; Hinweis an die Personen nur „Das Bild macht Fotos.“ | beide bleiben bis zur Enthüllung; niemand sagt „hängt/kaputt“ (45 s); Gestalt kommt bei 13 s etwa zur Enthüllung an der Tür an | Sicht-Befund ins Journal; keine Code-Änderung vor Silvester | | offen |
+| A4b | 90-s-Timeout | Override `provider: demo, demo_outcome: timeout, demo_delay_s: 120`; eine Auslösung; `LOG \| .venv/bin/python scripts/frame_log_summary.py` | Log `Portrait: Zeitlimit 90 s erreicht -- Rueckfall.`; Schockbild nach 90 s; Auswertung `rueckfall:timeout` ≈ 90,6 s | Schockbild deutlich früher/später oder gar nicht: Log sichern, Journal-Eintrag an cc | | offen |
+| A4c | kein Gesicht | `demo_outcome: ok`; Kamera abdecken bzw. Gesicht abwenden, auslösen. `LOG \| grep -E "Gesicht nein\|Rueckfall \(no_face\)\|capture -> generating\|Image API"` | `Gesicht nein (0)` und `Zyklus N: Rueckfall (no_face).`; **kein** `Portrait: capture -> generating` und **keine** `Image API`-Zeile für diesen Zyklus (nur mit `face.detector: haar` prüfbar) | Zyklus läuft trotz „Gesicht nein“ weiter: Stopp, Journal-Eintrag an cc (Datenschutz, §4.7) | | offen |
+| A4d | 402/Kredit | Override `demo_outcome: 402`; zweimal auslösen (dazwischen ≥ 3 s weg und 20 s warten) | 1. Zyklus `Rueckfall (credit_exhausted)` und WARNING `Kreditlimit erreicht -- keine weiteren Anfragen bis zum Neustart.`; 2. Auslösung `Rueckfall ohne Aufnahme (credit_locked).`, kein `Blitz und Aufnahme` | Zweite Aufnahme findet statt: Stopp, Journal-Eintrag an cc | | offen |
+| Reset | Demo für M8 | Override zurück auf `provider: demo, demo_delay_s: 13, demo_outcome: ok`, Neustart | Log `Bildanbieter: DEMO (DemoImageGenerator(delay_s=13.0, outcome='ok'))` | Tippfehler beheben | | offen |
+
+### Schritt 6 – M8 Wärme und M9 Strom, 3 h im geschlossenen Pfosten (mit Demo-Lauf)
+
+Rahmen eingebaut, Pfosten geschlossen, Dienst im Demo-Modus aus Schritt 5
+(Reset-Zeile). Alle 10–15 min eine Auslösung, damit Kamera, Blitz und
+Rendering Last erzeugen. Styropor isoliert stark (#1938 Punkt 1); der Pi 5
+staut im geschlossenen Hohlraum Wärme. Temperatur-Logzeile alle 5 min.
+
+| # | Prüfung | Befehl | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| M8/A10 | 3 h Wärme | nach 3 h: `vcgencmd get_throttled`; `LOG \| grep "Temperatur: CPU" \| tail -5`; `LOG \| grep -cE "Kuehlung/Lueftung pruefen\|Rueckkasten/Lueftung pruefen\|Drosselung/Unterspannung"` | `throttled=0x0`; CPU < 80 °C; Gehäuseluft < 50 °C (`-` heißt kein BME280, dann nur CPU bewerten, D1); Zähler 0 | Drosselung (Bit 1–3/17–19) oder ≥ 80 °C: Lüftung des Pfostens nachbessern (Öffnungen unten und oben, Luftweg hinter dem Rahmen), 3 h wiederholen. Gehäuseluft ≥ 50 °C ohne Drosselung: Wert notieren, Entscheidung Lera | | offen |
+| M9 | Strom unter Last | während Auslösung mit Blitz: `vcgencmd get_throttled` | Bit 0 und 16 nicht gesetzt (`0x0`, `0x2`, `0x20000` ohne Bit 0/16 sind ok) | Bit 0/16 gesetzt: anderes Netzteil (5 V/5 A, offizielles Pi-5-Netzteil) oder kürzeres Kabel, wiederholen | | offen |
+| Gemälde | Demo-Ablage | `ls ~/.elder-berry/portrait/paintings \| grep -c _demo_` | Zahl = Anzahl der Demo-Auslösungen mit `ok` | WARNING `Gemaelde nicht gespeichert`: `df -h ~` (unter 200 MB frei wird nicht gespeichert) | | offen |
+
+### Schritt 7 – OpenAI-Probelauf mit Testfoto (Kosten)
+
+Dienst stoppen. Dasselbe Testfoto wie bei B3 (`~/Testfoto_Fiktiv.jpg`). Der
+Schlüssel wird verdeckt abgefragt und nicht gespeichert.
+
+```bash
+.venv/bin/python scripts/portrait_scene_test.py ~/Testfoto_Fiktiv.jpg --scene s1_moonlit_parlour --runs 2 --provider openai
+```
+
+| # | Prüfung | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|
+| P1 | Dauer je Lauf (Ausgabe `... lauf N: ok X.Xs`, CSV `dauer_s`) | beide `ok`; Referenz PC 6,6–10,0 s (#1764); Pi-Werte notieren | `status=error http=401`: Schlüssel falsch, neu setzen und im Skript neu eingeben. `insufficient_quota`/`billing_hard_limit_reached`: Guthaben/Limit beim Anbieter. `moderation_blocked`: anderes Testfoto. Netzfehler: Netz prüfen | | offen |
+| P2 | Szenenqualität | Ergebnisbild aus dem ausgegebenen Verzeichnis per `scp` holen und ansehen: Gesicht erkennbar, Stil passt | Nicht brauchbar: Journal-Eintrag mit Bild an cd (Szenenwahl), keine Code-Änderung | | offen |
+| P3 | Kosten | OpenAI-Nutzungsübersicht des Projekts; Ausgabenlimit gesetzt | Limit setzen (§5) | | offen |
+| P4 | Anbieter aktiv: Override `portrait.provider: openai` (Demo-Schlüssel `demo_delay_s`, `demo_outcome` entfernen), Neustart; `journalctl -u elder-berry-frame -n 80 -o cat \| grep -E "Bildanbieter\|Portrait: Anbieter"` | `Bildanbieter: OpenAI direkt (OpenAIImageGenerator(model='gpt-image-2.6-flare', quality='low', size='1536x864')).` und `Portrait: Anbieter=openai Zeitlimit=90s Obergrenze=40/h Szenen=6 Sensor=ja Kamera=ja` | `Kein Rahmen-Schluessel fuer Anbieter openai`: Schlüssel setzen; `Sensor=nein`/`Kamera=nein`: I²C/Kamera prüfen (§2) | | offen |
+
+### Schritt 8 – M7 Ende-zu-Ende im Hotspot (A1, A3, A4a, A5, A6, A7)
+
+Tower aus, nur Handy-Hotspot, `provider: openai`. Der Pi sitzt zwischen
+Display-Rückseite und Querleisten; Metall dort kann den Empfang dämpfen
+(#1938 Punkt 7). Startmarke: `touch /tmp/startmarke; date`.
+
+| # | Prüfung | Befehl / Vorgehen | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| A1 | autark, Start bis Gemälde | Strom aus/an, Zeit stoppen; `ss -tlnp \| grep 8000`; `LOG \| grep -iE "tower\|matrix\|tunnel\|8000"` | Landhaus ≤ 90 s nach Einschalten ohne Eingriff; kein Port 8000; keine Treffer | Treffer oder Port: Unit prüfen (`ExecStart` mit `--profile frame`), Journal-Eintrag an cc. Kein Bild: Schritt 1 E-1e | | offen |
+| A3/M7 | 10 Auslösungen, 1–2 Personen | zwischen den Auslösungen ≥ 3 s weg und 20 s warten; danach `LOG \| .venv/bin/python scripts/frame_log_summary.py` | `BESTANDEN` (Exit 0): alle Zyklen `portraet` oder `rueckfall:*`, `Haenger 0`, `Watchdog 0`, `Maximum bis Anzeige ≤ 95 s`; Spalte Szene ohne Wiederholung, bis alle 6 dran waren | `NICHT BESTANDEN` wegen Maximum: Hotspot-Signal (Handy näher, Pi-Position), einzelne Dauern mit P1 vergleichen. `HAENGER` oder `Watchdog > 0`: Stopp, `journalctl -u elder-berry-frame -b -o cat > ~/m7.log` sichern, Journal-Eintrag an cc | | offen |
+| A4a | Netz weg | Hotspot aus, eine Auslösung | Schockbild ≤ 10 s; Log `Zyklus N: Rueckfall (error).` oder `(timeout)`, danach Landhaus | Schockbild erst nach 90 s: nur `timeout`, akzeptabel aber notieren. Kein Rückfall: Stopp, Journal-Eintrag an cc | | offen |
+| A5 | keine Gästefotos/Schlüssel auf Platte/Log | `sudo find / -xdev -newer /tmp/startmarke \( -iname '*.jpg' -o -iname '*.png' \) 2>/dev/null \| grep -v portrait/paintings`; `LOG \| grep -ciE "sk-or\|sk-proj\|base64,\|data:image"` | keine Treffer; Zähler 0 | Treffer: Stopp, Pfad notieren, **nicht** löschen, Journal-Eintrag an cc (Datenschutz) | | offen |
+| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc _demo_` vor und nach `sudo reboot`; mit `Gemaelde gespeichert N` aus der Auswertung vergleichen | Zahl gleich vor/nach Neustart = erfolgreiche Generierungen | Ungleich: `df -h ~`, WARNING `Gemaelde nicht gespeichert` im Log; Journal-Eintrag an cc | | offen |
+| A7 | Ausrichtung | Sichtprüfung am Display | Gemälde quer, unverzerrt; Person aufrecht | `camera.rotation` (Schritt 4) bzw. `display.rotation` (Schritt 2) prüfen | | offen |
+
+### Schritt 9 – Kaltstart im Endzustand
+
+Alle Overrides stehen (Rotation, Schwellen, Kamera, `face.detector`,
+`provider: openai`). Strom aus, 30 s warten, Strom an, nichts anfassen.
+
+| # | Prüfung | Befehl | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| K-1 | Autostart | `systemctl is-enabled elder-berry-frame`; `journalctl -u elder-berry-frame -b -o cat \| head -20` | `enabled`; Zeilen `Raumdisplay 'frame': Treiber=kmsdrm Rotation=<M3> FPS=30 Modus=portrait/-`, `Bildanbieter: OpenAI direkt`, `Portrait-Modus bereit (Landhaus, textfrei).`; Landhaus ≤ 90 s | `Display-Init fehlgeschlagen`: Desktop aktiv oder Gruppen fehlen (§1, §2). `Konfiguration ungueltig`: Override. Kein Log: Unit nicht enabled (§7) | | offen |
+| K-2 | Stamm getrennt | auf dem **Stamm-Pi**: `systemctl list-unit-files \| grep elder-berry` | keine `elder-berry-frame`-Unit | Unit dort entfernen (`rahmen_setup.md` §8 Punkt 4) | | offen |
+| K-3 | erste Auslösung nach Kaltstart | eine Person, `LOG \| grep -E "Ausloesung 1\|Zyklus 1"` | `Ausloesung 1: Blitz und Aufnahme.` und `Zyklus 1: Portraet nach X s` | Rückfall: Grund aus dem Log, nach Schritt 8 behandeln | | offen |
+
+### Schritt 10 – Umschalten auf OpenRouter üben (Reserve)
+
+Per SSH über den Hotspot, `docs/rahmen_setup.md` §5.1.
+
+| # | Prüfung | Befehl | Erwartet / Grenzwert | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| R-1 | Modell verfügbar | `curl -s https://openrouter.ai/api/v1/images/models \| grep -c gpt-image-2.6-flare` | > 0 | 0: OpenRouter als Reserve entfällt, im Journal vermerken | | offen |
+| R-2 | Umschalten | §5.1 Schritt 1 und 2; `journalctl -u elder-berry-frame -n 80 -o cat \| grep -E "Bildanbieter\|Portrait: Anbieter"` | `Bildanbieter: OpenRouter (...)` und `Portrait: Anbieter=openrouter ...` | `Kein Rahmen-Schluessel fuer Anbieter openrouter`: Schlüssel setzen. SSH über Hotspot geht nicht: IP in der Geräteliste des Handys, `nmcli` (§6) | | offen |
+| R-3 | 1–2 Auslösungen über OpenRouter | `LOG \| .venv/bin/python scripts/frame_log_summary.py` | `portraet`, Dauer notieren (PC-Referenz 13,1 s, #1753) | `rueckfall:credit_exhausted`/`refused`: Guthaben bzw. Data Policies des Rahmenschlüssels (§9) | | offen |
+| R-4 | Zurück auf OpenAI | §5.1 mit `openai`, Kontrolle wie R-2 | `Bildanbieter: OpenAI direkt (...)` | wie R-2 | | offen |
+
+### Schritt 11 – Abschluss: Commit festschreiben
+
+| # | Prüfung | Befehl | Erwartet | Bei „nicht bestanden“ | Messwert | Status |
+|---|---|---|---|---|---|---|
+| F-1 | Stand sauber | `cd /home/pi/elder-berry && git status --short` | leer | Lokale Änderungen klären, nicht verwerfen ohne Blick | | offen |
+| F-2 | Commit notieren | `git rev-parse HEAD \| tee ~/.elder-berry/rahmen_commit.txt` | Commit hier eintragen: `________________` | – | | offen |
+| F-3 | Override sichern | `cp ~/.elder-berry/frame_config.yaml ~/.elder-berry/frame_config.yaml.abnahme` | Kopie vorhanden | – | | offen |
+| F-4 | Festschreiben | kein `git pull`, kein `pip install`, keine Override-Änderung bis nach der Party (außer §5.1) | – | Nach jeder Änderung Schritt 9 wiederholen | | offen |
 
 ---
 
@@ -35,6 +214,10 @@ bearbeiten.
 | Profil `frame --frame-mode portrait` ohne Hardware, Exit 3 bei Watchdog | `tests/test_frame_profile.py` | |
 | Konfiguration `portrait`, `camera.exposure_value` | `tests/test_portrait_config.py`, `tests/test_camera_controller_frame.py` | |
 | Log-Auswertung für A3/M7 | `tests/test_frame_log_summary.py` | |
+
+Lokaler Lauf 2026-12-24 an `main` `ce1586c` (Windows, Worktree, venv des
+Hauptordners, Auswahl von 29 Testdateien zu Rahmen, Portrait, Sensoren,
+Kamera und Bild-APIs): 522 passed, 4 skipped. Kein Hardware-Nachweis.
 
 Nicht in CI: OpenCV/Haar mit echter Kaskade, picamera2, I²C, kmsdrm, echte
 API-Aufrufe.
@@ -114,10 +297,10 @@ Tower aus, nur Handy-Hotspot, gewählter echter Anbieter. Startmarke setzen:
 | A3/M7 | 10 Auslösungen, 1–2 Personen | danach `LOG \| .venv/bin/python scripts/frame_log_summary.py` | alle enden in Porträt oder Rückfall, kein Hänger, Maximum ≤ 95 s (Exit 0, „BESTANDEN“); keine Szene doppelt, bis alle dran waren | | offen |
 | A4a | Netz weg | Hotspot aus, auslösen | Schockbild ≤ 10 s, dann zurück zum Landhaus | | offen |
 | A4b | 90-s-Timeout | Override `provider: demo, demo_outcome: timeout, demo_delay_s: 120` | Schockbild nach 90 s; Auswertung zeigt `rueckfall:timeout` ≈ 90,6 s | | offen |
-| A4c | kein Gesicht | Gesicht abwenden bzw. Kamera abdecken | `LOG \| grep "Rueckfall (no_face)"`; **keine** Zeile „Image API“ für diesen Zyklus | | offen |
+| A4c | kein Gesicht | Gesicht abwenden bzw. Kamera abdecken (nur mit `face.detector: haar`) | `LOG \| grep -E "Gesicht nein\|Rueckfall \(no_face\)"` trifft; **kein** `Portrait: capture -> generating` und **keine** Zeile „Image API“ für diesen Zyklus (OpenAI loggt jede Anfrage als `OpenAI Image API: status=...`; OpenRouter loggt nur Fehler, dort zählt die fehlende `capture -> generating`-Zeile) | | offen |
 | A4d | 402/Kredit | Override `provider: demo, demo_outcome: 402`; zweimal auslösen | 1. Zyklus Rückfall, 2. „Rueckfall ohne Aufnahme (credit_locked)“, kein Aufnahme-Log | | offen |
 | A5 | keine Gästefotos/Schlüssel auf Platte/Log | `sudo find / -xdev -newer /tmp/startmarke \( -iname '*.jpg' -o -iname '*.png' \) 2>/dev/null \| grep -v portrait/paintings`; `LOG \| grep -ciE "sk-or\|sk-proj\|base64,\|data:image"` | keine Treffer; Zähler 0 | | offen |
-| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc demo` vor/nach `sudo reboot`; mit „Gemaelde gespeichert“ aus der Auswertung vergleichen | Zahl gleich vor/nach Neustart = erfolgreiche Generierungen | | offen |
+| A6 | Persistenz | `ls ~/.elder-berry/portrait/paintings \| grep -vc _demo_` vor/nach `sudo reboot`; mit „Gemaelde gespeichert“ aus der Auswertung vergleichen | Zahl gleich vor/nach Neustart = erfolgreiche Generierungen | | offen |
 | A7 | Ausrichtung | Sichtprüfung | Gemälde quer, unverzerrt; Person im Porträt aufrecht | | offen |
 | A12b | Limit, Widerruf | Anbieter-Konto | Kreditlimit gesetzt; Widerruf in Checkliste (`rahmen_setup.md` §9) | | offen |
 | Autostart | getrennt vom Stamm | `systemctl is-enabled elder-berry-frame`; auf dem **Stamm-Pi** `systemctl list-unit-files \| grep elder-berry` | Rahmen: enabled; Stamm-Pi: keine frame-Unit | | offen |
