@@ -315,8 +315,10 @@ class PDFCommandHandler(CommandHandler):
         try:
             local_paths: list[Path] = []
             remote_dir = ""
-            for fname in filenames:
-                local, rpath, err = self._resolve_file(fname, temp_dir)
+            for index, fname in enumerate(filenames):
+                # Eigener Ordner je Datei: Gleiche Namen aus verschiedenen
+                # Nextcloud-Ordnern würden sich sonst überschreiben.
+                local, rpath, err = self._resolve_file(fname, temp_dir / str(index))
                 if local is None:
                     return CommandResult(
                         command="pdf_merge",

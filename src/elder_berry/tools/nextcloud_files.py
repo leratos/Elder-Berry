@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -77,6 +78,47 @@ class NextcloudConnectionError(NextcloudError):
 
 class NextcloudAuthError(NextcloudError):
     """Authentication failed (401/403)."""
+
+
+class NextcloudFileExistsError(NextcloudError):
+    """Zieldatei existiert bereits (412), es wurde nichts überschrieben."""
+
+    def __init__(self) -> None:
+        super().__init__("Zieldatei existiert bereits")
+
+
+# ── Pfade ───────────────────────────────────────────────────────────────
+
+# In Windows-Dateinamen verboten, auf Nextcloud erlaubt. ":" würde auf NTFS
+# sogar still in einen Alternate Data Stream schreiben.
+_LOCAL_FORBIDDEN_CHARS = re.compile(r'[<>:"|?*]')
+
+
+def _encode_path(remote_path: str) -> str:
+    """Prüft einen lesbaren Remote-Pfad und kodiert ihn segmentweise.
+
+    Erwartet immer den lesbaren Pfad, nie einen schon kodierten: "%" wird
+    selbst kodiert. Leere Segmente ("a//b") entfallen.
+
+    Raises:
+        NextcloudError: Pfad enthält ".", "..", Backslash, Steuerzeichen
+            oder nicht als UTF-8 darstellbare Zeichen.
+    """
+    encoded: list[str] = []
+    for segment in remote_path.split("/"):
+        if not segment:
+            continue
+        if (
+            segment in (".", "..")
+            or "\\" in segment
+            or any(unicodedata.category(char) == "Cc" for char in segment)
+        ):
+            raise NextcloudError("Ungültiger Pfad")
+        try:
+            encoded.append(quote(segment, safe=""))
+        except UnicodeEncodeError as exc:
+            raise NextcloudError("Ungültiger Pfad") from exc
+    return "/".join(encoded)
 
 
 # ── DTOs ────────────────────────────────────────────────────────────────
@@ -149,13 +191,18 @@ class NextcloudFilesClient:
             return False
 
     def _webdav_url(self, remote_path: str) -> str:
-        """Build the full WebDAV URL for a remote path."""
-        clean = remote_path.strip("/")
-        return f"{self._webdav_base}{clean}" if clean else self._webdav_base
+        """Baut die WebDAV-Adresse; einziger Weg vom Pfad zur URL (F22).
+
+        Raises:
+            NextcloudError: Ungültiger Pfad (siehe ``_encode_path``).
+        """
+        return f"{self._webdav_base}{_encode_path(remote_path)}"
 
     def _ensure_directories(self, remote_path: str) -> None:
         """Create intermediate directories via MKCOL if needed."""
-        parts = remote_path.strip("/").split("/")
+        # Erst den ganzen Pfad prüfen, damit kein halber Ordnerbaum entsteht.
+        _encode_path(remote_path)
+        parts = [part for part in remote_path.split("/") if part]
         # Only create parent directories, not the file itself
         if len(parts) <= 1:
             return
@@ -275,7 +322,8 @@ class NextcloudFilesClient:
         Raises:
             NextcloudConnectionError: Server nicht erreichbar.
             NextcloudAuthError: Authentifizierung fehlgeschlagen.
-            NextcloudError: Verschieben fehlgeschlagen (404, 412 etc.).
+            NextcloudFileExistsError: Ziel existiert bereits (412).
+            NextcloudError: Verschieben fehlgeschlagen (404 etc.).
         """
         if not self._has_credentials:
             raise NextcloudError("Nextcloud-Credentials nicht konfiguriert")
@@ -301,26 +349,35 @@ class NextcloudFilesClient:
         if resp.status_code == 404:
             raise NextcloudError("Quelldatei nicht gefunden")
         if resp.status_code == 412:
-            raise NextcloudError("Zieldatei existiert bereits")
+            raise NextcloudFileExistsError
         if resp.status_code not in (201, 204):
             raise NextcloudError(f"MOVE fehlgeschlagen: HTTP {resp.status_code}")
 
         logger.info("Verschoben: %s → %s", source_path, dest_path)
         return dest_path
 
-    def upload(self, local_path: Path, remote_path: str = "/") -> str:
+    def upload(
+        self,
+        local_path: Path,
+        remote_path: str = "/",
+        *,
+        overwrite: bool = True,
+    ) -> str:
         """Upload a local file to Nextcloud via WebDAV PUT.
 
         Args:
             local_path: Path to the local file.
             remote_path: Remote path relative to user root.
                 If it ends with '/' or is '/', the filename is appended.
+            overwrite: False lehnt ab, wenn die Zieldatei schon existiert
+                (``If-None-Match: *``, die Prüfung macht der Server).
 
         Returns:
             The remote path where the file was stored.
 
         Raises:
             FileNotFoundError: Local file does not exist.
+            NextcloudFileExistsError: Ziel existiert und overwrite=False.
             NextcloudError: Upload failed.
         """
         if not self._has_credentials:
@@ -347,12 +404,13 @@ class NextcloudFilesClient:
         self._ensure_directories(remote_path)
 
         url = self._webdav_url(remote_path)
+        headers = with_user_agent(None if overwrite else {"If-None-Match": "*"})
         try:
             with open(local_path, "rb") as fh:
                 resp = httpx.put(
                     url,
                     auth=self._auth,
-                    headers=with_user_agent(),
+                    headers=headers,
                     content=fh.read(),
                     timeout=30.0,
                 )
@@ -360,6 +418,8 @@ class NextcloudFilesClient:
             raise NextcloudConnectionError(f"Server nicht erreichbar: {exc}") from exc
 
         self._check_auth_error(resp)
+        if resp.status_code == 412 and not overwrite:
+            raise NextcloudFileExistsError
         if resp.status_code not in (200, 201, 204):
             raise NextcloudError(f"Upload fehlgeschlagen: HTTP {resp.status_code}")
 
@@ -374,7 +434,9 @@ class NextcloudFilesClient:
             local_dir: Local directory to save to (default ~/Downloads).
 
         Returns:
-            Path to the downloaded local file.
+            Path to the downloaded local file. In Windows-Dateinamen
+            verbotene Zeichen sind im lokalen Namen durch "_" ersetzt; ist
+            dieser Name belegt, bekommt er eine Nummer.
 
         Raises:
             NextcloudError: Download failed or file not found.
@@ -382,11 +444,12 @@ class NextcloudFilesClient:
         if not self._has_credentials:
             raise NextcloudError("Nextcloud-Credentials nicht konfiguriert")
 
+        url = self._webdav_url(remote_path)
+
         if local_dir is None:
             local_dir = Path.home() / "Downloads"
         local_dir.mkdir(parents=True, exist_ok=True)
 
-        url = self._webdav_url(remote_path)
         try:
             resp = httpx.get(
                 url,
@@ -403,8 +466,17 @@ class NextcloudFilesClient:
         if resp.status_code not in (200,):
             raise NextcloudError(f"Download fehlgeschlagen: HTTP {resp.status_code}")
 
-        filename = remote_path.rstrip("/").split("/")[-1]
+        remote_name = remote_path.rstrip("/").split("/")[-1]
+        filename = _LOCAL_FORBIDDEN_CHARS.sub("_", remote_name)
         local_path = local_dir / filename
+        if filename != remote_name:
+            # "a:1.pdf" und "a|1.pdf" ergeben lokal denselben Namen.
+            number = 2
+            while local_path.exists():
+                local_path = local_dir / (
+                    f"{Path(filename).stem} ({number}){Path(filename).suffix}"
+                )
+                number += 1
         local_path.write_bytes(resp.content)
 
         logger.info("Download OK: %s → %s", remote_path, local_path)
