@@ -20,7 +20,7 @@ dependencies = [
     # undokumentierten Typosquat-Dep ``fastar>=0.9.0`` in die ``[standard]``-
     # Extras-Liste ein. Lockfile pinnt schon auf 0.136.1, der CI-Audit
     # (`pip install -e .` ohne Lock) wuerde sonst aber 0.136.3 ziehen.
-    "fastapi!=0.136.3,>=0.168.3",
+    "fastapi!=0.136.3,>=0.168.4",
     # opentelemetry-api ist seit FastAPI 0.165 eine Pflicht-Abhaengigkeit
     # (native Telemetrie, ohne Obergrenze). 1.46.0 aendert die Signatur von
     # _logs.get_logger(); FastAPI 0.165.0/0.165.1 rufen sie mit den alten
